@@ -9,6 +9,7 @@ export interface Source {
   path: string
   text: string
   original: string
+  created?: boolean
 }
 export interface Asset {
   path: string
@@ -40,8 +41,10 @@ function safePath(path: string) {
     throw Error('文件路径无效，请检查文件名')
   return path
 }
-export function source(path: string, text: string): Source {
-  return { path: safePath(path), text, original: text }
+export function source(path: string, text: string, created?: boolean): Source {
+  return created
+    ? { path: safePath(path), text, original: text, created: true }
+    : { path: safePath(path), text, original: text }
 }
 const link = (path: string) =>
   '<link rel="stylesheet" href="' + path.split('/').map(encodeURIComponent).join('/') + '">'

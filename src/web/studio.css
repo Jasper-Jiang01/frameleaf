@@ -231,7 +231,8 @@
   }
 }
 .viewArea {
-  display: flex;
+  position: relative;
+  display: grid;
   overflow: auto;
   padding: 16px 20px;
   background:
@@ -239,6 +240,7 @@
     #f2f3f7;
 }
 .livePaper {
+  grid-area: 1 / 1;
   position: relative;
   margin: auto;
   flex: none;
@@ -579,19 +581,18 @@ iframe {
   position: relative;
 }
 .runtimeBox {
-  position: absolute;
-  top: 0;
-  left: 0;
+  grid-area: 1 / 1;
+  position: relative;
+  margin: auto;
   visibility: hidden;
   overflow: hidden;
   pointer-events: none;
   flex: none;
 }
 .runtimeBox.interactive {
-  position: relative;
   visibility: visible;
   pointer-events: auto;
-  margin: auto;
+  z-index: 2;
   box-shadow:
     0 2px 10px #27214712,
     0 0 0 1px #2721470c;

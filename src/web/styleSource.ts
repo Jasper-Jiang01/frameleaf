@@ -1,6 +1,6 @@
 import postcss, { type Container } from 'postcss'
 import { isHtml, isReact, type Project } from './project'
-import { cssToJsxStyle } from './reactComponent'
+import { cssToJsxStyle, patchJsxStyleAttr } from './reactComponent'
 import { hasTailwind, tailwindPatch, tailwindProperties } from './tailwindSource'
 import type { Layer } from './render'
 
@@ -269,6 +269,9 @@ export function stylePatch(
     }
   }
   const local = isLocal(field, scope)
+  if (local && layer.bound) {
+    throw Error('此元素使用动态样式绑定，无法写入行内样式，请在源码中修改')
+  }
   const path = local ? (layer.path ?? project.entry) : field.block!.path
   const text = project.sources.find((f) => f.path === path)!.text
   const entry = field.entry
@@ -284,9 +287,15 @@ export function stylePatch(
         local
       )
   if (!local) return { path, ...edit }
-  const updated = original.slice(0, edit.from) + edit.insert + original.slice(edit.to)
   const at = text[layer.to - 2] === '/' ? layer.to - 2 : layer.to - 1
   if (text[layer.to - 1] !== '>') throw Error('请先补全 HTML 标签')
+  if (isReact(path) && layer.inline) {
+    const rawAttr = text.slice(layer.inline.from, layer.inline.to)
+    const patched = patchJsxStyleAttr(rawAttr, [[prop, value]])
+    if (!patched) throw Error('此 JSX 样式对象包含动态表达式，请在源码中修改')
+    return { path, from: layer.inline.from, to: layer.inline.to, insert: patched }
+  }
+  const updated = original.slice(0, edit.from) + edit.insert + original.slice(edit.to)
   const attr = isReact(path)
     ? 'style=' + cssToJsxStyle(updated)
     : 'style="' + escapeAttribute(updated) + '"'
@@ -296,4 +305,115 @@ export function stylePatch(
     to: layer.inline?.to ?? at,
     insert: (layer.inline ? '' : ' ') + attr
   }
+}
+
+// Update or insert multiple declarations inside an HTML/Vue inline `style="..."` string
+// using PostCSS so existing declarations are replaced in-place with zero duplicates.
+function mergeInlineCss(origCss: string, updates: [Property, string][]): string {
+  const ast = postcss.parse(origCss, { from: undefined })
+  for (const [prop, val] of updates) {
+    let found = false
+    ast.walkDecls((decl) => {
+      if (decl.prop.toLowerCase() === prop) {
+        decl.value = val
+        found = true
+      }
+    })
+    if (!found) ast.append({ prop, value: val })
+  }
+  return ast.toString()
+}
+
+// Apply two style edits (e.g. corner drag width + height) atomically against the
+// unmodified source text without shifting offsets or duplicating inline properties.
+export function applyStylePair(
+  project: Project,
+  layer: Layer,
+  first: [Property, string],
+  second: [Property, string],
+  fields: Fields,
+  scope: Scope
+): { path: string; text: string }[] {
+  const p1 = stylePatch(project, layer, first[0], first[1], fields[first[0]], scope)
+  const p2 = stylePatch(project, layer, second[0], second[1], fields[second[0]], scope)
+  const f1 = project.sources.find((f) => f.path === p1.path)
+  const f2 = project.sources.find((f) => f.path === p2.path)
+  if (!f1 || !f2) return []
+
+  // Cross-file edits (e.g. width in a.css, height in b.css): apply both cleanly!
+  if (p1.path !== p2.path) {
+    return [
+      { path: p1.path, text: f1.text.slice(0, p1.from) + p1.insert + f1.text.slice(p1.to) },
+      { path: p2.path, text: f2.text.slice(0, p2.from) + p2.insert + f2.text.slice(p2.to) }
+    ]
+  }
+
+  const text = f1.text
+
+  // Case 1: Both edits replace the exact same attribute span (inline style or Tailwind className).
+  if (p1.from === p2.from && p1.to === p2.to && p1.from < p1.to) {
+    const isTw =
+      hasTailwind(project) &&
+      scope !== 'inline' &&
+      layer.classAttr &&
+      p1.from === layer.classAttr.from &&
+      p1.to === layer.classAttr.to
+    if (isTw && layer.classAttr) {
+      const m1 = p1.insert.match(/^(?:class|className)="([^"]*)"$/)
+      if (m1) {
+        const nextLayer: Layer = {
+          ...layer,
+          classAttr: { ...layer.classAttr, value: m1[1] }
+        }
+        const combined = tailwindPatch(project, nextLayer, second[0], second[1])
+        if (combined) {
+          return [
+            {
+              path: p1.path,
+              text: text.slice(0, p1.from) + combined.insert + text.slice(p1.to)
+            }
+          ]
+        }
+      }
+    }
+    if (isReact(p1.path)) {
+      const rawAttr = text.slice(p1.from, p1.to)
+      const patched = patchJsxStyleAttr(rawAttr, [first, second])
+      if (!patched) throw Error('此 JSX 样式对象包含动态表达式，请在源码中修改')
+      return [{ path: p1.path, text: text.slice(0, p1.from) + patched + text.slice(p1.to) }]
+    }
+    const mergedCss = mergeInlineCss(layer.inline?.css ?? '', [first, second])
+    const attr = 'style="' + escapeAttribute(mergedCss) + '"'
+    return [{ path: p1.path, text: text.slice(0, p1.from) + attr + text.slice(p1.to) }]
+  }
+
+  // Case 2: Both edits are pure insertions at the exact same offset.
+  if (p1.from === p1.to && p2.from === p2.to && p1.from === p2.from) {
+    const local1 = isLocal(fields[first[0]], scope)
+    const local2 = isLocal(fields[second[0]], scope)
+    if (local1 && local2) {
+      const css = `${first[0]}: ${first[1]}; ${second[0]}: ${second[1]};`
+      const attr = isReact(p1.path)
+        ? ' style=' + cssToJsxStyle(css)
+        : ' style="' + escapeAttribute(css) + '"'
+      return [{ path: p1.path, text: text.slice(0, p1.from) + attr + text.slice(p1.to) }]
+    }
+    const secondInsert = p2.insert.replace(/^;/, '')
+    return [
+      {
+        path: p1.path,
+        text: text.slice(0, p1.from) + p1.insert + secondInsert + text.slice(p1.to)
+      }
+    ]
+  }
+
+  // Case 3: Non-overlapping ranges in the same file — apply higher offset first.
+  if (p1.to <= p2.from || p2.to <= p1.from) {
+    const [hi, lo] = p1.from > p2.from ? [p1, p2] : [p2, p1]
+    const afterHi = text.slice(0, hi.from) + hi.insert + text.slice(hi.to)
+    const afterLo = afterHi.slice(0, lo.from) + lo.insert + afterHi.slice(lo.to)
+    return [{ path: p1.path, text: afterLo }]
+  }
+
+  return []
 }

@@ -6,7 +6,7 @@
   <p><a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">MIT license</a></p>
 </div>
 
-Frameleaf is an open-source visual workspace for existing Vue 3 and HTML/CSS projects. Open a local folder, select an element on the running page and adjust its text, spacing, color or layout. Export the edited source and assets as a ZIP. It runs in your browser without an account or API key.
+Frameleaf is an open-source visual workspace for existing **React 19, Vue 3, and HTML/CSS (including Tailwind CSS)** projects. Open a local folder, select an element on the running page, resize directly on the canvas, and adjust text, spacing, color or layout. Export selective `git apply` patches, three-way merge updated projects, or download a full ZIP. It runs locally in your browser without an account or API key.
 
 ![The visual workspace with page layers, a selected Save trail button and the radius set to 24px](docs/visual-studio.png)
 
@@ -88,12 +88,19 @@ Open a project folder with **导入项目** (Import project), or pick a ZIP or a
 
 [Compare a design and its implementation](docs/guide.md#compare-and-review) · [Supported files and limits](docs/guide.md#bring-your-own-files)
 
-## What v0.5.1 supports
+## What v1.0.1 supports
 
-- **Two-way editing** connects the selected layer to its Vue template, scoped styles, external CSS or static HTML. Shared templates affect every instance. Change runtime bindings in code. The design draft remains independent.
-- **Vue preview** runs trusted client-side code in a sandbox after you opt in. It supports common Vue 3 and Vite layouts. Extra packages may need [local bundling](docs/guide.md#extra-packages). Server rendering, arbitrary Vite plugins and React projects are outside this preview.
-- **Local drafts** live in browser storage, with one design and multiple projects per origin. Click the Frameleaf logo to resume or remove a draft. Undo history lasts for the current editing session. Download backups before clearing site data or switching ports.
-- **Static previews** disable scripts, form submissions and external resources. The design SDK may fetch fonts or icons. Exported pages can run their original scripts outside the preview. [Storage and preview details](docs/guide.md#storage-and-preview-boundaries)
+| Stack | Support level | Notes |
+| --- | --- | --- |
+| Static HTML + CSS | **Full two-way editing** | Layer tree, media queries, resize handles, selective `.patch` and ZIP export |
+| Vue 3 + Vite + CSS / Scoped CSS | **Full two-way editing** | Built-in Vue 3, Vue Router 4, Pinia 3, component path and repeated instance navigation |
+| React 19 + Vite + CSS / JSX inline styles | **Full two-way editing** | Built-in React 19 runtime, Fiber component path, unit-safe `style={{ ... }}` and minimal CSS diffs |
+| React / Vue / HTML + Tailwind CSS | **Static utility class editing** | Zero-network preview synthesis, in-place conflicting utility replacement; dynamic `className={...}` / `:class` kept read-only |
+| Complex dependencies / Sass / CSS Modules / APIs | **Diagnostics + local bridge** | Pre-run static diagnostics plus `npm run bridge -- <project-dir>` with optimistic concurrency checks |
+| SSR / custom Vite build plugins | **Source editing only** | Sandbox skips server code and custom plugins; source editing and export remain available |
+
+- **Precision & safety**: Shared-instance canvas highlights, hard isolation guard for un-isolatable shared templates (styles and text), corner/edge resize handles with single-step undo, and Desktop ⇄ Mobile quick flip.
+- **Clean handoff & iteration**: Per-item checkboxes with `git apply`-compatible `.patch` export (including newly created files), structured AI context handoff for Codex / Claude Code, and cluster-based three-way merge when syncing updated projects.
 
 ## Development
 

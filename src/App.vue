@@ -89,6 +89,7 @@ const {
   urls,
   version,
   exportWeb,
+  refreshAssets,
   recent,
   current,
   remove
@@ -679,6 +680,7 @@ onUnmounted(() => {
         :urls="urls"
         @open="open(mode === 'visual' ? 'visual' : 'split', $event)"
         @export="exportWeb"
+        @refresh-assets="refreshAssets"
         @folder="projectDir?.click()"
         @mode="open($event)"
         @compare="review($event)"

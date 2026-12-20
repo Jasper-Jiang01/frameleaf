@@ -14,6 +14,7 @@ export interface Edit {
   inserted: string
   time: number
   note?: EditNote
+  batch?: number
 }
 
 // Keep project history independent of the optional source view. Store only the changed range.
@@ -22,7 +23,7 @@ export function projectHistory(project: Project) {
   const future = shallowReactive<Edit[]>([])
   let bytes = 0
   const cost = (e: Edit) => (e.removed.length + e.inserted.length) * 2
-  function write(file: Source, next: string, note?: EditNote) {
+  function write(file: Source, next: string, note?: EditNote, batch?: number) {
     const old = file.text
     if (old === next) return
     let start = 0,
@@ -38,9 +39,11 @@ export function projectHistory(project: Project) {
     // Combine contiguous typing, never two inspector commits.
     if (
       !note &&
+      !batch &&
       !future.length &&
       previous &&
       !previous.note &&
+      !previous.batch &&
       previous.path === file.path &&
       !removed &&
       !previous.removed &&
@@ -51,7 +54,7 @@ export function projectHistory(project: Project) {
       previous.time = time
       bytes += inserted.length * 2
     } else {
-      const edit = { path: file.path, start, removed, inserted, note, time }
+      const edit = { path: file.path, start, removed, inserted, note, time, ...(batch ? { batch } : {}) }
       past.push(edit)
       bytes += cost(edit)
     }
@@ -61,19 +64,27 @@ export function projectHistory(project: Project) {
   }
   function step(redo: boolean) {
     const stack = redo ? future : past
-    const edit = stack.at(-1)
-    if (!edit) return
-    const file = project.sources.find((f) => f.path === edit.path)
-    const { start, removed, inserted } = edit
-    const [from, to] = redo ? [removed, inserted] : [inserted, removed]
-    if (!file || file.text.slice(start, start + from.length) !== from)
-      throw Error('文件内容已变化，无法恢复这一步')
-    file.text = file.text.slice(0, start) + to + file.text.slice(start + from.length)
-    stack.pop()
-    const destination = redo ? past : future
-    destination.push(edit)
-    bytes += (redo ? 1 : -1) * cost(edit)
-    return { path: file.path, start, end: start + to.length }
+    const first = stack.at(-1)
+    if (!first) return
+    const batch = first.batch
+    let lastRange: { path: string; start: number; end: number } | undefined
+    while (stack.length) {
+      const edit = stack.at(-1)!
+      if (lastRange && (!batch || edit.batch !== batch)) break
+      const file = project.sources.find((f) => f.path === edit.path)
+      const { start, removed, inserted } = edit
+      const [from, to] = redo ? [removed, inserted] : [inserted, removed]
+      if (!file || file.text.slice(start, start + from.length) !== from)
+        throw Error('文件内容已变化，无法恢复这一步')
+      file.text = file.text.slice(0, start) + to + file.text.slice(start + from.length)
+      stack.pop()
+      const destination = redo ? past : future
+      destination.push(edit)
+      bytes += (redo ? 1 : -1) * cost(edit)
+      lastRange = { path: file.path, start, end: start + to.length }
+      if (!batch) break
+    }
+    return lastRange
   }
   return { past, future, write, step }
 }

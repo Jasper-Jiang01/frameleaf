@@ -124,7 +124,16 @@ function commit(name: Property, e?: Event) {
   }
 }
 function commitText() {
-  if (textDraft.value !== undefined) emit('text', textDraft.value)
+  if (textDraft.value === undefined) return
+  if (isolatedBlocked.value) {
+    textDraft.value = undefined
+    warning.value =
+      '当前元素来自共享模板（本页共 ' +
+      props.layer.instances +
+      ' 个实例），无法仅修改单个实例，已停止写入。'
+    return
+  }
+  emit('text', textDraft.value)
   textDraft.value = undefined
 }
 function cancel(e: Event) {

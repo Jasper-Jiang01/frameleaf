@@ -1,5 +1,5 @@
 import { diffLines } from 'diff'
-import { source, type Project } from './project'
+import type { Project } from './project'
 
 interface Hunk {
   baseStart: number
@@ -18,7 +18,7 @@ export interface MergeConflict {
 
 export interface FileMergePlan {
   path: string
-  status: 'unchanged' | 'updated' | 'auto-merged' | 'conflict' | 'added'
+  status: 'unchanged' | 'updated' | 'auto-merged' | 'conflict' | 'added' | 'deleted'
   incomingText: string
   mergedText: string
   conflicts: MergeConflict[]
@@ -30,6 +30,7 @@ export interface ProjectSyncPlan {
   addedCount: number
   autoMergedCount: number
   updatedCount: number
+  deletedCount: number
 }
 
 function splitLines(text: string): string[] {
@@ -64,13 +65,24 @@ function toHunks(base: string, target: string): Hunk[] {
   return hunks
 }
 
-function overlaps(a: Hunk, b: Hunk): boolean {
-  if (a.baseStart === a.baseEnd && b.baseStart === b.baseEnd) return a.baseStart === b.baseStart
-  return a.baseStart < b.baseEnd && b.baseStart < a.baseEnd
+// Reconstruct a contiguous slice [start, end) of baseLines with a sorted list of
+// non-overlapping hunks from one side applied.
+function applyClusterHunks(baseLines: string[], start: number, end: number, hunks: Hunk[]): string {
+  const out: string[] = []
+  let pos = start
+  for (const h of hunks) {
+    while (pos < h.baseStart) out.push(baseLines[pos++])
+    out.push(...h.replacement)
+    pos = h.baseEnd
+  }
+  while (pos < end) out.push(baseLines[pos++])
+  return out.join('')
 }
 
-// Line-level three-way merge preserving non-overlapping visual edits and colleague
-// logic changes, while surfacing overlapping edits as explicit resolvable conflicts.
+// Strict cluster-based line-level three-way merge (diff3 semantics).
+// Any overlapping OR boundary-touching edits (including an insertion right at the
+// start/end of a replacement on the other side) are grouped into one cluster and
+// surfaced as an explicit conflict unless both sides produced identical text.
 export function threeWayMerge(
   path: string,
   base: string,
@@ -93,55 +105,77 @@ export function threeWayMerge(
   let ii = 0
 
   while (di < draftHunks.length || ii < incHunks.length) {
-    const dh = draftHunks[di]
-    const ih = incHunks[ii]
+    const nextD = draftHunks[di]
+    const nextI = incHunks[ii]
 
-    if (dh && ih && overlaps(dh, ih)) {
-      const start = Math.min(dh.baseStart, ih.baseStart)
-      const end = Math.max(dh.baseEnd, ih.baseEnd)
-      while (cursor < start) out.push(baseLines[cursor++])
+    // Seed the next cluster from whichever side begins earliest in baseLines.
+    let clusterStart: number
+    let clusterEnd: number
+    const cDraft: Hunk[] = []
+    const cInc: Hunk[] = []
 
-      const draftChunk = [
-        ...baseLines.slice(start, dh.baseStart),
-        ...dh.replacement,
-        ...baseLines.slice(dh.baseEnd, end)
-      ].join('')
-      const incomingChunk = [
-        ...baseLines.slice(start, ih.baseStart),
-        ...ih.replacement,
-        ...baseLines.slice(ih.baseEnd, end)
-      ].join('')
+    if (nextD && (!nextI || nextD.baseStart <= nextI.baseStart)) {
+      clusterStart = nextD.baseStart
+      clusterEnd = nextD.baseEnd
+      cDraft.push(nextD)
+      di++
+    } else {
+      clusterStart = nextI!.baseStart
+      clusterEnd = nextI!.baseEnd
+      cInc.push(nextI!)
+      ii++
+    }
 
+    // Expand cluster until no remaining hunk from either side overlaps or touches [clusterStart, clusterEnd].
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      while (di < draftHunks.length && draftHunks[di].baseStart <= clusterEnd) {
+        const h = draftHunks[di++]
+        cDraft.push(h)
+        if (h.baseEnd > clusterEnd) {
+          clusterEnd = h.baseEnd
+          expanded = true
+        }
+      }
+      while (ii < incHunks.length && incHunks[ii].baseStart <= clusterEnd) {
+        const h = incHunks[ii++]
+        cInc.push(h)
+        if (h.baseEnd > clusterEnd) {
+          clusterEnd = h.baseEnd
+          expanded = true
+        }
+      }
+    }
+
+    while (cursor < clusterStart) out.push(baseLines[cursor++])
+
+    if (cDraft.length && !cInc.length) {
+      out.push(applyClusterHunks(baseLines, clusterStart, clusterEnd, cDraft))
+    } else if (cInc.length && !cDraft.length) {
+      out.push(applyClusterHunks(baseLines, clusterStart, clusterEnd, cInc))
+    } else {
+      const draftChunk = applyClusterHunks(baseLines, clusterStart, clusterEnd, cDraft)
+      const incomingChunk = applyClusterHunks(baseLines, clusterStart, clusterEnd, cInc)
       if (draftChunk === incomingChunk) {
         out.push(incomingChunk)
       } else {
-        const id = `${path}:${start + 1}`
+        const id = `${path}:${clusterStart + 1}`
         conflicts.push({
           id,
           path,
-          line: start + 1,
-          baseText: baseLines.slice(start, end).join('').trim(),
+          line: clusterStart + 1,
+          baseText: baseLines.slice(clusterStart, clusterEnd).join('').trim(),
           draftText: draftChunk.trim(),
           incomingText: incomingChunk.trim()
         })
         const pick = choices?.[id] ?? 'incoming'
         out.push(pick === 'draft' ? draftChunk : incomingChunk)
       }
-      cursor = end
-      di++
-      ii++
-    } else if (dh && (!ih || dh.baseStart < ih.baseStart)) {
-      while (cursor < dh.baseStart) out.push(baseLines[cursor++])
-      out.push(...dh.replacement)
-      cursor = dh.baseEnd
-      di++
-    } else if (ih) {
-      while (cursor < ih.baseStart) out.push(baseLines[cursor++])
-      out.push(...ih.replacement)
-      cursor = ih.baseEnd
-      ii++
     }
+    cursor = clusterEnd
   }
+
   while (cursor < baseLines.length) out.push(baseLines[cursor++])
 
   return {
@@ -151,13 +185,19 @@ export function threeWayMerge(
   }
 }
 
+function isFullArchive(incoming: Project): boolean {
+  return incoming.sources.some((f) => /(^|\/)(package\.json|index\.html?)$/i.test(f.path))
+}
+
 export function planProjectSync(current: Project, incoming: Project): ProjectSyncPlan {
   const currentMap = new Map(current.sources.map((f) => [f.path, f]))
+  const incomingSet = new Set(incoming.sources.map((f) => f.path))
   const files: FileMergePlan[] = []
   const conflicts: MergeConflict[] = []
   let addedCount = 0
   let autoMergedCount = 0
   let updatedCount = 0
+  let deletedCount = 0
 
   for (const nextFile of incoming.sources) {
     const prev = currentMap.get(nextFile.path)
@@ -185,29 +225,75 @@ export function planProjectSync(current: Project, incoming: Project): ProjectSyn
     })
   }
 
-  return { files, conflicts, addedCount, autoMergedCount, updatedCount }
+  // Only detect deleted files when syncing a full project archive (not a partial patch/single-file drop).
+  if (isFullArchive(incoming)) {
+    for (const prev of current.sources) {
+      if (incomingSet.has(prev.path) || prev.created) continue
+      if (prev.text === prev.original) {
+        deletedCount++
+        files.push({
+          path: prev.path,
+          status: 'deleted',
+          incomingText: '',
+          mergedText: '',
+          conflicts: []
+        })
+      } else {
+        const conflict: MergeConflict = {
+          id: `${prev.path}:deleted`,
+          path: prev.path,
+          line: 1,
+          baseText: prev.original.slice(0, 160).trim(),
+          draftText: prev.text.slice(0, 160).trim(),
+          incomingText: '（新版已删除此文件）'
+        }
+        conflicts.push(conflict)
+        files.push({
+          path: prev.path,
+          status: 'conflict',
+          incomingText: '',
+          mergedText: '',
+          conflicts: [conflict]
+        })
+      }
+    }
+  }
+
+  return { files, conflicts, addedCount, autoMergedCount, updatedCount, deletedCount }
 }
 
 // Apply the resolved sync plan to `current` in place, advancing every synced file's
-// `original` baseline to the latest incoming content so next-round patches stay clean.
+// `original` baseline to the latest incoming content, removing deleted files on full sync,
+// and updating same-path assets.
 export function applyProjectSync(
   current: Project,
   incoming: Project,
   choices: Record<string, 'incoming' | 'draft'>
 ) {
   const currentMap = new Map(current.sources.map((f) => [f.path, f]))
+  const incomingSet = new Set(incoming.sources.map((f) => f.path))
   for (const nextFile of incoming.sources) {
     const prev = currentMap.get(nextFile.path)
     if (!prev) {
-      current.sources.push(source(nextFile.path, nextFile.text))
+      current.sources.push({ path: nextFile.path, text: nextFile.text, original: nextFile.text })
       continue
     }
     const res = threeWayMerge(nextFile.path, prev.original, prev.text, nextFile.text, choices)
     prev.original = nextFile.text
     prev.text = res.merged
+    delete prev.created
   }
-  const existingAssets = new Set(current.assets.map((a) => a.path))
+  if (isFullArchive(incoming)) {
+    current.sources = current.sources.filter((f) => {
+      if (incomingSet.has(f.path) || f.created) return true
+      if (f.text === f.original) return false
+      return choices[`${f.path}:deleted`] === 'draft'
+    })
+  }
+  const assetMap = new Map(current.assets.map((a, idx) => [a.path, idx]))
   for (const asset of incoming.assets) {
-    if (!existingAssets.has(asset.path)) current.assets.push(asset)
+    const existingIdx = assetMap.get(asset.path)
+    if (existingIdx !== undefined) current.assets[existingIdx] = asset
+    else current.assets.push(asset)
   }
 }

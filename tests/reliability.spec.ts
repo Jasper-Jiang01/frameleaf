@@ -1,0 +1,417 @@
+import { test, expect, type Page } from '@playwright/test'
+import { unzipSync, strFromU8, zipSync, strToU8 } from 'fflate'
+import { execFileSync } from 'node:child_process'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { threeWayMerge, applyProjectSync, planProjectSync } from '../src/web/mergeProject'
+import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../src/web/deliver'
+import type { Project, Source } from '../src/web/project'
+import { projectHistory } from '../src/web/history'
+
+const source = (path: string, text: string, created?: boolean): Source =>
+  created ? { path, text, original: text, created: true } : { path, text, original: text }
+
+const paper = (p: Page) => p.frameLocator('.livePaper iframe')
+const field = (p: Page, name: string) => p.locator('.property [data-property="' + name + '"]')
+
+test('P0-1: threeWayMerge flags conflict when insertion touches replacement instead of duplicating lines', () => {
+  const base = '<main>\n  <button>Buy</button>\n</main>\n'
+  const draft = '<main>\n  <h1>New</h1>\n  <button>Buy</button>\n</main>\n'
+  const incoming = '<main>\n  <button>Pay</button>\n</main>\n'
+
+  const res = threeWayMerge('index.html', base, draft, incoming)
+  expect(res.status).toBe('conflict')
+  expect(res.conflicts).toHaveLength(1)
+  // Default safe choice ('incoming') must never duplicate the old Buy button.
+  expect(res.merged).toBe(incoming)
+  expect(res.merged).not.toContain('Buy')
+
+  const pickDraft = threeWayMerge('index.html', base, draft, incoming, {
+    [res.conflicts[0].id]: 'draft'
+  })
+  expect(pickDraft.merged).toBe(draft)
+})
+
+test('P1-1 & P1-3: selective patch preserves pre-session draft edits and formats new files for git apply', async () => {
+  const file = source('style.css', 'a { color: red; }\nb { gap: 8px; }\n')
+  // Simulate a restored draft that already had `color: red` -> `color: blue` saved in an earlier session.
+  file.text = 'a { color: blue; }\nb { gap: 8px; }\n'
+  const newFile = source('extra.css', '', true)
+  newFile.text = '.badge { border-radius: 8px; }\n'
+  const existingEmpty = source('empty.css', '')
+  existingEmpty.text = 'body { margin: 0; }\n'
+
+  const project: Project = {
+    sources: [file, newFile, existingEmpty],
+    assets: [],
+    entry: 'style.css',
+    active: 'style.css',
+    width: 800,
+    height: 600
+  }
+  const { past, write } = projectHistory(project)
+  // Session edit 0: change gap 8px -> 16px
+  write(file, file.text.replace('gap: 8px', 'gap: 16px'))
+  // Session edit 1: change color blue -> green (we will exclude this one!)
+  write(file, file.text.replace('color: blue', 'color: green'))
+
+  const sel = buildSelectiveTexts(project, past, new Set([1]))
+  expect(sel.conflicts).toEqual([])
+  // Pre-session edit `color: blue` AND kept session edit `gap: 16px` must BOTH be preserved.
+  expect(sel.texts.get('style.css')).toBe('a { color: blue; }\nb { gap: 16px; }\n')
+
+  const patch = createUnifiedPatch(project, sel.texts)
+  expect(patch).toContain('new file mode 100644')
+  expect(patch).toContain('--- /dev/null')
+  expect(patch).toContain('+++ b/extra.css')
+  // Existing empty baseline file must NOT be treated as a new file!
+  expect(patch).toContain('diff --git a/empty.css b/empty.css\n--- a/empty.css')
+
+  const work = await mkdtemp(join(tmpdir(), 'frameleaf-newfile-patch-'))
+  try {
+    await writeFile(join(work, 'style.css'), file.original, 'utf8')
+    await writeFile(join(work, 'empty.css'), '', 'utf8')
+    const patchPath = join(work, 'changes.patch')
+    await writeFile(patchPath, patch, 'utf8')
+    execFileSync('git', ['apply', '--check', patchPath], { cwd: work })
+    execFileSync('git', ['apply', patchPath], { cwd: work })
+    expect(await readFile(join(work, 'style.css'), 'utf8')).toBe(
+      'a { color: blue; }\nb { gap: 16px; }\n'
+    )
+    expect(await readFile(join(work, 'extra.css'), 'utf8')).toBe(
+      '.badge { border-radius: 8px; }\n'
+    )
+    expect(await readFile(join(work, 'empty.css'), 'utf8')).toBe('body { margin: 0; }\n')
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('P1-2: applyProjectSync updates same-path binary assets with newer bytes', () => {
+  const current: Project = {
+    sources: [source('index.html', '<img src="logo.svg">')],
+    assets: [{ path: 'logo.svg', bytes: strToU8('<svg>old</svg>') }],
+    entry: 'index.html',
+    active: 'index.html',
+    width: 800,
+    height: 600
+  }
+  const incoming: Project = {
+    sources: [source('index.html', '<img src="logo.svg">')],
+    assets: [{ path: 'logo.svg', bytes: strToU8('<svg>new-v2</svg>') }],
+    entry: 'index.html',
+    active: 'index.html',
+    width: 800,
+    height: 600
+  }
+  applyProjectSync(current, incoming, {})
+  expect(current.assets).toHaveLength(1)
+  expect(strFromU8(current.assets[0].bytes)).toBe('<svg>new-v2</svg>')
+})
+
+test('P0-2: SE corner drag updates both width and height cleanly without corrupting CSS offsets', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const html = '<!doctype html><html><head><link rel="stylesheet" href="s.css"></head><body><button>Go</button></body></html>'
+  const css = 'button { width: 90px; height: 40px; }\n'
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([
+      { name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) },
+      { name: 's.css', mimeType: 'text/css', buffer: Buffer.from(css) }
+    ])
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const btn = paper(page).locator('button')
+  await expect(btn).toHaveCSS('width', '90px')
+  await expect(btn).toHaveCSS('height', '40px')
+  await btn.click()
+
+  const handle = page.locator('[data-handle="se"]')
+  await expect(handle).toBeVisible()
+  const box = (await handle.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 20, { steps: 5 })
+  await page.mouse.up()
+
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载网页 ZIP').click()
+  const files = unzipSync(await readFile(await (await dl).path()))
+  const outCss = strFromU8(files['s.css'])
+  expect(outCss).toMatch(/^button \{ width: \d+px; height: \d+px; \}\n$/)
+  expect(outCss).not.toContain('pxx')
+
+  // Single undo restores original width & height together.
+  await page.getByTitle('撤销代码修改').click()
+  await expect(btn).toHaveCSS('width', '90px')
+  await expect(btn).toHaveCSS('height', '40px')
+})
+
+test('P0-3 & P0-4: React numeric style preserves px units, dynamic style blocks duplicate attrs, and isolate blocks text edits', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+
+  const appSrc = `export default function App() {
+  const dyn = { color: 'white' }
+  return (
+    <main>
+      <button className="num" style={{ width: 120, height: 44 }}>Numeric</button>
+      <button className="dyn" style={dyn}>Dynamic</button>
+      {[1, 2].map((n) => (
+        <button key={n} className="rep">Repeat</button>
+      ))}
+    </main>
+  )
+}
+`
+  const archive = Buffer.from(
+    zipSync({
+      'package.json': strToU8(JSON.stringify({ name: 'react-safety', dependencies: { react: '^19.0.0' } })),
+      'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
+      'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
+      'src/App.tsx': strToU8(appSrc)
+    })
+  )
+
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'react-safety.zip', mimeType: 'application/zip', buffer: archive })
+  await page.locator('.modebar').getByText('分屏').click()
+  await page.getByText('信任并预览').click()
+
+  // 1) Numeric JSX style: width: 120, height: 44 must remain valid pixel lengths when editing border-radius.
+  const numBtn = paper(page).locator('button.num')
+  await expect(numBtn).toHaveCSS('width', '120px')
+  await numBtn.click()
+  await field(page, 'border-radius').fill('16')
+  await field(page, 'border-radius').press('Enter')
+  await expect(numBtn).toHaveCSS('width', '120px')
+  await expect(numBtn).toHaveCSS('height', '44px')
+  await expect(numBtn).toHaveCSS('border-radius', '16px')
+
+  // 2) Dynamic style={dyn}: must block inline write instead of inserting a duplicate style attribute.
+  const dynBtn = paper(page).locator('button.dyn')
+  await dynBtn.click()
+  await field(page, 'border-radius').fill('20')
+  await field(page, 'border-radius').press('Enter')
+  await expect(page.locator('.toast')).toContainText('动态样式绑定')
+
+  // 3) Isolate guard on repeated template: text edit must ALSO be blocked!
+  const repBtn = paper(page).locator('button.rep').first()
+  await repBtn.click()
+  await page.locator('.property').getByText('仅此实例', { exact: true }).click()
+  const textInput = page.locator('.property').getByLabel('文本内容')
+  await textInput.fill('Changed')
+  await textInput.press('Enter')
+  await expect(paper(page).locator('button.rep').first()).toHaveText('Repeat')
+  await expect(paper(page).locator('button.rep').nth(1)).toHaveText('Repeat')
+
+  // Verify exported App.tsx has clean numeric px units, single style attr on dyn, and untouched Repeat text.
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载 React 工程 ZIP').click()
+  const out = strFromU8(unzipSync(await readFile(await (await dl).path()))['src/App.tsx'])
+  expect(out).toContain('width: 120')
+  expect(out).toContain('height: 44')
+  expect(out).toContain('borderRadius: "16px"')
+  expect(out).toContain('<button className="dyn" style={dyn}>Dynamic</button>')
+  expect(out).toContain('>Repeat</button>')
+})
+
+test('review-v1.0.1 P0-2 & P2-1: selective patch transforms skipped coordinates across earlier length changes and matches summary', async () => {
+  const file = source('site.css', 'main{display:flex;width:100px;gap:2px;height:30px}\n')
+  const project: Project = {
+    sources: [file],
+    assets: [],
+    entry: 'site.css',
+    active: 'site.css',
+    width: 800,
+    height: 600
+  }
+  const { past, write } = projectHistory(project)
+  // 1) height: 30px -> 330px
+  write(file, file.text.replace('height:30px', 'height:330px'))
+  // 2) width: 100px -> calc(100% - 20px)
+  write(file, file.text.replace('width:100px', 'width:calc(100% - 20px)'))
+  // 3) gap: 2px -> 20px
+  write(file, file.text.replace('gap:2px', 'gap:20px'))
+
+  // Uncheck step 0 (height) only!
+  const sel = buildSelectiveTexts(project, past, new Set([0]))
+  expect(sel.conflicts).toEqual([])
+  expect(sel.texts.get('site.css')).toBe(
+    'main{display:flex;width:calc(100% - 20px);gap:20px;height:30px}\n'
+  )
+
+  const patch = createUnifiedPatch(project, sel.texts)
+  const work = await mkdtemp(join(tmpdir(), 'frameleaf-p0-2-'))
+  try {
+    await writeFile(join(work, 'site.css'), file.original, 'utf8')
+    const p = join(work, 'out.patch')
+    await writeFile(p, patch, 'utf8')
+    execFileSync('git', ['apply', '--check', p], { cwd: work })
+    execFileSync('git', ['apply', p], { cwd: work })
+    expect(await readFile(join(work, 'site.css'), 'utf8')).toBe(
+      'main{display:flex;width:calc(100% - 20px);gap:20px;height:30px}\n'
+    )
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+
+  // P2-1: unchecking all edits must exclude the file from both patch and delivery summary.
+  const none = createDeliverySummary(project, past, new Set([0, 1, 2]))
+  expect(none).not.toContain('site.css')
+})
+
+test('review-v1.0.1 P0-1 & P0-3: React SE drag updates width/height without duplicate keys, and radius edit preserves aspectRatio, gridColumn, and Data URL', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+
+  const appSrc = `export default function App() {
+  return (
+    <main>
+      <button className="drag" style={{ width: 90, height: 40 }}>Buy</button>
+      <div
+        className="card"
+        style={{
+          width: 120,
+          aspectRatio: 2,
+          gridColumn: 3,
+          backgroundImage: "url(data:image/gif;base64,AAAA)"
+        }}
+      >
+        Card
+      </div>
+    </main>
+  )
+}
+`
+  const archive = Buffer.from(
+    zipSync({
+      'package.json': strToU8(JSON.stringify({ name: 'jsx-exact', dependencies: { react: '^19.0.0' } })),
+      'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
+      'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
+      'src/App.tsx': strToU8(appSrc)
+    })
+  )
+
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'jsx-exact.zip', mimeType: 'application/zip', buffer: archive })
+  await page.locator('.modebar').getByText('分屏').click()
+  await page.getByText('信任并预览').click()
+
+  // P0-1: drag SE corner twice on <button style={{ width: 90, height: 40 }}>
+  const dragBtn = paper(page).locator('button.drag')
+  await dragBtn.click()
+  const handle = page.locator('[data-handle="se"]')
+  const box1 = (await handle.boundingBox())!
+  await page.mouse.move(box1.x + box1.width / 2, box1.y + box1.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box1.x + box1.width / 2 + 30, box1.y + box1.height / 2 + 20, { steps: 4 })
+  await page.mouse.up()
+
+  await expect(dragBtn).not.toHaveCSS('width', '90px')
+  const wAfter = await dragBtn.evaluate((el) => parseFloat(getComputedStyle(el).width))
+  const hAfter = await dragBtn.evaluate((el) => parseFloat(getComputedStyle(el).height))
+  expect(wAfter).toBeGreaterThan(95)
+  expect(hAfter).toBeGreaterThan(45)
+
+  // P0-3: edit ONLY border-radius on .card and verify untouched members stay verbatim.
+  await paper(page).locator('div.card').click()
+  await field(page, 'border-radius').fill('16')
+  await field(page, 'border-radius').press('Enter')
+
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载 React 工程 ZIP').click()
+  const out = strFromU8(unzipSync(await readFile(await (await dl).path()))['src/App.tsx'])
+
+  // P0-1: no duplicate width/height keys!
+  const dragLine = out.split('\n').find((l) => l.includes('className="drag"'))!
+  expect(dragLine.match(/\bwidth:/g)).toHaveLength(1)
+  expect(dragLine.match(/\bheight:/g)).toHaveLength(1)
+
+  // P0-3: untouched numeric props and Data URL preserved verbatim!
+  expect(out).toContain('width: 120,')
+  expect(out).toContain('aspectRatio: 2,')
+  expect(out).toContain('gridColumn: 3,')
+  expect(out).toContain('backgroundImage: "url(data:image/gif;base64,AAAA)",')
+  expect(out).toContain('borderRadius: "16px"')
+})
+
+test('review-v1.0.1 P1-1 & P1-4: cross-file SE drag updates both a.css & b.css with single undo, and full sync removes deleted files', async ({
+  page
+}) => {
+  // P1-4 unit check: full archive without old.css removes it cleanly.
+  const current: Project = {
+    sources: [source('index.html', '<main/>'), source('old.css', '.old{}')],
+    assets: [],
+    entry: 'index.html',
+    active: 'index.html',
+    width: 800,
+    height: 600
+  }
+  const incoming: Project = {
+    sources: [source('index.html', '<main/>')],
+    assets: [],
+    entry: 'index.html',
+    active: 'index.html',
+    width: 800,
+    height: 600
+  }
+  const plan = planProjectSync(current, incoming)
+  expect(plan.deletedCount).toBe(1)
+  applyProjectSync(current, incoming, {})
+  expect(current.sources.map((s) => s.path)).toEqual(['index.html'])
+
+  // P1-1 E2E check: width in a.css, height in b.css, single SE drag updates both & single undo reverts both!
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const html =
+    '<!doctype html><html><head><link rel="stylesheet" href="a.css"><link rel="stylesheet" href="b.css"></head><body><button>Cross</button></body></html>'
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([
+      { name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) },
+      { name: 'a.css', mimeType: 'text/css', buffer: Buffer.from('button { width: 90px; }\n') },
+      { name: 'b.css', mimeType: 'text/css', buffer: Buffer.from('button { height: 40px; }\n') }
+    ])
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const btn = paper(page).locator('button')
+  await expect(btn).toHaveCSS('width', '90px')
+  await expect(btn).toHaveCSS('height', '40px')
+  await btn.click()
+
+  const handle = page.locator('[data-handle="se"]')
+  const box = (await handle.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 25, { steps: 5 })
+  await page.mouse.up()
+
+  const w2 = await btn.evaluate((el) => parseFloat(getComputedStyle(el).width))
+  const h2 = await btn.evaluate((el) => parseFloat(getComputedStyle(el).height))
+  expect(w2).toBeGreaterThan(95)
+  expect(h2).toBeGreaterThan(45)
+
+  // Single undo reverts BOTH a.css and b.css!
+  await page.getByTitle('撤销代码修改').click()
+  await expect(btn).toHaveCSS('width', '90px')
+  await expect(btn).toHaveCSS('height', '40px')
+})

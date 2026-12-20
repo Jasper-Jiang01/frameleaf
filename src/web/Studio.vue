@@ -56,6 +56,7 @@ import {
 import { useCanvasPick } from './useCanvasPick'
 import StyleInspector from './StyleInspector.vue'
 import {
+  applyStylePair,
   readStyles,
   stylePatch,
   type Fields,
@@ -94,6 +95,7 @@ const emit = defineEmits<{
   notice: [message: string]
   folder: []
   export: []
+  refreshAssets: []
   open: [action: File[] | 'generate' | 'blank' | 'example' | 'vue' | 'react']
   mode: [mode: Mode]
   compare: [html: string]
@@ -311,7 +313,7 @@ async function loadSyncFiles(event: Event) {
     emit('notice', err instanceof Error ? err.message : '无法读取新版工程文件')
   }
 }
-function confirmSync() {
+async function confirmSync() {
   if (!syncState.value) return
   const { incoming, plan, choices } = syncState.value
   applyProjectSync(project, incoming, choices)
@@ -320,10 +322,12 @@ function confirmSync() {
   excludedEdits.value = new Set()
   syncDialog.value?.close()
   syncState.value = undefined
+  emit('refreshAssets')
+  await nextTick()
   refresh()
   emit(
     'notice',
-    `已同步新版基线（自动合并 ${plan.autoMergedCount} 个文件，处理 ${plan.conflicts.length} 处冲突）`
+    `已同步新版基线（自动合并 ${plan.autoMergedCount} 个文件，删除 ${plan.deletedCount} 个，处理 ${plan.conflicts.length} 处冲突）`
   )
 }
 const fileTabs = ref<HTMLElement>()
@@ -455,7 +459,7 @@ function createFile() {
       'notice',
       app ? '请填写有效且不重复的源码文件名' : '请填写不重复的 HTML 或 CSS 文件名'
     )
-  const file = source(name, '')
+  const file = source(name, '', true)
   file.text = isVue(name)
     ? '<template>\n  <section>New component</section>\n</template>\n\n<style scoped>\nsection { padding: 16px; }\n</style>\n'
     : isReact(name)
@@ -613,6 +617,12 @@ function edit(text: string) {
   clearTimeout(debounce)
   debounce = window.setTimeout(refresh, 160)
 }
+watch(
+  () => props.urls,
+  () => {
+    if (!app || trusted.value) refresh()
+  }
+)
 function refresh() {
   clearTimeout(debounce)
   if (app) {
@@ -842,41 +852,42 @@ function endResize() {
     changeStyle(edits[0][0], edits[0][1], activeScope.value)
     return
   }
-  // Batch width + height from corner drag into a single undoable history entry.
+  // Batch width + height from corner drag (same-file OR cross-file) into one undoable step.
   try {
-    const p1 = stylePatch(project, layer.value, edits[0][0], edits[0][1], fields.value[edits[0][0]], activeScope.value)
-    const file = project.sources.find((f) => f.path === p1.path)
-    if (!file) return
-    const temp = file.text.slice(0, p1.from) + p1.insert + file.text.slice(p1.to)
-    // Apply width first; if height targets the same file, chain into one write().
-    const savedText = file.text
-    file.text = temp
-    const nextLayer =
-      p1.path === (layer.value.path ?? project.entry) && layer.value.inline
-        ? {
-            ...layer.value,
-            inline: {
-              ...layer.value.inline,
-              to: p1.from + p1.insert.length,
-              css: p1.insert.replace(/^ ?style=/, '')
-            }
-          }
-        : layer.value
-    const p2 = stylePatch(project, nextLayer, edits[1][0], edits[1][1], fields.value[edits[1][0]], activeScope.value)
-    file.text = savedText
-    if (p2.path === p1.path) {
-      const finalText = temp.slice(0, p2.from) + p2.insert + temp.slice(p2.to)
-      write(file, finalText, {
-        target: layerTitle(layer.value),
-        label: '尺寸',
-        before: Math.round(bounds.value?.width ?? 0) + '×' + Math.round(bounds.value?.height ?? 0),
-        after: edits[0][1] + ' × ' + edits[1][1]
-      })
-      openFile(p1.path)
-      refresh()
-    } else {
-      changeStyle(edits[0][0], edits[0][1], activeScope.value)
+    const updates = applyStylePair(
+      project,
+      layer.value,
+      edits[0],
+      edits[1],
+      fields.value,
+      activeScope.value
+    )
+    if (!updates.length) {
+      emit('notice', '无法同时修改宽和高，已取消本次拖拽')
+      return
     }
+    const batchId = updates.length > 1 ? Date.now() : undefined
+    for (let i = 0; i < updates.length; i++) {
+      const u = updates[i]
+      const file = project.sources.find((f) => f.path === u.path)
+      if (!file) continue
+      write(
+        file,
+        u.text,
+        {
+          target: layerTitle(layer.value),
+          label: updates.length === 1 ? '尺寸' : propertyLabel(edits[i][0]),
+          before:
+            updates.length === 1
+              ? Math.round(bounds.value?.width ?? 0) + '×' + Math.round(bounds.value?.height ?? 0)
+              : fields.value[edits[i][0]].css || fields.value[edits[i][0]].computed,
+          after: updates.length === 1 ? edits[0][1] + ' × ' + edits[1][1] : edits[i][1]
+        },
+        batchId
+      )
+    }
+    openFile(updates[0].path)
+    refresh()
   } catch (err) {
     emit('notice', (err as Error).message)
   }
@@ -958,6 +969,10 @@ function changeText(value: string) {
   const item = layer.value
   const text = item?.text
   if (!item || !text || value === text.value) return
+  if (activeScope.value === 'isolate' && (item.instances ?? 1) > 1) {
+    emit('notice', '无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或条件逻辑区分。')
+    return
+  }
   void applyPatch(
     {
       path: item.path ?? project.entry,
@@ -1749,7 +1764,8 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
         </div>
         <p class="aiMeta">
           新增 {{ syncState.plan.addedCount }} 个文件 · 更新 {{ syncState.plan.updatedCount }} 个 ·
-          自动保留非冲突修改 {{ syncState.plan.autoMergedCount }} 个 ·
+          删除 {{ syncState.plan.deletedCount }} 个 · 自动保留非冲突修改
+          {{ syncState.plan.autoMergedCount }} 个 ·
           <b>{{ syncState.plan.conflicts.length }} 处冲突</b>
         </p>
         <p v-if="!syncState.plan.conflicts.length" class="syncClean">

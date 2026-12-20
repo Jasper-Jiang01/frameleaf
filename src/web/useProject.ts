@@ -203,6 +203,10 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
       if (request) void open(request.next, request.action)
     }
   }
+  async function refreshAssets() {
+    if (!project.value) return
+    urls.value = await assetUrls(project.value.assets)
+  }
   function exportWeb() {
     if (project.value) downloadProject(project.value)
   }
@@ -217,6 +221,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
     urls,
     version,
     exportWeb,
+    refreshAssets,
     recent,
     current,
     remove
