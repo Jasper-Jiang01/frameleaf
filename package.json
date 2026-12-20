@@ -1,6 +1,6 @@
 {
   "name": "frameleaf",
-  "version": "0.5.1",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "playwright test",
     "format": "prettier --write src tests *.ts index.html",
-    "vue:deps": "node scripts/vue-deps.mjs"
+    "vue:deps": "node scripts/vue-deps.mjs",
+    "bridge": "node scripts/bridge.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.2",
@@ -35,6 +36,8 @@
     "parse5": "8.1.1",
     "pinia": "3.0.4",
     "postcss": "8.5.35",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "sucrase": "3.35.1",
     "vue": "3.5.48",
     "vue-router": "4.6.5"

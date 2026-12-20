@@ -37,7 +37,8 @@ import {
   TriangleAlert,
   Plus,
   Copy,
-  ArrowUpRight
+  ArrowUpRight,
+  Sparkles
 } from '@lucide/vue'
 import { diffLines } from 'diff'
 import { strToU8 } from 'fflate'
@@ -62,7 +63,21 @@ import {
   type Scope,
   type Patch
 } from './styleSource'
-import { filename, isHtml, isVue, language, source, type Project } from './project'
+import {
+  filename,
+  importProject,
+  isHtml,
+  isReact,
+  isVue,
+  language,
+  source,
+  type Project
+} from './project'
+import { hasTailwind } from './tailwindSource'
+import { diagnoseProject } from './diagnose'
+import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from './deliver'
+import { buildAiPrompt, type CheckItem } from './aiHandoff'
+import { applyProjectSync, planProjectSync, type ProjectSyncPlan } from './mergeProject'
 import { buildPage, type Layer, type VueSnapshot } from './render'
 import { download } from '../files'
 import type { Mode } from './useProject'
@@ -79,12 +94,15 @@ const emit = defineEmits<{
   notice: [message: string]
   folder: []
   export: []
-  open: [action: File[] | 'generate' | 'blank' | 'example' | 'vue']
+  open: [action: File[] | 'generate' | 'blank' | 'example' | 'vue' | 'react']
   mode: [mode: Mode]
   compare: [html: string]
 }>()
 const project = props.project
-const vue = project.vue
+const app = project.vue ?? project.react
+const framework = project.vue ? 'Vue 3' : project.react ? 'React' : ''
+const tailwind = computed(() => hasTailwind(project))
+const report = computed(() => diagnoseProject(project, new Set(deps.value.keys())))
 const visual = computed(() => props.mode === 'visual')
 const { past, future, write, step } = projectHistory(project)
 const active = computed(() => project.sources.find((f) => f.path === project.active)!)
@@ -230,12 +248,88 @@ const {
 )
 const fields = shallowRef<Fields>()
 const bounds = ref<{ left: number; top: number; width: number; height: number }>()
+const peerBounds = ref<{ left: number; top: number; width: number; height: number }[]>([])
+const activeScope = ref<Scope>('auto')
 const changesOpen = ref(false)
 const changesDialog = ref<HTMLDialogElement>()
+const aiOpen = ref(false)
+const aiDialog = ref<HTMLDialogElement>()
+const aiGoal = ref('')
+const newCheckText = ref('')
+const checks = ref<CheckItem[]>([
+  { id: 'empty', label: '空状态 / 初始状态显示正常', done: false },
+  { id: 'interact', label: '交互操作后状态与文案更新正确', done: false },
+  { id: 'mobile', label: '手机端（390px）布局无溢出', done: false }
+])
+function openAiDialog() {
+  aiOpen.value = true
+  nextTick(() => aiDialog.value?.showModal())
+}
+function addCheck() {
+  const label = newCheckText.value.trim()
+  if (!label) return
+  checks.value.push({ id: 'c-' + Date.now(), label, done: false })
+  newCheckText.value = ''
+}
+const aiPrompt = computed(() =>
+  buildAiPrompt({
+    project,
+    layer: layer.value,
+    componentPath: componentTrail.value.map((r) => r.title),
+    fields: fields.value,
+    route: route.value,
+    goal: aiGoal.value,
+    checks: checks.value
+  })
+)
+async function copyAiPrompt() {
+  await copy(aiPrompt.value)
+  emit('notice', '已复制结构化上下文，可粘贴给 Codex 或编程助手')
+}
+
+const syncInput = ref<HTMLInputElement>()
+const syncDialog = ref<HTMLDialogElement>()
+const syncState = ref<{
+  incoming: Project
+  plan: ProjectSyncPlan
+  choices: Record<string, 'incoming' | 'draft'>
+}>()
+async function loadSyncFiles(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = input.files ? Array.from(input.files) : []
+  input.value = ''
+  if (!files.length) return
+  try {
+    const incoming = await importProject(files)
+    const plan = planProjectSync(project, incoming)
+    const choices: Record<string, 'incoming' | 'draft'> = {}
+    for (const c of plan.conflicts) choices[c.id] = 'incoming'
+    syncState.value = { incoming, plan, choices }
+    await nextTick()
+    syncDialog.value?.showModal()
+  } catch (err) {
+    emit('notice', err instanceof Error ? err.message : '无法读取新版工程文件')
+  }
+}
+function confirmSync() {
+  if (!syncState.value) return
+  const { incoming, plan, choices } = syncState.value
+  applyProjectSync(project, incoming, choices)
+  past.length = 0
+  future.length = 0
+  excludedEdits.value = new Set()
+  syncDialog.value?.close()
+  syncState.value = undefined
+  refresh()
+  emit(
+    'notice',
+    `已同步新版基线（自动合并 ${plan.autoMergedCount} 个文件，处理 ${plan.conflicts.length} 处冲突）`
+  )
+}
 const fileTabs = ref<HTMLElement>()
 const opened = ref(new Set([project.active]))
 const tabs = computed(() =>
-  vue
+  app
     ? Array.from(opened.value).map((path) => project.sources.find((f) => f.path === path)!)
     : project.sources
 )
@@ -254,7 +348,31 @@ watch(
   }
 )
 const summary = ref(false)
+const excludedEdits = ref(new Set<number>())
+function toggleEdit(index: number) {
+  const next = new Set(excludedEdits.value)
+  if (next.has(index)) next.delete(index)
+  else next.add(index)
+  excludedEdits.value = next
+}
+const selective = computed(() => buildSelectiveTexts(project, past, excludedEdits.value))
+function exportPatch() {
+  if (selective.value.conflicts.length) {
+    emit('notice', selective.value.conflicts[0])
+    return
+  }
+  const patch = createUnifiedPatch(project, selective.value.texts)
+  if (!patch.trim()) {
+    emit('notice', '请至少保留一项有效修改后再导出补丁')
+    return
+  }
+  download('frameleaf-changes.patch', strToU8(patch))
+}
+function copySummary() {
+  void copy(createDeliverySummary(project, past, excludedEdits.value))
+}
 function showChanges() {
+  excludedEdits.value = new Set()
   summary.value = visual.value
   changesOpen.value = true
   nextTick(() => changesDialog.value?.showModal())
@@ -265,7 +383,11 @@ const changes = computed(() =>
     .map((f) => ({
       path: f.path,
       parts: summary.value ? undefined : diffLines(f.original, f.text, { timeout: 100 }),
-      steps: summary.value ? past.filter((edit) => edit.path === f.path) : []
+      steps: summary.value
+        ? past
+            .map((edit, index) => ({ edit, index }))
+            .filter(({ edit }) => edit.path === f.path)
+        : []
     }))
 )
 const filter = ref('')
@@ -294,14 +416,14 @@ function showFile(path: string) {
   changesDialog.value?.close()
 }
 function openFile(path: string) {
-  if (vue) {
+  if (app) {
     if (!path.toLowerCase().includes(filter.value.trim().toLowerCase())) filter.value = ''
     for (const dir of folders.value) if (path.startsWith(dir + '/')) folders.value.delete(dir)
     nextTick(() => fileList.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' }))
   }
   opened.value.add(path)
   project.active = path
-  if (!project.vue && isHtml(path) && path !== project.entry) {
+  if (!app && isHtml(path) && path !== project.entry) {
     project.entry = path
     selection.value = '0'
     refresh()
@@ -312,29 +434,37 @@ function createFile() {
     .prompt(
       project.vue
         ? '新建 Vue、JS、TS、JSON 或 CSS 文件'
-        : '新建 HTML 或 CSS 文件，如 styles/theme.css',
-      project.vue ? 'src/components/NewCard.vue' : 'new.css'
+        : project.react
+          ? '新建 React TSX/JSX、JS、TS、JSON 或 CSS 文件'
+          : '新建 HTML 或 CSS 文件，如 styles/theme.css',
+      project.vue
+        ? 'src/components/NewCard.vue'
+        : project.react
+          ? 'src/components/NewCard.tsx'
+          : 'new.css'
     )
     ?.trim()
   if (!name) return
   if (
     !/^[\p{L}\d_. -]+(?:\/[\p{L}\d_. -]+)*$/iu.test(name) ||
-    !(project.vue ? /\.(vue|js|ts|json|css|html?)$/i : /\.(css|html?)$/i).test(name) ||
+    !(app ? /\.(vue|[cm]?[jt]sx?|json|css|html?)$/i : /\.(css|html?)$/i).test(name) ||
     name.split('/').some((n) => ['.', '..', '__proto__'].includes(n)) ||
     project.sources.some((f) => f.path === name)
   )
     return emit(
       'notice',
-      vue ? '请填写有效且不重复的源码文件名' : '请填写不重复的 HTML 或 CSS 文件名'
+      app ? '请填写有效且不重复的源码文件名' : '请填写不重复的 HTML 或 CSS 文件名'
     )
   const file = source(name, '')
   file.text = isVue(name)
     ? '<template>\n  <section>New component</section>\n</template>\n\n<style scoped>\nsection { padding: 16px; }\n</style>\n'
-    : /\.json$/.test(name)
-      ? '{}'
-      : isHtml(name)
-        ? '<!doctype html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n'
-        : '/* ' + name + ' */\n'
+    : isReact(name)
+      ? 'export default function NewCard() {\n  return <section>New component</section>\n}\n'
+      : /\.json$/.test(name)
+        ? '{}'
+        : isHtml(name)
+          ? '<!doctype html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n'
+          : '/* ' + name + ' */\n'
   folders.value.clear()
   project.sources.push(file)
   openFile(name)
@@ -392,20 +522,22 @@ async function loadDependencies(event: Event) {
 const route = ref('/')
 let generation = 0
 let timeout: number
-const components = computed(() => project.sources.filter((f) => isVue(f.path)))
+const components = computed(() =>
+  project.sources.filter((f) => (project.vue ? isVue(f.path) : project.react ? isReact(f.path) : false))
+)
 async function compile() {
-  if (!vue || !trusted.value) return
+  if (!app || !trusted.value) return
   const previous = problem.value || building.value ? undefined : compiled.value
   const current = ++generation
   clearTimeout(timeout)
   building.value = true
   problem.value = ''
   try {
-    const { buildVue } = await import('./vuePreview')
+    const result = project.vue
+      ? await (await import('./vuePreview')).buildVue(project, props.urls, route.value, deps.value)
+      : await (await import('./reactPreview')).buildReact(project, props.urls, deps.value)
     if (current !== generation) return
-    const result = await buildVue(project, props.urls, route.value, deps.value)
-    if (current !== generation) return
-    // Updating only the stylesheet keeps router navigation and Pinia state alive.
+    // Updating only the stylesheet keeps router navigation and component state alive.
     const win = runtime.value?.contentWindow
     if (
       previous &&
@@ -421,7 +553,7 @@ async function compile() {
     } else compiled.value = result
     timeout = window.setTimeout(() => {
       building.value = false
-      problem.value = 'Vue 应用未能在 12 秒内启动，请检查入口或切换组件'
+      problem.value = framework + ' 应用未能在 12 秒内启动，请检查入口或切换组件'
     }, 12000)
   } catch (err) {
     if (current !== generation) return
@@ -430,11 +562,11 @@ async function compile() {
   }
 }
 let previousRuntime = ''
-function previewVue() {
+function previewApp() {
   previousRuntime = ''
   ownerFocus.value = ''
   trusted.value = true
-  if (vue) openFile(vue.component || project.entry)
+  if (app) openFile(app.component || project.entry)
   selection.value = '0'
   route.value = '/'
   inspecting.value = true
@@ -469,7 +601,7 @@ function receive(event: MessageEvent) {
     problem.value = '无法解析渲染结果'
   }
 }
-if (vue) window.addEventListener('message', receive)
+if (app) window.addEventListener('message', receive)
 onUnmounted(() => {
   generation++
   clearTimeout(timeout)
@@ -483,7 +615,7 @@ function edit(text: string) {
 }
 function refresh() {
   clearTimeout(debounce)
-  if (vue) {
+  if (app) {
     void compile()
     return
   }
@@ -527,15 +659,15 @@ function updateFrame(snapshot?: VueSnapshot) {
   if (ready.value) measure()
 }
 function compare() {
-  if (vue && (!compiled.value || building.value || problem.value))
-    return emit('notice', '请先启用 Vue 预览')
-  if (!vue) refresh()
+  if (app && (!compiled.value || building.value || problem.value))
+    return emit('notice', '请先启用 ' + framework + ' 预览')
+  if (!app) refresh()
   emit('compare', frame.value.srcdoc)
 }
 function run() {
-  if (vue && (!compiled.value || problem.value || building.value))
-    return emit('notice', '请先启用 Vue 预览')
-  if (!vue) refresh()
+  if (app && (!compiled.value || problem.value || building.value))
+    return emit('notice', '请先启用 ' + framework + ' 预览')
+  if (!app) refresh()
   running.value = true
   nextTick(() => modal.value?.showModal())
 }
@@ -612,10 +744,142 @@ function previewStyle(name: Property, value: string) {
 function measure() {
   measureHover()
   const target = currentNode()
-  if (!ready.value || !target || (vue && !inspecting.value)) return
+  if (!ready.value || !target || (app && !inspecting.value)) return
   const rect = target.getBoundingClientRect()
   bounds.value = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
   if (!restore) fields.value = readStyles(target, frame.value.styles, project)
+  // Highlight sibling elements sharing the same component template or active shared rule.
+  const peers: { left: number; top: number; width: number; height: number }[] = []
+  const seen = new Set<Element>([target])
+  for (const inst of instances.value) {
+    if (inst.id === selection.value) continue
+    const el = node(inst.id)
+    if (el && !seen.has(el)) {
+      seen.add(el)
+      const r = el.getBoundingClientRect()
+      if (r.width && r.height) peers.push({ left: r.left, top: r.top, width: r.width, height: r.height })
+    }
+  }
+  if (activeScope.value === 'rule' && fields.value) {
+    const doc = target.ownerDocument
+    const rule = fields.value.width.block ?? fields.value['border-radius'].block
+    if (rule && rule.inline === undefined) {
+      const sel = rule.scopeId ? rule.selector + '[' + rule.scopeId + ']' : rule.selector
+      try {
+        for (const el of doc.querySelectorAll(sel)) {
+          if (seen.has(el)) continue
+          seen.add(el)
+          const r = el.getBoundingClientRect()
+          if (r.width && r.height)
+            peers.push({ left: r.left, top: r.top, width: r.width, height: r.height })
+        }
+      } catch {
+        /* ignore complex selector */
+      }
+    }
+  }
+  peerBounds.value = peers
+}
+// Direct canvas resize handles: live preview while dragging, commit once on pointerup.
+let resizeState:
+  | {
+      axis: 'e' | 's' | 'se'
+      startX: number
+      startY: number
+      startW: number
+      startH: number
+      nextW?: number
+      nextH?: number
+    }
+  | undefined
+function startResize(axis: 'e' | 's' | 'se', e: PointerEvent) {
+  if (!bounds.value || !ready.value || building.value || problem.value) return
+  if (activeScope.value === 'isolate' && (layer.value?.instances ?? 1) > 1) {
+    emit('notice', '无法单独隔离共享模板中的单个实例，已停止写入。')
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  resizeState = {
+    axis,
+    startX: e.clientX,
+    startY: e.clientY,
+    startW: bounds.value.width,
+    startH: bounds.value.height
+  }
+}
+function moveResize(e: PointerEvent) {
+  if (!resizeState) return
+  const el = currentNode()
+  if (!el) return
+  const dx = (e.clientX - resizeState.startX) / zoom.value
+  const dy = (e.clientY - resizeState.startY) / zoom.value
+  if (resizeState.axis === 'e' || resizeState.axis === 'se') {
+    const w = Math.max(8, Math.round(resizeState.startW + dx))
+    resizeState.nextW = w
+    previewStyle('width', w + 'px')
+  }
+  if (resizeState.axis === 's' || resizeState.axis === 'se') {
+    const h = Math.max(8, Math.round(resizeState.startH + dy))
+    resizeState.nextH = h
+    previewStyle('height', h + 'px')
+  }
+}
+function endResize() {
+  if (!resizeState) return
+  const { nextW, nextH } = resizeState
+  resizeState = undefined
+  cancelPreview()
+  if (!layer.value || !fields.value) return
+  const edits: [Property, string][] = []
+  if (nextW !== undefined && nextW !== Math.round(bounds.value?.width ?? 0))
+    edits.push(['width', nextW + 'px'])
+  if (nextH !== undefined && nextH !== Math.round(bounds.value?.height ?? 0))
+    edits.push(['height', nextH + 'px'])
+  if (!edits.length) return
+  if (edits.length === 1) {
+    changeStyle(edits[0][0], edits[0][1], activeScope.value)
+    return
+  }
+  // Batch width + height from corner drag into a single undoable history entry.
+  try {
+    const p1 = stylePatch(project, layer.value, edits[0][0], edits[0][1], fields.value[edits[0][0]], activeScope.value)
+    const file = project.sources.find((f) => f.path === p1.path)
+    if (!file) return
+    const temp = file.text.slice(0, p1.from) + p1.insert + file.text.slice(p1.to)
+    // Apply width first; if height targets the same file, chain into one write().
+    const savedText = file.text
+    file.text = temp
+    const nextLayer =
+      p1.path === (layer.value.path ?? project.entry) && layer.value.inline
+        ? {
+            ...layer.value,
+            inline: {
+              ...layer.value.inline,
+              to: p1.from + p1.insert.length,
+              css: p1.insert.replace(/^ ?style=/, '')
+            }
+          }
+        : layer.value
+    const p2 = stylePatch(project, nextLayer, edits[1][0], edits[1][1], fields.value[edits[1][0]], activeScope.value)
+    file.text = savedText
+    if (p2.path === p1.path) {
+      const finalText = temp.slice(0, p2.from) + p2.insert + temp.slice(p2.to)
+      write(file, finalText, {
+        target: layerTitle(layer.value),
+        label: '尺寸',
+        before: Math.round(bounds.value?.width ?? 0) + '×' + Math.round(bounds.value?.height ?? 0),
+        after: edits[0][1] + ' × ' + edits[1][1]
+      })
+      openFile(p1.path)
+      refresh()
+    } else {
+      changeStyle(edits[0][0], edits[0][1], activeScope.value)
+    }
+  } catch (err) {
+    emit('notice', (err as Error).message)
+  }
 }
 async function locate(name?: Property) {
   if (visual.value) {
@@ -670,6 +934,10 @@ async function history(redo = false) {
 }
 function changeStyle(name: Property, value: string, scope: Scope) {
   if (!layer.value || !fields.value) return
+  if (scope === 'isolate' && (layer.value.instances ?? 1) > 1) {
+    emit('notice', '无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或独立样式区分。')
+    return
+  }
   const field = fields.value[name]
   if (layer.value.bound && currentNode()?.style.getPropertyValue(name)) {
     emit('notice', '此属性由动态样式控制，请在模板或脚本中修改绑定')
@@ -699,7 +967,9 @@ function changeText(value: string) {
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;')
-        .replaceAll('{{', vue ? '&#123;&#123;' : '{{')
+        .replaceAll('{{', project.vue ? '&#123;&#123;' : '{{')
+        .replaceAll('{', project.react ? '&#123;' : '{')
+        .replaceAll('}', project.react ? '&#125;' : '}')
     },
     { target: layerTitle(item), label: '文本', before: text.value, after: value }
   )
@@ -821,11 +1091,11 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
           </button>
         </div>
         <div class="fileTools" v-if="side === 'files'">
-          <strong>{{ vue ? 'Vue 工程' : '网页文件' }}</strong>
+          <strong>{{ project.vue ? 'Vue 工程' : project.react ? 'React 工程' : '网页文件' }}</strong>
           <button v-if="!visual" title="新建源码文件" @click="createFile"><Plus /></button>
           <button title="导入文件夹" @click="emit('folder')"><FolderOpen /></button>
         </div>
-        <label class="findFile" v-if="side === 'files' && vue"
+        <label class="findFile" v-if="side === 'files' && app"
           ><Search /><input
             type="search"
             aria-label="搜索工程文件"
@@ -839,7 +1109,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
             v-for="row in fileRows"
             :key="row.path"
             :title="
-              visual && !row.folder && (vue || !isHtml(row.path))
+              visual && !row.folder && (app || !isHtml(row.path))
                 ? '在分屏中查看 ' + row.path
                 : row.path
             "
@@ -849,7 +1119,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
             @click="
               row.folder
                 ? toggleFolder(row.path)
-                : visual && (vue || !isHtml(row.path))
+                : visual && (app || !isHtml(row.path))
                   ? showFile(row.path)
                   : openFile(row.path)
             "
@@ -858,7 +1128,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
               ><ChevronRight v-if="!filter && folders.has(row.path)" /><ChevronDown
                 v-else /><Folder
             /></template>
-            <CodeXml v-else-if="isVue(row.path)" class="vueIcon" /><FileCode2
+            <CodeXml v-else-if="isVue(row.path) || isReact(row.path)" class="vueIcon" /><FileCode2
               v-else-if="isHtml(row.path)"
               class="htmlIcon"
             /><FileType2 class="cssIcon" v-else /> <span>{{ filename(row.path) }}</span><i
@@ -888,8 +1158,8 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
           ref="layerList"
           :index="index"
           :visual="visual"
-          :vue-project="!!vue"
-          :ready="ready && (!vue || trusted)"
+          :vue-project="!!app"
+          :ready="ready && (!app || trusted)"
           :selected="selection"
           :owner="owner?.id"
           :hovered="hovered?.id"
@@ -899,6 +1169,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
         <div class="quick">
           <button @click="emit('open', 'example')"><SquareArrowOutUpRight />响应式示例</button>
           <button class="vueExample" @click="emit('open', 'vue')"><CodeXml />Vue 示例</button>
+          <button class="vueExample" @click="emit('open', 'react')"><CodeXml />React</button>
           <button title="新建网页" @click="emit('open', 'blank')"><FilePlus2 /></button>
         </div>
       </aside>
@@ -929,6 +1200,12 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
               >
                 <component :is="Icon" /><span>{{ label }}</span>
               </button>
+              <button
+                title="在桌面与手机断点间快速切换复核"
+                @click="project.width <= 760 ? preset(1440, 900) : preset(390, 844)"
+              >
+                {{ project.width <= 760 ? '⇄ 桌面' : '⇄ 手机' }}
+              </button>
             </div>
             <div class="dimensions">
               <input
@@ -955,14 +1232,14 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
             </button>
             <button title="切换属性栏" @click="togglePane('right')"><PanelRight /></button>
           </div>
-          <div class="vueBar" v-if="vue">
-            <strong><CodeXml /> Vue 3</strong>
+          <div class="vueBar" v-if="app">
+            <strong><CodeXml /> {{ framework }}</strong>
             <select
-              aria-label="Vue 预览入口"
-              v-model="vue.component"
-              @change="trusted && previewVue()"
+              :aria-label="(project.vue ? 'Vue' : 'React') + ' 预览入口'"
+              v-model="app.component"
+              @change="trusted && previewApp()"
             >
-              <option value="">应用 · {{ vue.main || project.entry }}</option>
+              <option value="">应用 · {{ app.main || project.entry }}</option>
               <option v-for="file in components" :key="file.path" :value="file.path">
                 {{ file.path }}
               </option>
@@ -984,13 +1261,22 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
             </button>
           </div>
           <div class="viewArea" ref="viewport">
-            <div v-if="vue && !trusted" class="vueTrust">
+            <div v-if="app && !trusted" class="vueTrust">
               <CodeXml /><strong>已载入 {{ project.sources.length }} 个源码文件</strong>
-              <p>预览会在隔离窗口运行项目脚本，请仅运行可信项目。</p>
-              <button class="primary" @click="previewVue">信任并预览</button>
+              <p>
+                {{ report.framework }} · {{ report.styling.join(' / ') }} ·
+                预览会在隔离窗口运行项目脚本，请仅运行可信项目。
+              </p>
+              <ul class="diagList" aria-label="项目导入诊断">
+                <li v-for="(item, idx) in report.items" :key="idx" :class="'diag-' + item.level">
+                  <b>{{ item.title }}</b>
+                  <span>{{ item.detail }}</span>
+                </li>
+              </ul>
+              <button class="primary" @click="previewApp">信任并预览</button>
             </div>
-            <div class="vueProblem" role="alert" v-else-if="vue && problem">
-              <strong>Vue 预览失败</strong>
+            <div class="vueProblem" role="alert" v-else-if="app && problem">
+              <strong>{{ framework }} 预览失败</strong>
               <p>{{ problem }}</p>
               <p v-if="problem.includes('未提供依赖')">
                 在 Frameleaf 目录运行 npm run vue:deps -- 项目路径 包名，通过上方「依赖」加载生成的
@@ -999,14 +1285,14 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
               <button @click="refresh">重新编译</button>
             </div>
             <div
-              v-if="vue && compiled"
+              v-if="app && compiled"
               :class="['runtimeBox', { interactive: !inspecting && !problem }]"
               :style="scaleBox"
             >
               <iframe
                 class="vueRuntime"
                 :key="compiled.nonce"
-                title="Vue 交互预览"
+                :title="framework + ' 交互预览'"
                 ref="runtime"
                 sandbox="allow-scripts"
                 referrerpolicy="no-referrer"
@@ -1017,11 +1303,11 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
 
             <div
               class="livePaper"
-              v-show="!vue || (trusted && inspecting && !problem)"
+              v-show="!app || (trusted && inspecting && !problem)"
               :style="scaleBox"
             >
               <iframe
-                :class="{ waiting: vue && !ready }"
+                :class="{ waiting: app && !ready }"
                 ref="iframe"
                 title="实时网页画布"
                 sandbox="allow-same-origin"
@@ -1031,10 +1317,43 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
                 @load="loaded"
               />
               <div
+                class="peerMark"
+                v-for="(peer, idx) in inspecting && ready ? peerBounds : []"
+                :key="idx"
+                :style="rectStyle(peer)"
+              />
+              <div
                 class="mark"
                 v-if="bounds && inspecting && ready && bounds.width && bounds.height"
                 :style="outline"
               >
+                <span
+                  class="resizeHandle e"
+                  data-handle="e"
+                  title="拖动调整宽度"
+                  @pointerdown="startResize('e', $event)"
+                  @pointermove="moveResize"
+                  @pointerup="endResize"
+                  @lostpointercapture="endResize"
+                />
+                <span
+                  class="resizeHandle s"
+                  data-handle="s"
+                  title="拖动调整高度"
+                  @pointerdown="startResize('s', $event)"
+                  @pointermove="moveResize"
+                  @pointerup="endResize"
+                  @lostpointercapture="endResize"
+                />
+                <span
+                  class="resizeHandle se"
+                  data-handle="se"
+                  title="拖动调整宽高"
+                  @pointerdown="startResize('se', $event)"
+                  @pointermove="moveResize"
+                  @pointerup="endResize"
+                  @lostpointercapture="endResize"
+                />
                 <span
                   class="sizeBadge"
                   v-if="visual && bounds.width * zoom > 68"
@@ -1065,7 +1384,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
           </div>
           <nav ref="trailEl" class="trail" v-if="canvas" aria-label="图层路径">
             <Layers />
-            <template v-if="inspecting && trail.length && (!vue || trusted)">
+            <template v-if="inspecting && trail.length && (!app || trusted)">
               <template v-for="item in trail" :key="item.id">
                 <ChevronRight />
                 <button
@@ -1115,12 +1434,12 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
                 @click="openFile(f.path)"
                 @auxclick.middle="closeTab(f.path)"
               >
-                <CodeXml v-if="isVue(f.path)" class="vueIcon" /><FileCode2
+                <CodeXml v-if="isVue(f.path) || isReact(f.path)" class="vueIcon" /><FileCode2
                   v-else-if="isHtml(f.path)"
                   class="htmlIcon"
                 /><FileType2 v-else class="cssIcon" />{{ filename(f.path)
                 }}<i class="dot" v-if="f.text !== f.original" /><span
-                  v-if="vue && tabs.length > 1"
+                  v-if="app && tabs.length > 1"
                   class="closeTab"
                   title="关闭标签"
                   @click.stop="closeTab(f.path)"
@@ -1140,7 +1459,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
             </button>
             <button v-else title="打开分屏" @click="emit('mode', 'split')"><Rows2 /></button>
           </div>
-          <div v-if="!vue && !isHtml(active.path) && !frame.used.has(active.path)" class="unused">
+          <div v-if="!app && !isHtml(active.path) && !frame.used.has(active.path)" class="unused">
             当前页面未引用此样式表<button @click="addLink">
               关联到 {{ filename(project.entry) }}
             </button>
@@ -1153,7 +1472,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
           <span class="chosen"><ScanLine />设计属性</span
           ><button @click="emit('mode', 'code')"><CodeXml />代码</button>
         </div>
-        <div class="vueMessage" v-if="vue && !inspecting && !problem">
+        <div class="vueMessage" v-if="app && !inspecting && !problem">
           <MousePointer2 /><strong>交互预览中</strong>
           <p>可以操作页面、跳转路由。返回选取后，点击页面图层即可编辑。</p>
           <button class="outline" @click="inspecting = true">继续编辑图层</button>
@@ -1192,12 +1511,14 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
           <StyleInspector
             :layer="layer"
             :visual="visual"
+            :tailwind="tailwind"
             :fields="fields"
             :entry="layer.path ?? project.entry"
             :size="bounds"
             :ready="ready && !building"
             @history="history"
             @change="changeStyle"
+            @scope-change="(s) => { activeScope = s; measure() }"
             @text="changeText"
             @locate="locate"
             @preview="previewStyle"
@@ -1206,12 +1527,25 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
         </div>
         <p v-else class="muted">
           {{
-            vue && !trusted
+            app && !trusted
               ? '项目源码已就绪。启用预览后，即可选中组件中的元素编辑属性。'
               : '在网页画布中选择元素查看尺寸与样式。'
           }}
         </p>
         <div class="bottomControl">
+          <input
+            ref="syncInput"
+            type="file"
+            accept=".zip"
+            hidden
+            @change="loadSyncFiles"
+          />
+          <button class="outline" title="导入同事或 AI 更新后的新版工程 ZIP 并合并冲突" @click="syncInput?.click()">
+            <RotateCcw />同步新版
+          </button>
+          <button class="outline" @click="openAiDialog">
+            <Sparkles />AI 协同
+          </button>
           <button class="outline" @click="showChanges">
             <FileDiff />{{ visual ? '查看修改' : '查看代码变更' }} ({{ changed }})
           </button>
@@ -1252,7 +1586,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
       <span v-if="!frame.missing.length || saved.startsWith('未保存')"
         ><Check v-if="saved.startsWith('网页')" />{{ saved }}</span
       >
-      <span class="entry">{{ vue ? project.active : project.entry }}</span>
+      <span class="entry">{{ app ? project.active : project.entry }}</span>
       <template v-if="!visual"
         ><span>{{ position }}</span
         ><span>{{ language(active.path) }}</span></template
@@ -1263,11 +1597,11 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
       <div>
         <button @click="modal?.close()"><ArrowLeft />返回工作台</button
         ><strong>{{ project.entry }}</strong
-        ><small>{{ vue ? 'Vue 3' : 'HTML + CSS' }}</small>
+        ><small>{{ framework || 'HTML + CSS' }}</small>
       </div>
       <iframe
-        v-if="vue && compiled"
-        title="运行 Vue 工程"
+        v-if="app && compiled"
+        :title="'运行 ' + framework + ' 工程'"
         sandbox="allow-scripts"
         referrerpolicy="no-referrer"
         :srcdoc="compiled.run"
@@ -1289,28 +1623,38 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
     >
       <div class="changes">
         <div class="changeTitle">
-          <strong>{{ summary ? '修改摘要' : '代码变更' }} · {{ changed }} 个文件</strong>
-          <button v-if="visual && changed" @click="summary = !summary">
-            {{ summary ? '查看源码差异' : '返回摘要' }}
+          <strong>{{ summary ? '按项交付摘要' : '代码变更' }} · {{ changed }} 个文件</strong>
+          <button v-if="changed" @click="summary = !summary">
+            {{ summary ? '查看源码差异' : '按项筛选' }}
           </button>
           <button v-if="!summary && active.original !== active.text" @click="reset">
             <RotateCcw />恢复当前文件</button
           ><button class="outline" @click="changesDialog?.close()">关闭</button>
         </div>
         <p v-if="!changed">与打开时的源码一致。</p>
+        <div v-if="summary && selective.conflicts.length" class="patchConflict" role="alert">
+          {{ selective.conflicts.join('；') }}
+        </div>
         <div v-for="file in changes" :key="file.path">
           <section class="fileSummary" v-if="summary">
             <strong>{{ file.path }}</strong>
             <p v-if="!file.steps.length">已保存的草稿包含修改</p>
-            <div v-for="(edit, index) in file.steps" :key="index">
-              <template v-if="edit.note">
-                <b>{{ edit.note.target }} · {{ edit.note.label }}</b>
-                <span
-                  >{{ edit.note.before || '空' }} → <em>{{ edit.note.after || '空' }}</em></span
-                >
-              </template>
-              <span v-else>手动编辑了文件</span>
-            </div>
+            <label v-for="{ edit, index } in file.steps" :key="index" class="stepCheck">
+              <input
+                type="checkbox"
+                :checked="!excludedEdits.has(index)"
+                @change="toggleEdit(index)"
+              />
+              <div>
+                <template v-if="edit.note">
+                  <b>{{ edit.note.target }} · {{ edit.note.label }}</b>
+                  <span
+                    >{{ edit.note.before || '空' }} → <em>{{ edit.note.after || '空' }}</em></span
+                  >
+                </template>
+                <span v-else>手动编辑了文件</span>
+              </div>
+            </label>
           </section>
           <template v-else>
             <button class="jump" @click="showFile(file.path)">
@@ -1322,9 +1666,129 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
             <p v-else>文件变化较大，请下载源码后查看。</p>
           </template>
         </div>
-        <footer v-if="summary">
-          <span>显示本次编辑步骤，导出包含完整项目。原文件保持不变。</span>
-          <button class="primary" @click="emit('export')"><Download />导出 ZIP</button>
+        <footer v-if="changed">
+          <span>勾选要交付的修改项，导出标准 Unified Diff 补丁可直接 git apply。</span>
+          <div class="deliverActions">
+            <button class="outline" @click="copySummary"><Copy />复制摘要</button>
+            <button
+              class="outline"
+              :disabled="!!selective.conflicts.length"
+              @click="exportPatch"
+            >
+              <FileDiff />导出补丁 (.patch)
+            </button>
+            <button class="primary" @click="emit('export')"><Download />导出 ZIP</button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
+    <dialog
+      v-if="aiOpen"
+      ref="aiDialog"
+      aria-label="AI 协同与验收"
+      class="changeDialog aiDialog"
+      @close="aiOpen = false"
+    >
+      <div class="changes">
+        <div class="changeTitle">
+          <strong><Sparkles /> AI 协同与状态验收</strong>
+          <button class="outline" @click="aiDialog?.close()">关闭</button>
+        </div>
+        <p class="aiMeta">
+          目标：<b>{{ layer ? (layer.path ?? project.entry) + ' · L' + layer.line : project.entry }}</b>
+          <span v-if="componentTrail.length"> · {{ componentTrail.map((r) => r.title).join(' → ') }}</span>
+          · 视口 {{ project.width }}×{{ project.height }}
+        </p>
+        <label class="aiField">
+          <span>要交给 Codex / 编程助手的新需求或交互逻辑</span>
+          <textarea
+            aria-label="新需求描述"
+            rows="3"
+            v-model="aiGoal"
+            placeholder="例如：尚未收藏任何路线时，在 Saved 页显示返回探索页的按钮，收藏后隐藏。"
+          />
+        </label>
+        <div class="aiChecklist">
+          <strong>多状态验收清单（{{ checks.filter((c) => c.done).length }} / {{ checks.length }}）</strong>
+          <label v-for="item in checks" :key="item.id" class="stepCheck">
+            <input type="checkbox" v-model="item.done" />
+            <span>{{ item.label }}</span>
+          </label>
+          <div class="addCheckRow">
+            <input
+              type="text"
+              aria-label="添加验收项"
+              v-model="newCheckText"
+              placeholder="补充验收场景，如：取消收藏后入口恢复"
+              @keydown.enter.prevent="addCheck"
+            />
+            <button class="outline" type="button" @click="addCheck"><Plus />添加</button>
+          </div>
+        </div>
+        <div class="aiPreview">
+          <strong>生成的结构化上下文预览</strong>
+          <pre class="promptBox" aria-label="AI 上下文预览">{{ aiPrompt }}</pre>
+        </div>
+        <footer>
+          <span>复制后交给 Codex 补齐逻辑，改完回到 Frameleaf 做视觉精修与验收。</span>
+          <button class="primary" @click="copyAiPrompt"><Copy />复制给 Codex / AI</button>
+        </footer>
+      </div>
+    </dialog>
+    <dialog
+      v-if="syncState"
+      ref="syncDialog"
+      aria-label="同步新版工程"
+      class="changeDialog syncDialog"
+      @close="syncState = undefined"
+    >
+      <div class="changes">
+        <div class="changeTitle">
+          <strong><RotateCcw /> 同步新版工程（三方合并）</strong>
+          <button class="outline" @click="syncDialog?.close()">取消</button>
+        </div>
+        <p class="aiMeta">
+          新增 {{ syncState.plan.addedCount }} 个文件 · 更新 {{ syncState.plan.updatedCount }} 个 ·
+          自动保留非冲突修改 {{ syncState.plan.autoMergedCount }} 个 ·
+          <b>{{ syncState.plan.conflicts.length }} 处冲突</b>
+        </p>
+        <p v-if="!syncState.plan.conflicts.length" class="syncClean">
+          所有同事/AI 新增逻辑与你的视觉修改均无冲突，可直接安全合并到最新基线。
+        </p>
+        <div v-for="c in syncState.plan.conflicts" :key="c.id" class="conflictCard">
+          <div class="conflictHead">
+            <b>{{ c.path }} · 第 {{ c.line }} 行</b>
+            <div class="conflictToggle">
+              <button
+                type="button"
+                :aria-pressed="syncState.choices[c.id] === 'incoming'"
+                @click="syncState.choices[c.id] = 'incoming'"
+              >
+                保留新版
+              </button>
+              <button
+                type="button"
+                :aria-pressed="syncState.choices[c.id] === 'draft'"
+                @click="syncState.choices[c.id] = 'draft'"
+              >
+                使用我的改动
+              </button>
+            </div>
+          </div>
+          <div class="conflictCompare">
+            <div>
+              <small>新版（同事 / AI）</small>
+              <pre>{{ c.incomingText || '（已删除）' }}</pre>
+            </div>
+            <div>
+              <small>我的视觉草稿</small>
+              <pre>{{ c.draftText || '（已删除）' }}</pre>
+            </div>
+          </div>
+        </div>
+        <footer>
+          <span>合并后将以新版文件作为新基线，下一轮导出的补丁仅包含相对新版的改动。</span>
+          <button class="primary" @click="confirmSync"><Check />确认合并到最新基线</button>
         </footer>
       </div>
     </dialog>

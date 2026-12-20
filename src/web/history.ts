@@ -7,7 +7,7 @@ export interface EditNote {
   before: string
   after: string
 }
-interface Edit {
+export interface Edit {
   path: string
   start: number
   removed: string

@@ -26,3 +26,20 @@ export async function vueExample() {
     })
   )
 }
+
+export async function reactExample() {
+  const { importProject } = await import('./project')
+  const files = import.meta.glob<string>('../../examples/react-notes/**/*', {
+    query: '?raw',
+    import: 'default',
+    eager: true
+  })
+  return importProject(
+    Object.entries(files).map(([key, content]) => {
+      const name = key.split('/react-notes/')[1]
+      const file = new File([content], name.split('/').at(-1)!)
+      Object.defineProperty(file, 'webkitRelativePath', { value: 'react-notes/' + name })
+      return file
+    })
+  )
+}

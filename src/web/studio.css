@@ -874,3 +874,244 @@ iframe {
   margin-left: auto;
   color: var(--purple);
 }
+
+.diagList {
+  list-style: none;
+  margin: 4px 0 6px;
+  padding: 0;
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+.diagList li {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  border: 1px solid #e2e5ef;
+  background: #ffffff;
+}
+.diagList li b {
+  display: block;
+  margin-bottom: 2px;
+  color: #1f2433;
+}
+.diagList li span {
+  color: #5c6278;
+}
+.diagList li.diag-ok {
+  border-color: #cdebe0;
+  background: #f4fbf8;
+}
+.diagList li.diag-warn {
+  border-color: #f3dfb6;
+  background: #fffaf0;
+}
+.diagList li.diag-block {
+  border-color: #f3c4c4;
+  background: #fff5f5;
+}
+
+.peerMark {
+  pointer-events: none;
+  position: absolute;
+  border: 1.5px dashed #d97706;
+  background: #f59e0b12;
+  border-radius: 2px;
+}
+.resizeHandle {
+  pointer-events: auto;
+  position: absolute;
+  background: #ffffff;
+  border: 1.5px solid #7657f9;
+  border-radius: 2px;
+  z-index: 2;
+}
+.resizeHandle.e {
+  top: 50%;
+  right: -4px;
+  width: 7px;
+  height: 16px;
+  transform: translateY(-50%);
+  cursor: ew-resize;
+}
+.resizeHandle.s {
+  left: 50%;
+  bottom: -4px;
+  width: 16px;
+  height: 7px;
+  transform: translateX(-50%);
+  cursor: ns-resize;
+}
+.resizeHandle.se {
+  right: -4px;
+  bottom: -4px;
+  width: 9px;
+  height: 9px;
+  cursor: nwse-resize;
+}
+
+.stepCheck {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+.stepCheck input[type='checkbox'] {
+  margin-top: 2px;
+  accent-color: #6849e8;
+}
+.stepCheck div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.patchConflict {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff5f5;
+  border: 1px solid #f3c4c4;
+  color: #b42318;
+  font-size: 12px;
+}
+.deliverActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bottomControl {
+  display: flex;
+  gap: 6px;
+}
+.bottomControl button {
+  flex: 1;
+  justify-content: center;
+}
+.aiMeta {
+  margin: 0;
+  font-size: 12px;
+  color: #5c6278;
+}
+.aiField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: #363c52;
+}
+.aiField textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d9dce8;
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+}
+.aiChecklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8f9fc;
+  border: 1px solid #e6e8f0;
+  font-size: 12px;
+}
+.addCheckRow {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+.addCheckRow input {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid #d9dce8;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.aiPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.promptBox {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #1d1f2b;
+  color: #d6dbee;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.syncClean {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f4fbf8;
+  border: 1px solid #cdebe0;
+  color: #14634a;
+  font-size: 12px;
+}
+.conflictCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #f3dfb6;
+  background: #fffcf5;
+}
+.conflictHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.conflictToggle {
+  display: flex;
+  gap: 4px;
+}
+.conflictToggle button {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #d9dce8;
+  background: #ffffff;
+  font-size: 11px;
+  cursor: pointer;
+}
+.conflictToggle button[aria-pressed='true'] {
+  background: #6849e8;
+  border-color: #6849e8;
+  color: #ffffff;
+}
+.conflictCompare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.conflictCompare small {
+  display: block;
+  margin-bottom: 4px;
+  color: #5c6278;
+  font-size: 11px;
+}
+.conflictCompare pre {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #1d1f2b;
+  color: #e4e7f5;
+  font-size: 11px;
+  white-space: pre-wrap;
+}

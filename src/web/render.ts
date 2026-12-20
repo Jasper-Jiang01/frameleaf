@@ -7,6 +7,7 @@ import {
 } from 'parse5'
 import type { TemplateTarget } from './vueComponent'
 import { styleIndex, markerReset, type StyleIndex } from './styleSource'
+import { tailwindPreviewCss } from './tailwindSource'
 import type { Project } from './project'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
 
@@ -25,6 +26,8 @@ export interface VueSnapshot {
 export interface Layer {
   path?: string
   bound?: boolean
+  classBound?: boolean
+  classAttr?: { from: number; to: number; value: string; attr: 'class' | 'className' }
   instances?: number
   owners?: ComponentOwner[]
   runtimeId?: string
@@ -50,7 +53,7 @@ const blocked =
 export function buildPage(project: Project, urls: Map<string, string>, snapshot?: VueSnapshot) {
   const path = project.entry
   const sources = snapshot?.sources ?? new Map(project.sources.map((f) => [f.path, f.text]))
-  const html = snapshot?.html ?? (project.vue ? '' : (sources.get(path) ?? ''))
+  const html = snapshot?.html ?? (project.vue || project.react ? '' : (sources.get(path) ?? ''))
   const doc = parse(html, { sourceCodeLocationInfo: true })
   const styles = styleIndex()
   if (snapshot) {
@@ -157,6 +160,15 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
       const inline = inlineLoc
         ? { from: inlineLoc.startOffset, to: inlineLoc.endOffset, css: attr('style') }
         : undefined
+      const classLoc = node.sourceCodeLocation?.attrs?.class
+      const classAttr = classLoc
+        ? {
+            from: classLoc.startOffset,
+            to: classLoc.endOffset,
+            value: attr('class'),
+            attr: 'class' as const
+          }
+        : undefined
       node.attrs = node.attrs.filter(
         (a) =>
           !/^on|^(data-fl-node|srcset|action|formaction|target|ping|autofocus|is|srcdoc|nonce)$/i.test(
@@ -207,6 +219,7 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
         }
         layers.push({
           inline,
+          classAttr,
           text,
           id,
           depth,
@@ -225,7 +238,15 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
           to: loc.endOffset,
           line: loc.startLine,
           ...(target
-            ? { ...target, runtimeId, owners, inline: target.inline, text: target.text }
+            ? {
+                ...target,
+                runtimeId,
+                owners,
+                inline: target.inline,
+                classAttr: target.classAttr,
+                classBound: target.classBound,
+                text: target.text
+              }
             : {})
         })
         node.attrs.push({ name: 'data-fl-node', value: id })
@@ -240,7 +261,8 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
     for (const l of layers) counts.set(key(l), (counts.get(key(l)) ?? 0) + 1)
     for (const l of layers) l.instances = counts.get(key(l))
   }
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>@font-face{font-family:Inter;src:url("${inter}");font-weight:100 900}${markerReset}</style>`
+  const twCss = snapshot ? '' : tailwindPreviewCss(project)
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>@font-face{font-family:Inter;src:url("${inter}");font-weight:100 900}${markerReset}${twCss}</style>`
   const root = doc.childNodes.find((c) => 'tagName' in c && c.tagName === 'html') as ElementNode
   const header = root.childNodes.find((c) => 'tagName' in c && c.tagName === 'head') as ElementNode
   const meta = parseFragment(header, head, {})

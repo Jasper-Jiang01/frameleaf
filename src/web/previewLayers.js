@@ -1,7 +1,27 @@
-// Runs inside the Vue sandbox only. Map live VNodes to an inert copy of the page.
+// Runs inside the Vue or React sandbox only. Map live component trees to an inert copy of the page.
 // A component can forward its only child or render a fragment with no wrapper.
 const elementIds = new WeakMap()
+const fiberIds = new WeakMap()
 let nextElement = 0
+let nextFiber = 0
+function fiberUid(fiber) {
+  if (!fiberIds.has(fiber)) fiberIds.set(fiber, ++nextFiber)
+  return fiberIds.get(fiber)
+}
+function reactOwners(el) {
+  const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'))
+  if (!key) return ''
+  const chain = []
+  for (let fiber = el[key]; fiber; fiber = fiber.return) {
+    const type = fiber.type
+    const file = type && typeof type === 'function' ? type.__flSource : ''
+    if (file) {
+      const canonical = fiber.alternate && fiberIds.has(fiber.alternate) ? fiber.alternate : fiber
+      chain.unshift(file + ':' + fiberUid(canonical))
+    }
+  }
+  return chain.length ? chain.join(',') + ',' : ''
+}
 function snapshotLayers() {
   const owners = new WeakMap()
   const seen = new WeakSet()
@@ -32,7 +52,7 @@ function snapshotLayers() {
     const live = original[index]
     if (!elementIds.has(live)) elementIds.set(live, ++nextElement)
     el.setAttribute('data-fl-identity', elementIds.get(live))
-    el.setAttribute('data-fl-owners', owners.get(live) || '')
+    el.setAttribute('data-fl-owners', owners.get(live) || reactOwners(live) || '')
   })
   return copy.innerHTML
 }

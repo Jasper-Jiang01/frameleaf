@@ -1,0 +1,173 @@
+import { test, expect, type Page } from '@playwright/test'
+import { unzipSync, strFromU8, zipSync, strToU8 } from 'fflate'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
+const paper = (p: Page) => p.frameLocator('.livePaper iframe')
+const field = (p: Page, name: string) => p.locator('.property [data-property="' + name + '"]')
+const trust = (p: Page) => p.getByText('信任并预览').click()
+const enter = async (p: Page, name: string, value: string) => {
+  await field(p, name).fill(value)
+  await field(p, name).press('Enter')
+}
+async function download(p: Page) {
+  const wait = p.waitForEvent('download')
+  await p.getByTitle('下载 React 工程 ZIP').click()
+  return await readFile(await (await wait).path())
+}
+async function upload(p: Page, buffer: Buffer) {
+  await p
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'react-notes.zip', mimeType: 'application/zip', buffer })
+  await expect(p.locator('.studio.visual')).toBeVisible()
+  await p.locator('.modebar').getByText('分屏').click()
+}
+
+test.beforeEach(async ({ page }) => {
+  page.on('dialog', (d) => d.accept())
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+})
+
+test('React folder import, component path, CSS rule & JSX inline writes, interactive state, export and reopen', async ({
+  page
+}) => {
+  await page.locator('input[webkitdirectory]').setInputFiles(resolve('examples/react-notes'))
+  await expect(page.locator('.vueTrust')).toBeVisible()
+  await page.locator('.modebar').getByText('分屏').click()
+  await expect(page.locator('.vueRuntime')).toHaveCount(0)
+  await trust(page)
+
+  const firstButton = paper(page).locator('button.save').first()
+  await expect(firstButton).toHaveCSS('border-radius', '12px')
+
+  // Select the first .save button via the canvas and verify React component owners & repeated instances.
+  await firstButton.click()
+  await expect(page.locator('.fileTabs .current')).toHaveText('NoteCard.tsx')
+  await expect(page.getByLabel('组件路径').locator('button[aria-current]')).toHaveText([
+    'App',
+    'NoteCard #1'
+  ])
+  await expect(page.locator('.instanceNav')).toContainText('1 / 2')
+
+  // 1) Shared rule edit: switch scope to 原规则 and update border-radius in src/styles.css.
+  await page.locator('.property').getByText('原规则', { exact: true }).click()
+  await enter(page, 'border-radius', '24')
+  await expect(firstButton).toHaveCSS('border-radius', '24px')
+  await expect(paper(page).locator('button.save').nth(1)).toHaveCSS('border-radius', '24px')
+  await expect(page.locator('.fileTabs .current')).toHaveText('styles.css')
+  await expect(page.locator('.cm-activeLine').first()).toContainText('border-radius: 24px')
+
+  // Undo & redo across files.
+  await page.getByTitle('撤销代码修改').click()
+  await expect(field(page, 'border-radius')).toHaveValue('12px')
+  await page.getByTitle('重做代码修改').click()
+  await expect(field(page, 'border-radius')).toHaveValue('24px')
+
+  // 2) JSX inline style writeback: switch scope to 模板行内 and verify valid style={{ ... }} in NoteCard.tsx.
+  await firstButton.click()
+  await page.locator('.property').getByText('模板行内', { exact: true }).click()
+  await enter(page, 'background-color', '#087e72')
+  await expect(firstButton).toHaveCSS('background-color', 'rgb(8, 126, 114)')
+  await expect(page.locator('.fileTabs .current')).toHaveText('NoteCard.tsx')
+
+  // 3) Export ZIP and verify minimal diff, valid JSX style, and zero instrumentation leakage.
+  const zip = await download(page)
+  const files = unzipSync(zip)
+  const stylesOut = strFromU8(files['src/styles.css'])
+  const originalStyles = await readFile('examples/react-notes/src/styles.css', 'utf8')
+  expect(stylesOut).toBe(originalStyles.replace('border-radius: 12px;', 'border-radius: 24px;'))
+
+  const cardOut = strFromU8(files['src/components/NoteCard.tsx'])
+  expect(cardOut).toContain('style={{ backgroundColor: "#087e72" }}')
+  expect(cardOut).not.toContain('data-fl-template')
+  expect(cardOut).not.toContain('__flSource')
+  expect(cardOut).toContain('onClick={() => setLikes((count) => count + 1)}')
+
+  for (const name of ['index.html', 'package.json', 'src/main.tsx', 'src/App.tsx']) {
+    expect(Buffer.from(files[name])).toEqual(await readFile('examples/react-notes/' + name))
+  }
+
+  // 4) Reopen exported ZIP and verify interactive React state still works.
+  await upload(page, zip)
+  await trust(page)
+  await expect(paper(page).locator('button.save').first()).toHaveCSS('border-radius', '24px')
+  await expect(paper(page).locator('button.save').first()).toHaveCSS(
+    'background-color',
+    'rgb(8, 126, 114)'
+  )
+
+  await page.getByText('交互预览', { exact: true }).click()
+  const app = page.frameLocator('.vueRuntime')
+  await expect(page.locator('.vueRuntime')).toHaveAttribute('sandbox', 'allow-scripts')
+  await app.locator('button.save').first().press('Enter')
+  await expect(app.locator('button.save').first()).toHaveText('Liked (1)')
+  await expect(app.locator('.status').first()).toHaveText('Saved locally')
+})
+
+test('React + Tailwind project edits static utility classes in-place and blocks dynamic className miswrites', async ({
+  page
+}) => {
+  const cardSource = `import { useState } from 'react'
+
+export default function Card() {
+  const [saved, setSaved] = useState(false)
+  return (
+    <section className="p-6 rounded-2xl bg-white shadow-md flex flex-col gap-4">
+      <h1 className="text-2xl font-bold text-slate-900">Tailwind card</h1>
+      <button
+        className="px-4 py-3 rounded-xl bg-emerald-700 text-white font-semibold cursor-pointer"
+        onClick={() => setSaved(!saved)}
+      >
+        {saved ? 'Saved' : 'Save'}
+      </button>
+      <span className={saved ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
+        {saved ? 'Done' : 'Pending'}
+      </span>
+    </section>
+  )
+}
+`
+  const archive = Buffer.from(
+    zipSync({
+      'package.json': strToU8(
+        JSON.stringify({ name: 'tw-react', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } })
+      ),
+      'index.html': strToU8(
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
+      ),
+      'src/index.css': strToU8('@import "tailwindcss";\n'),
+      'src/main.tsx': strToU8(
+        "import { createRoot } from 'react-dom/client'\nimport Card from './Card'\nimport './index.css'\ncreateRoot(document.getElementById('root')!).render(<Card />)\n"
+      ),
+      'src/Card.tsx': strToU8(cardSource)
+    })
+  )
+
+  await upload(page, archive)
+  await trust(page)
+
+  const button = paper(page).locator('button')
+  await expect(button).toHaveCSS('border-radius', '12px')
+  await expect(button).toHaveCSS('background-color', 'rgb(4, 120, 87)')
+
+  await button.click()
+  await enter(page, 'border-radius', '24')
+  await expect(button).toHaveCSS('border-radius', '24px')
+  await enter(page, 'background-color', '#087e72')
+  await expect(button).toHaveCSS('background-color', 'rgb(8, 126, 114)')
+
+  // Dynamic className element must not be silently overwritten.
+  await paper(page).locator('span').click()
+  await enter(page, 'color', '#e11d48')
+  await expect(page.locator('.toast')).toContainText('动态类名')
+
+  const exported = unzipSync(await download(page))
+  const outCard = strFromU8(exported['src/Card.tsx'])
+  expect(outCard).toBe(
+    cardSource
+      .replace('rounded-xl', 'rounded-3xl')
+      .replace('bg-emerald-700', 'bg-[#087e72]')
+  )
+})

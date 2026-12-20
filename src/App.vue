@@ -481,7 +481,7 @@ onUnmounted(() => {
         <input type="file" hidden multiple webkitdirectory ref="projectDir" @change="choose" />
         <button
           class="outline"
-          title="导入 Vue 项目 ZIP、组件、设计稿、HTML、CSS 或图片"
+          title="导入 Vue / React 项目 ZIP、组件、设计稿、HTML、CSS 或图片"
           @click="input?.click()"
         >
           <FolderOpen /><span>导入文件</span>
@@ -489,10 +489,10 @@ onUnmounted(() => {
         <button
           v-if="web"
           class="outline"
-          :title="project?.vue ? '下载 Vue 工程 ZIP' : '下载网页 ZIP'"
+          :title="project?.vue ? '下载 Vue 工程 ZIP' : project?.react ? '下载 React 工程 ZIP' : '下载网页 ZIP'"
           @click="exportWeb"
         >
-          <Download /><span>{{ project?.vue ? '下载工程' : '下载网页' }}</span>
+          <Download /><span>{{ project?.vue || project?.react ? '下载工程' : '下载网页' }}</span>
         </button>
         <button v-else class="outline" title="下载 .fig 设计文件" @click="save">
           <Download /><span>下载设计</span>
@@ -517,7 +517,7 @@ onUnmounted(() => {
         <strong>可视化工作台</strong
         ><button title="关闭项目中心" @click="hub?.close()"><X /></button>
       </div>
-      <p>打开 HTML、CSS 或 Vue 3 项目，直接在页面上调整样式和文字。</p>
+      <p>打开 HTML、CSS、Vue 3 或 React 项目，直接在页面上调整样式和文字。</p>
       <div class="hubActions">
         <button class="primary" @click="pickProject(projectDir)"><Folders />打开项目文件夹</button>
         <button class="outline" @click="pickProject(input)"><FolderOpen />打开文件或 ZIP</button>
@@ -528,7 +528,7 @@ onUnmounted(() => {
         <button :disabled="loading" @click="startVisual(item)">
           <Folder /><strong>{{ item.name }}</strong>
           <small
-            >{{ item.vue ? 'Vue 3' : 'HTML' }} · {{ item.changed }} 项变更 ·
+            >{{ item.vue ? 'Vue 3' : item.react ? 'React' : 'HTML' }} · {{ item.changed }} 项变更 ·
             {{ new Date(item.updated).toLocaleString() }}</small
           >
         </button>
@@ -540,6 +540,7 @@ onUnmounted(() => {
       <div class="hubActions">
         <button class="outline" @click="startVisual('example')">Aurora · HTML</button>
         <button class="outline" @click="startVisual('vue')">Trails · Vue 3</button>
+        <button class="outline" @click="startVisual('react')">Notes · React</button>
         <button class="outline" @click="startVisual('generate')">从当前设计生成</button>
       </div>
     </dialog>

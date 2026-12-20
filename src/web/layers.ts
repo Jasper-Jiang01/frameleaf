@@ -37,7 +37,7 @@ export function ancestors(row?: Row) {
   return result
 }
 export function componentTitle(owner: ComponentOwner) {
-  return filename(owner.path).replace(/\.vue$/i, '')
+  return filename(owner.path).replace(/\.(vue|[cm]?[jt]sx)$/i, '')
 }
 
 // Both views resolve to real template-backed elements, even for wrapper-only SFCs.

@@ -3,10 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { CodeXml, ArrowUpRight, Users, Focus, MousePointer2 } from '@lucide/vue'
 import type { Layer } from './render'
 import { isLocal, normalize, type Fields, type Property, type Scope } from './styleSource'
+import { tailwindProperties } from './tailwindSource'
 import { groups } from './inspectorGroups'
 import { filename } from './project'
 const props = defineProps<{
   visual: boolean
+  tailwind?: boolean
   layer: Layer
   fields: Fields
   entry: string
@@ -16,18 +18,30 @@ const props = defineProps<{
 const emit = defineEmits<{
   change: [name: Property, value: string, scope: Scope]
   preview: [name: Property, value: string]
+  scopeChange: [scope: Scope]
   history: [redo: boolean]
   text: [value: string]
   locate: [name?: Property]
   cancel: []
 }>()
 const scope = ref<Scope>('auto')
+watch(scope, (value) => emit('scopeChange', value))
+const isolatedBlocked = computed(() => scope.value === 'isolate' && (props.layer.instances ?? 1) > 1)
 const focus = ref<Property>('width')
 const warning = ref('')
 const field = computed(() => props.fields[focus.value])
 const local = computed(() => isLocal(field.value, scope.value))
 const location = computed(() => {
   const b = field.value.block
+  if (
+    props.tailwind &&
+    scope.value !== 'inline' &&
+    (!b || b.inline !== undefined) &&
+    props.layer.classAttr &&
+    tailwindProperties.has(focus.value)
+  ) {
+    return filename(props.entry) + ' · Tailwind ' + props.layer.classAttr.attr
+  }
   return !b || b.inline !== undefined
     ? filename(props.entry) + ' · 行内样式'
     : filename(b.path) + ' · ' + b.selector
@@ -95,6 +109,13 @@ function commit(name: Property, e?: Event) {
   if (input === undefined) return
   draft.value = undefined
   emit('cancel')
+  if (isolatedBlocked.value) {
+    warning.value =
+      '当前元素来自共享模板（本页共 ' +
+      props.layer.instances +
+      ' 个实例），无法仅修改单个实例，已停止写入。'
+    return
+  }
   try {
     const value = normalize(name, input)
     if (value !== props.fields[name].css) emit('change', name, value, scope.value)
@@ -161,6 +182,20 @@ function step(e: KeyboardEvent, name: Property, sign: number) {
         >
           <Users />{{ visual ? '共享样式' : '原规则' }}
         </button>
+        <button
+          v-if="(layer.instances ?? 0) > 1"
+          :aria-pressed="scope === 'isolate'"
+          @click="scope = 'isolate'"
+          title="尝试仅修改这一个组件实例（若无法隔离将阻止写入）"
+        >
+          <Focus />仅此实例
+        </button>
+      </div>
+      <div v-if="isolatedBlocked" class="hint" role="alert">
+        无法仅修改共享模板中的单个实例（本页共 {{ layer.instances }} 个）。如需单独样式，请在代码中通过
+        props 或独立样式区分；全部一起改请切回「{{ visual ? '当前模板' : '模板行内' }}」或「{{
+          visual ? '共享样式' : '原规则'
+        }}」。
       </div>
       <div class="origin">
         <button
@@ -189,6 +224,25 @@ function step(e: KeyboardEvent, name: Property, sign: number) {
           @keydown.enter="!$event.isComposing && commitText()"
       /></label>
     </section>
+    <div class="boxModel" aria-label="盒模型摘要">
+      <button type="button" title="外边距 margin" @click="begin('margin')">
+        <small>M</small><span>{{ fields.margin.css || '0' }}</span>
+      </button>
+      <button type="button" title="内边距 padding" @click="begin('padding')">
+        <small>P</small><span>{{ fields.padding.css || '0' }}</span>
+      </button>
+      <button
+        v-if="/flex|grid/.test(fields.display.computed)"
+        type="button"
+        title="间距 gap"
+        @click="begin('gap')"
+      >
+        <small>Gap</small><span>{{ fields.gap.css || '0' }}</span>
+      </button>
+      <button type="button" title="当前渲染尺寸" @click="begin('width')">
+        <small>尺寸</small><span>{{ Math.round(size.width) }}×{{ Math.round(size.height) }}</span>
+      </button>
+    </div>
     <section v-for="group in groups" :key="group.title">
       <h4>
         {{ group.title
@@ -415,5 +469,41 @@ input[type='color']::-webkit-color-swatch-wrapper {
 }
 input[type='color']::-webkit-color-swatch {
   border: 0;
+}
+.boxModel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #eceef4;
+  background: #fafbfe;
+}
+.boxModel button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 5px 7px;
+  border: 1px solid #e4e7f0;
+  border-radius: 6px;
+  background: #ffffff;
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.boxModel button:hover {
+  border-color: #8f77ff;
+}
+.boxModel button small {
+  color: #7d8398;
+  font-size: 10px;
+}
+.boxModel button span {
+  color: #262b3d;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 </style>

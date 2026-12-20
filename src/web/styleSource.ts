@@ -1,5 +1,7 @@
 import postcss, { type Container } from 'postcss'
-import { isHtml, type Project } from './project'
+import { isHtml, isReact, type Project } from './project'
+import { cssToJsxStyle } from './reactComponent'
+import { hasTailwind, tailwindPatch, tailwindProperties } from './tailwindSource'
 import type { Layer } from './render'
 
 export const properties = [
@@ -57,7 +59,7 @@ export interface Field {
   shared: boolean
 }
 export type Fields = Record<Property, Field>
-export type Scope = 'auto' | 'inline' | 'rule'
+export type Scope = 'auto' | 'inline' | 'rule' | 'isolate'
 export interface Patch {
   path: string
   from: number
@@ -254,6 +256,18 @@ export function stylePatch(
   field: Field,
   scope: Scope
 ): Patch {
+  if (
+    hasTailwind(project) &&
+    scope !== 'inline' &&
+    (!field.block || field.block.inline !== undefined)
+  ) {
+    if (layer.classBound && !layer.classAttr)
+      throw Error('此元素使用动态类名，请在模板或脚本中修改绑定')
+    if (layer.classAttr && tailwindProperties.has(prop)) {
+      const tw = tailwindPatch(project, layer, prop, value)
+      if (tw) return tw
+    }
+  }
   const local = isLocal(field, scope)
   const path = local ? (layer.path ?? project.entry) : field.block!.path
   const text = project.sources.find((f) => f.path === path)!.text
@@ -273,10 +287,13 @@ export function stylePatch(
   const updated = original.slice(0, edit.from) + edit.insert + original.slice(edit.to)
   const at = text[layer.to - 2] === '/' ? layer.to - 2 : layer.to - 1
   if (text[layer.to - 1] !== '>') throw Error('请先补全 HTML 标签')
+  const attr = isReact(path)
+    ? 'style=' + cssToJsxStyle(updated)
+    : 'style="' + escapeAttribute(updated) + '"'
   return {
     path,
     from: layer.inline?.from ?? at,
     to: layer.inline?.to ?? at,
-    insert: (layer.inline ? '' : ' ') + 'style="' + escapeAttribute(updated) + '"'
+    insert: (layer.inline ? '' : ' ') + attr
   }
 }

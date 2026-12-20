@@ -16,6 +16,7 @@ export interface Asset {
 }
 export interface Project {
   vue?: { main: string; root: string; component: string }
+  react?: { main: string; root: string; component: string }
   sources: Source[]
   assets: Asset[]
   entry: string
@@ -26,7 +27,8 @@ export interface Project {
 
 export const isHtml = (path: string) => /\.html?$/i.test(path)
 export const isVue = (path: string) => /\.vue$/i.test(path)
-export const isCode = (path: string) => isHtml(path) || /\.(css|vue|zip)$/i.test(path)
+export const isReact = (path: string) => /\.[cm]?[jt]sx$/i.test(path)
+export const isCode = (path: string) => isHtml(path) || /\.(css|vue|[cm]?[jt]sx|zip)$/i.test(path)
 export const language = (path: string) => filename(path).split('.').pop()!.toUpperCase()
 export const filename = (path: string) => path.split('/').at(-1)!
 function safePath(path: string) {
@@ -123,10 +125,11 @@ export async function fromDesign(ed: Editor) {
 export async function importProject(input: File[]): Promise<Project> {
   const items = await importTree(input)
   const vue = items.some((i) => isVue(i.path))
+  const react = !vue && items.some((i) => isReact(i.path))
   const files = items.filter(
-    ({ path }) => vue || /\.(html?|css|png|webp|gif|svg|jpe?g|avif|woff2?)$/i.test(path)
+    ({ path }) => vue || react || /\.(html?|css|png|webp|gif|svg|jpe?g|avif|woff2?)$/i.test(path)
   )
-  if (!files.some((f) => isCode(f.path))) throw Error('请选择 Vue 工程、HTML 或 CSS 文件')
+  if (!files.some((f) => isCode(f.path))) throw Error('请选择 Vue、React 工程、HTML 或 CSS 文件')
   checkTree(files)
   const sources: Source[] = [],
     assets: Asset[] = []
@@ -179,6 +182,43 @@ export async function importProject(input: File[]): Promise<Project> {
       vue: { main, root, component: '' }
     }
   }
+  if (react) {
+    const components = sources
+      .filter((f) => isReact(f.path))
+      .sort((a, b) => a.path.length - b.path.length)
+    const entry = (
+      components.find((f) => /(^|\/)src\/App\.[cm]?[jt]sx$/i.test(f.path)) ??
+      components.find((f) => /(^|\/)App\.[cm]?[jt]sx$/i.test(f.path)) ??
+      components.find((f) => !/(^|\/)(main|index)\.[cm]?[jt]sx$/i.test(f.path)) ??
+      components[0]
+    ).path
+    const root = entry.includes('src/') ? entry.slice(0, entry.lastIndexOf('src/')) : ''
+    const index = sources.find((f) => f.path === root + 'index.html')?.text
+    const script = index?.match(
+      /<script\b(?=[^>]*type=["']module["'])[^>]*?src=["']([^"']+)["']/i
+    )?.[1]
+    const main =
+      [
+        ...(script ? [script.replace(/^\.?\//, '')] : []),
+        'src/main.tsx',
+        'src/main.jsx',
+        'src/index.tsx',
+        'src/index.jsx',
+        'main.tsx',
+        'main.jsx'
+      ]
+        .map((p) => root + p)
+        .find((p) => names.has(p)) ?? ''
+    return {
+      sources,
+      assets,
+      entry,
+      active: entry,
+      width: 1080,
+      height: 640,
+      react: { main, root, component: '' }
+    }
+  }
   const onlyCSS = !sources.some((f) => isHtml(f.path))
   if (onlyCSS)
     sources.unshift(
@@ -210,5 +250,8 @@ export function downloadProject(project: Project) {
   const files: Record<string, Uint8Array> = Object.create(null)
   for (const { path, text } of project.sources) files[safePath(path)] = strToU8(text)
   for (const { path, bytes } of project.assets) files[safePath(path)] = bytes
-  download(project.vue ? 'frameleaf-vue.zip' : 'frameleaf-web.zip', zipSync(files, { level: 1 }))
+  download(
+    project.vue ? 'frameleaf-vue.zip' : project.react ? 'frameleaf-react.zip' : 'frameleaf-web.zip',
+    zipSync(files, { level: 1 })
+  )
 }

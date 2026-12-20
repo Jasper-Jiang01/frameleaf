@@ -16,9 +16,10 @@ interface Recent {
   name: string
   updated: number
   vue: boolean
+  react?: boolean
   changed: number
 }
-type Action = File[] | 'generate' | 'blank' | 'example' | 'vue' | Recent
+type Action = File[] | 'generate' | 'blank' | 'example' | 'vue' | 'react' | Recent
 const savedLabel = '网页已保存到本地'
 const indexKey = 'web-index'
 const legacyKey = 'web-v1'
@@ -64,6 +65,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
             name: old.entry,
             updated: Date.now(),
             vue: !!old.vue,
+            react: !!old.react,
             changed: old.sources.filter((f) => f.text !== f.original).length
           },
           old
@@ -161,6 +163,9 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
       } else if (target === 'vue') {
         result = await (await import('./sample')).vueExample()
         name = 'Vue Trails'
+      } else if (target === 'react') {
+        result = await (await import('./sample')).reactExample()
+        name = 'React Notes'
       } else if (target === 'example') {
         result = (await import('./sample')).example()
         name = 'Aurora'
@@ -182,7 +187,8 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
         name,
         updated: Date.now(),
         changed: 0,
-        vue: !!result.vue
+        vue: !!result.vue,
+        react: !!result.react
       }
       urls.value = assets
       project.value = result

@@ -6,6 +6,7 @@ import router from 'vue-router/dist/vue-router.esm-browser.prod.js?raw'
 import pinia from '../../node_modules/pinia/dist/pinia.esm-browser.js?raw'
 import { component, type TemplateTarget } from './vueComponent'
 import { styleIndex } from './styleSource'
+import { tailwindPreviewCss } from './tailwindSource'
 import type { Project } from './project'
 import { isVue } from './project'
 
@@ -42,7 +43,8 @@ export async function buildVue(
   const files = new Map(project.sources.map((f) => [f.path, f.text]))
   const targets = new Map<string, TemplateTarget>()
   const style = styleIndex()
-  const styles: string[] = []
+  const twCss = tailwindPreviewCss(project)
+  const styles: string[] = twCss ? [twCss] : []
   const modules = new Set<string>()
   const imports: Record<string, string> = { ...builtins, 'vue-router': memoryRouter(route) }
   const componentPaths = new Map<string, string>()
@@ -84,6 +86,8 @@ export async function buildVue(
   let cssImports = 0
   function css(text: string, path: string, parents: string[] = []): string {
     return text
+      .replace(/@tailwind\s+[^;]+;/gi, '')
+      .replace(/@import\s+["']tailwindcss(?:\/[^"']*)?["']\s*;/gi, '')
       .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (original, _, ref: string) => {
         if (/\.css$/.test(ref)) return original
         const url = asset(ref, path)

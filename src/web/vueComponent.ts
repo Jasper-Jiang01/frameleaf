@@ -10,7 +10,7 @@ import type { StyleIndex } from './styleSource'
 
 export type TemplateTarget = Pick<
   Layer,
-  'path' | 'tag' | 'from' | 'to' | 'line' | 'inline' | 'text' | 'bound'
+  'path' | 'tag' | 'from' | 'to' | 'line' | 'inline' | 'classAttr' | 'classBound' | 'text' | 'bound'
 >
 type ComponentContext = {
   path: string
@@ -67,10 +67,20 @@ function instrument(d: SFCDescriptor, c: ComponentContext) {
           if (prop.type === 7) {
             if (prop.name === 'bind' && (!prop.arg || prop.arg.loc.source === 'style'))
               layer.bound = true
+            if (prop.name === 'bind' && (!prop.arg || prop.arg.loc.source === 'class'))
+              layer.classBound = true
             if (['text', 'html'].includes(prop.name)) layer.text = undefined
             continue
           }
           if (!prop.value) continue
+          if (prop.name === 'class') {
+            layer.classAttr = {
+              from: prop.loc.start.offset,
+              to: prop.loc.end.offset,
+              value: prop.value.content,
+              attr: 'class'
+            }
+          }
           if (prop.name === 'style') {
             layer.inline = {
               from: prop.loc.start.offset,
