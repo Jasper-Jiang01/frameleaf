@@ -11,6 +11,28 @@
 - **Review and deliver.** Cmd/Ctrl + Z undoes across files in editing order. Add Shift to redo. **查看修改** groups retained steps from this session by file. For hand edits or restored drafts, choose **查看源码差异** for the source diff. Choose **导出 ZIP** or press Cmd/Ctrl + S in Visual to export the project.
 - **Switch modes.** **定位源码** jumps to Split. Selection and edits stay with the project across Visual, Split and Code. Reloading or switching projects clears undo history. Saved drafts retain the files. Reopening a Vue draft requires trusting it again.
 
+## Layers and components
+
+In Visual and Split, the tree, canvas, bottom path and inspector share a selection. Hover over a row or the canvas for a teal outline. Click to move the purple selection. The size badge in Visual reports page dimensions in CSS pixels, independent of zoom.
+
+| Where | Action | Result |
+| --- | --- | --- |
+| Tree | Row chevron or the collapse/expand-all control | Hide or reveal descendants in the tree without affecting the page |
+| Tree | Cmd/Ctrl + Shift + F | Open the sidebar and search the active tree. Search elements by text, tag, class, ID or source path. Search components by filename or path |
+| Search | Enter / Esc | Select the first match or clear the search. **定位选中图层** clears the filter and reveals the current selection |
+| Focused row | ↑ ↓, ← →, Home / End | Move through visible rows, fold or expand branches, or jump to the ends. Enter or Space selects the focused row |
+| Canvas | Alt/Option-click | Select the parent of the hit element |
+| Focused canvas | Esc / Enter | Select the parent or first child. Click the bottom path to jump to a specific ancestor |
+| Canvas | Right-click | Choose from elements under the pointer and their ancestors. Preview with ↑ ↓, select with Enter and dismiss with Esc |
+
+![The TrailCard component tree and the canvas layer picker](component-navigation.png)
+
+**Trace a Vue file.** Open the built-in Trails example, trust it and select **Save trail**. The **组件** (Components) tree and inspector show `App → Explore → TrailCard`. Since `Explore.vue` forwards a child without its own wrapper, it can point to the same element as `TrailCard.vue`. Use **交互预览** to navigate to **Saved**, then **返回选取** to inspect the new route.
+
+**Focus an instance.** Double-click a component row or use **聚焦组件图层** at the end of the component path. The tree lists only that instance’s layers. Click × or select an element outside the instance to leave focus. The preview keeps running. A shared template still affects all instances. Check the instance count and step through each occurrence before editing. Use props or a data binding for differences specific to one item.
+
+**Scope.** The component tree covers local Vue single-file components with a mappable template element on the current page. Unmapped components and third-party internals may be absent. Selecting a fragment targets its first mapped element. Focus the component to see its other roots. The selection follows surviving DOM elements when keyed lists reorder. Check the selection after a remount. Navigation metadata stays out of exported source files.
+
 ## Vue projects
 
 Open the folder containing `package.json`, `index.html` and `src/` with **导入项目** (Import project). Use **导入文件** (Import files) for a ZIP or a standalone `.vue` file. To explore a working project first, open **分屏** → **Vue 示例** for [Trailnotes](../examples/vue-trails).
@@ -115,7 +137,7 @@ Playwright starts a local production preview on port 5387. On macOS or Linux wit
 
 ## Roadmap
 
-v0.5.0 introduces the standalone visual workspace, recent projects, cross-file undo and a visual change summary. Further v0.5 work will explore deeper layer navigation and React support. Future priorities include precise layout controls, responsive checks, component states and reviewing changes across iterations.
+v0.5.1 adds searchable layer trees, canvas picking and Vue instance navigation to the standalone visual workspace. Further v0.5 work will explore React support. Future priorities include precise layout controls, responsive checks, component states and reviewing changes across iterations.
 
 [Issues](https://github.com/Jasper-Jiang01/frameleaf/issues) and pull requests are welcome. Include a minimal reproduction, browser version, viewport dimensions and expected rendering when reporting a visual issue. Remove private content from examples and screenshots.
 

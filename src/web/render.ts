@@ -11,7 +11,12 @@ import type { Project } from './project'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
 
 type ElementNode = DefaultTreeAdapterMap['element']
+export interface ComponentOwner {
+  id: string
+  path: string
+}
 export interface VueSnapshot {
+  componentPaths: Map<string, string>
   html: string
   styles: StyleIndex
   targets: Map<string, TemplateTarget>
@@ -21,10 +26,13 @@ export interface Layer {
   path?: string
   bound?: boolean
   instances?: number
+  owners?: ComponentOwner[]
+  runtimeId?: string
   id: string
   depth: number
   name: string
   caption?: string
+  classes?: string
   tag: string
   from: number
   to: number
@@ -133,6 +141,18 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
         continue
       }
       const target = snapshot?.targets.get(attr('data-fl-template'))
+      const runtimeId = snapshot ? attr('data-fl-identity') : undefined
+      const owners: ComponentOwner[] = []
+      if (snapshot && target) {
+        for (const id of attr('data-fl-owners').split(',', 128)) {
+          const [file, uid] = id.split(':')
+          const ownerPath = snapshot.componentPaths.get(file)
+          if (ownerPath && /^\d+$/.test(uid)) owners.push({ id: file + ':' + uid, path: ownerPath })
+        }
+        node.attrs = node.attrs.filter(
+          (a) => a.name !== 'data-fl-owners' && a.name !== 'data-fl-identity'
+        )
+      }
       const inlineLoc = node.sourceCodeLocation?.attrs?.style
       const inline = inlineLoc
         ? { from: inlineLoc.startOffset, to: inlineLoc.endOffset, css: attr('style') }
@@ -191,6 +211,11 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
           id,
           depth,
           name,
+          classes: attr('class')
+            .trim()
+            .split(/\s+/)
+            .map((c) => (c ? '.' + c : ''))
+            .join(' '),
           caption: (attr('aria-label') || attr('alt') || text?.value || '')
             .trim()
             .replace(/\s+/g, ' ')
@@ -199,7 +224,9 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
           from: loc.startOffset,
           to: loc.endOffset,
           line: loc.startLine,
-          ...(target ? { ...target, inline: target.inline, text: target.text } : {})
+          ...(target
+            ? { ...target, runtimeId, owners, inline: target.inline, text: target.text }
+            : {})
         })
         node.attrs.push({ name: 'data-fl-node', value: id })
       }

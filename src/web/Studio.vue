@@ -2,8 +2,9 @@
 import { defineAsyncComponent, computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   CodeXml,
-  Type,
-  Square,
+  Component,
+  Focus,
+  ChevronLeft,
   FileCode2,
   FilePlus2,
   FileType2,
@@ -42,6 +43,16 @@ import { diffLines } from 'diff'
 import { strToU8 } from 'fflate'
 import { projectHistory, type EditNote } from './history'
 import { propertyLabel } from './inspectorGroups'
+import LayerTree from './LayerTree.vue'
+import {
+  ancestors,
+  indexLayers,
+  layerTitle,
+  restoreSelection,
+  templateKey,
+  type Row
+} from './layers'
+import { useCanvasPick } from './useCanvasPick'
 import StyleInspector from './StyleInspector.vue'
 import {
   readStyles,
@@ -135,6 +146,7 @@ const split = computed(() => props.mode === 'split')
 const canvas = computed(() => visual.value || split.value)
 const frame = shallowRef(buildPage(project, props.urls))
 const ready = ref(false)
+const problem = ref('')
 const size = ref({ width: 0, height: 0 })
 const devices = [
   ['Desktop', Monitor, 1440, 900],
@@ -160,49 +172,66 @@ const webStyle = computed(() => ({
   transform: `scale(${zoom.value})`
 }))
 const selection = ref('0')
-const layer = computed(() => frame.value.layers.find((n) => n.id === selection.value))
-const layerKinds: Record<string, string> = {
-  main: '页面',
-  nav: '导航',
-  header: '页头',
-  footer: '页脚',
-  section: '区块',
-  article: '内容',
-  img: '图片',
-  button: '按钮',
-  a: '链接',
-  ul: '列表',
-  li: '列表项',
-  div: '容器',
-  span: '文字'
-}
-function layerTitle(item: Layer) {
-  return item.caption || (item.name !== item.tag ? item.name : layerKinds[item.tag] || item.name)
-}
-function layerIcon(item: Layer) {
-  if (!visual.value) return CodeXml
-  if (item.tag === 'img' || item.tag === 'svg') return Picture
-  if (item.tag === 'button' || item.tag === 'a') return MousePointer2
-  return item.caption ? Type : Square
-}
+const index = computed(() => indexLayers(frame.value.layers))
+const layer = computed(() => index.value.elements.get(selection.value)?.layer)
 const trailEl = ref<HTMLElement>()
-const trail = computed(() => {
-  const items: Layer[] = []
-  let depth = Infinity
-  for (let i = frame.value.layers.findIndex((item) => item.id === selection.value); i >= 0; i--) {
-    const item = frame.value.layers[i]
-    if (item.depth >= depth) continue
-    items.unshift(item)
-    depth = item.depth
-    if (!depth) break
-  }
-  return items
-})
+const trail = computed(() =>
+  ancestors(index.value.elements.get(selection.value)).map((row) => row.layer)
+)
+const ownerFocus = ref('')
+const componentTrail = computed(() =>
+  ancestors(index.value.components.get(layer.value?.owners?.at(-1)?.id ?? ''))
+)
+const owner = computed(
+  () =>
+    componentTrail.value.find((row) => row.id === ownerFocus.value) ?? componentTrail.value.at(-1)
+)
+const instances = computed(() =>
+  layer.value ? (index.value.repeats.get(templateKey(layer.value)) ?? []) : []
+)
+const instance = computed(() => (layer.value ? instances.value.indexOf(layer.value) : -1))
+function stepInstance(by: number) {
+  const count = instances.value.length
+  if (count) void select(instances.value[(instance.value + by + count) % count])
+}
+async function focusComponent() {
+  const row = owner.value
+  if (!row) return
+  showFiles('layers')
+  if (narrow.matches) right.value = false
+  await nextTick()
+  layerList.value?.focusComponent(row)
+}
+function pickRow(row: Row) {
+  void select(row.layer, true, row.path ? row.id : '', false)
+}
+const layerList = ref<InstanceType<typeof LayerTree>>()
+const {
+  attach,
+  hover,
+  hovered,
+  measureHover,
+  hoverStyle,
+  hoverBounds,
+  panel,
+  menu,
+  menuKey,
+  choose,
+  rectStyle,
+  dismiss,
+  node
+} = useCanvasPick(
+  iframe,
+  index,
+  selection,
+  computed(() => canvas.value && ready.value && inspecting.value && !problem.value),
+  zoom,
+  select
+)
 const fields = shallowRef<Fields>()
 const bounds = ref<{ left: number; top: number; width: number; height: number }>()
 const changesOpen = ref(false)
 const changesDialog = ref<HTMLDialogElement>()
-const layerList = ref<HTMLElement>()
 const fileTabs = ref<HTMLElement>()
 const opened = ref(new Set([project.active]))
 const tabs = computed(() =>
@@ -328,7 +357,6 @@ function addLink() {
 
 const trusted = ref(false)
 const building = ref(false)
-const problem = ref('')
 const runtime = ref<HTMLIFrameElement>()
 type VueBuild = Awaited<ReturnType<typeof import('./vuePreview').buildVue>>
 const compiled = shallowRef<VueBuild>()
@@ -401,7 +429,10 @@ async function compile() {
     problem.value = String(err instanceof Error ? err.message : err).slice(0, 650)
   }
 }
+let previousRuntime = ''
 function previewVue() {
+  previousRuntime = ''
+  ownerFocus.value = ''
   trusted.value = true
   if (vue) openFile(vue.component || project.entry)
   selection.value = '0'
@@ -467,22 +498,28 @@ function updateFrame(snapshot?: VueSnapshot) {
   if (page.srcdoc !== frame.value.srcdoc) {
     cancelPreview()
     const win = iframe.value?.contentWindow
-    if (win && ready.value) scrollPosition = { x: win.scrollX, y: win.scrollY }
+    if (win && ready.value) {
+      scrollPosition = { x: win.scrollX, y: win.scrollY }
+      nestedScroll = []
+      for (let el = currentNode()?.parentElement; el; el = el.parentElement) {
+        const id = el.getAttribute('data-fl-node')
+        if (id && (el.scrollLeft || el.scrollTop))
+          nestedScroll.push({ id, x: el.scrollLeft, y: el.scrollTop })
+      }
+    }
     ready.value = false
   }
-  // Preserve selection when a conditional sibling is inserted or removed.
   const previous = layer.value
+  const runtimeKey = snapshot ? (compiled.value?.nonce ?? '') : ''
+  const sameRuntime = !!runtimeKey && runtimeKey === previousRuntime
+  const restored =
+    previous && restoreSelection(previous, frame.value.layers, page.layers, sameRuntime)
+  const clearSelection = sameRuntime && !restored && (!selection.value || !!previous?.runtimeId)
+  if (!restored || restored.id !== previous?.id) nestedScroll = []
+  if (runtimeKey !== previousRuntime) ownerFocus.value = ''
+  previousRuntime = runtimeKey
   frame.value = page
-  if (
-    previous?.path &&
-    (layer.value?.path !== previous.path || layer.value?.tag !== previous.tag)
-  ) {
-    const match = page.layers.find(
-      (l) => l.path === previous.path && l.tag === previous.tag && l.name === previous.name
-    )
-    selection.value = match?.id ?? page.layers[0]?.id ?? ''
-  }
-  if (!layer.value) selection.value = page.layers[0]?.id ?? ''
+  selection.value = restored?.id ?? (clearSelection ? '' : (page.layers[0]?.id ?? ''))
   if (!layer.value) {
     fields.value = undefined
     bounds.value = undefined
@@ -548,12 +585,11 @@ function grab(e: PointerEvent) {
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 }
 function currentNode() {
-  return iframe.value?.contentDocument?.querySelector<HTMLElement>(
-    '[data-fl-node="' + selection.value + '"]'
-  )
+  return node(selection.value)
 }
 let restore: undefined | (() => void)
 let scrollPosition = { x: 0, y: 0 }
+let nestedScroll: { id: string; x: number; y: number }[] = []
 function cancelPreview() {
   if (!restore) return
   restore()
@@ -574,6 +610,7 @@ function previewStyle(name: Property, value: string) {
   measure()
 }
 function measure() {
+  measureHover()
   const target = currentNode()
   if (!ready.value || !target || (vue && !inspecting.value)) return
   const rect = target.getBoundingClientRect()
@@ -672,40 +709,42 @@ function loaded() {
   if (!doc || doc.URL !== 'about:srcdoc') return
   ready.value = true
   doc.defaultView?.scrollTo(scrollPosition.x, scrollPosition.y)
+  for (const { id, x, y } of nestedScroll) node(id)?.scrollTo(x, y)
+  nestedScroll = []
   doc.addEventListener('keydown', shortcut, true)
   doc.addEventListener('scroll', measure, true)
+  doc.addEventListener('load', measure, true)
+  doc.addEventListener('transitionend', measure, true)
   doc.addEventListener('pointerout', () => requestAnimationFrame(measure))
   doc.addEventListener('pointerover', () => requestAnimationFrame(measure))
-  doc.addEventListener(
-    'click',
-    (e) => {
-      if (!inspecting.value) return
-      e.preventDefault()
-      const node = (e.target as Element)?.closest?.('[data-fl-node]')
-      const item = frame.value.layers.find((i) => i.id === node?.getAttribute('data-fl-node'))
-      if (item) select(item, false)
-    },
-    true
-  )
+  attach(doc)
   measure()
   void doc.fonts.ready.then(measure)
 }
-async function select(item: Layer, scroll = true) {
+async function select(item: Layer, scroll = true, componentId = '', reveal = true) {
   cancelPreview()
+  ownerFocus.value = componentId
   selection.value = item.id
-  if (scroll) currentNode()?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  measure()
+  const returning = canvas.value && !inspecting.value
   if (canvas.value) {
     inspecting.value = true
     right.value = true
     if (narrow.matches) left.value = false
   }
   openFile(item.path ?? project.entry)
+  if (returning) await nextTick()
+  if (scroll) currentNode()?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  measure()
   await nextTick()
-  layerList.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
-  if (trailEl.value) trailEl.value.scrollLeft = trailEl.value.scrollWidth
+  if (reveal) layerList.value?.reveal(true)
   highlight(item.from, item.to)
 }
+watch([left, inspecting], () => dismiss())
+watch([selection, canvas], () =>
+  nextTick(() => {
+    if (trailEl.value) trailEl.value.scrollLeft = trailEl.value.scrollWidth
+  })
+)
 function shortcut(e: KeyboardEvent) {
   if (
     props.mode === 'design' ||
@@ -716,7 +755,17 @@ function shortcut(e: KeyboardEvent) {
   )
     return
   const key = e.key.toLowerCase()
-  if (key === 's') {
+  if (
+    key === 'f' &&
+    e.shiftKey &&
+    canvas.value &&
+    !(e.target as HTMLElement)?.closest?.('.cm-editor')
+  ) {
+    e.preventDefault()
+    showFiles('layers')
+    if (narrow.matches) right.value = false
+    nextTick(() => layerList.value?.find())
+  } else if (key === 's') {
     e.preventDefault()
     if (visual.value) {
       if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
@@ -754,16 +803,7 @@ function toggleFolder(path: string) {
   if (folders.value.has(path)) folders.value.delete(path)
   else folders.value.add(path)
 }
-const outline = computed(() => {
-  const b = bounds.value
-  if (!b) return {}
-  return {
-    left: b.left * zoom.value + 'px',
-    top: b.top * zoom.value + 'px',
-    width: b.width * zoom.value + 'px',
-    height: b.height * zoom.value + 'px'
-  }
-})
+const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefined))
 </script>
 <template>
   <div class="studio" :class="{ visual }">
@@ -844,26 +884,18 @@ const outline = computed(() => {
             ><Copy />
           </button>
         </div>
-        <div class="fileTools">
-          <strong>页面图层</strong><small>{{ frame.layers.length }}</small>
-        </div>
-        <div class="treeList outlineList" ref="layerList">
-          <button
-            class="treeRow"
-            v-for="item in frame.layers"
-            :key="item.id"
-            :style="{ paddingLeft: 10 + Math.min(7, item.depth) * 14 + 'px' }"
-            :class="{ selected: item.id === selection }"
-            @click="select(item)"
-            :title="item.tag + ' · ' + item.name"
-          >
-            <component :is="layerIcon(item)" /><span>{{
-              visual ? layerTitle(item) : item.name
-            }}</span>
-            <small v-if="visual && item.caption && item.name !== item.tag">{{ item.name }}</small>
-            <small v-else-if="!visual && item.path">{{ filename(item.path) }}</small>
-          </button>
-        </div>
+        <LayerTree
+          ref="layerList"
+          :index="index"
+          :visual="visual"
+          :vue-project="!!vue"
+          :ready="ready && (!vue || trusted)"
+          :selected="selection"
+          :owner="owner?.id"
+          :hovered="hovered?.id"
+          @pick="pickRow"
+          @hover="hover"
+        />
         <div class="quick">
           <button @click="emit('open', 'example')"><SquareArrowOutUpRight />响应式示例</button>
           <button class="vueExample" @click="emit('open', 'vue')"><CodeXml />Vue 示例</button>
@@ -998,10 +1030,40 @@ const outline = computed(() => {
                 :style="webStyle"
                 @load="loaded"
               />
-              <div class="mark" v-if="bounds && inspecting && ready" :style="outline" />
+              <div
+                class="mark"
+                v-if="bounds && inspecting && ready && bounds.width && bounds.height"
+                :style="outline"
+              >
+                <span
+                  class="sizeBadge"
+                  v-if="visual && bounds.width * zoom > 68"
+                  :class="{
+                    inside: (bounds.top + bounds.height) * zoom + 23 > project.height * zoom
+                  }"
+                >
+                  {{ Math.round(bounds.width) }} × {{ Math.round(bounds.height) }}
+                </span>
+              </div>
+              <div
+                class="hoverMark"
+                v-if="
+                  hovered &&
+                  hoverBounds &&
+                  hoverBounds.width &&
+                  hoverBounds.height &&
+                  inspecting &&
+                  ready
+                "
+                :style="hoverStyle"
+              >
+                <span :class="{ below: hoverBounds.top * zoom < 22 }">{{
+                  layerTitle(hovered)
+                }}</span>
+              </div>
             </div>
           </div>
-          <nav ref="trailEl" class="trail" v-if="visual" aria-label="图层路径">
+          <nav ref="trailEl" class="trail" v-if="canvas" aria-label="图层路径">
             <Layers />
             <template v-if="inspecting && trail.length && (!vue || trusted)">
               <template v-for="item in trail" :key="item.id">
@@ -1009,6 +1071,8 @@ const outline = computed(() => {
                 <button
                   :title="item.name"
                   :aria-current="item.id === selection"
+                  @pointerenter="hover(item)"
+                  @pointerleave="hover()"
                   @click="select(item)"
                 >
                   {{ layerTitle(item) }}
@@ -1095,6 +1159,36 @@ const outline = computed(() => {
           <button class="outline" @click="inspecting = true">继续编辑图层</button>
         </div>
         <div class="propertyScroll" v-else-if="layer && fields && bounds && !problem">
+          <div v-if="componentTrail.length" class="ownerNav">
+            <nav aria-label="组件路径">
+              <template v-for="(row, i) of componentTrail" :key="row.id">
+                <ChevronRight v-if="i" /><Component v-else />
+                <button
+                  :title="row.path"
+                  :aria-current="owner?.id === row.id"
+                  @click="select(row.layer, true, row.id)"
+                  @pointerenter="hover(row.layer)"
+                  @pointerleave="hover()"
+                >
+                  {{ row.title }}<small v-if="row.number"> #{{ row.number }}</small>
+                </button>
+              </template>
+              <button
+                v-if="owner"
+                class="focusComponent"
+                title="聚焦组件图层"
+                @click="focusComponent"
+              >
+                <Focus />
+              </button>
+            </nav>
+            <div v-if="instances.length > 1" class="instanceNav">
+              同模板实例
+              <button title="上一个实例" @click="stepInstance(-1)"><ChevronLeft /></button>
+              <span>{{ instance + 1 }} / {{ instances.length }}</span>
+              <button title="下一个实例" @click="stepInstance(1)"><ChevronRight /></button>
+            </div>
+          </div>
           <StyleInspector
             :layer="layer"
             :visual="visual"
@@ -1123,6 +1217,28 @@ const outline = computed(() => {
           </button>
         </div>
       </aside>
+    </div>
+    <div
+      v-if="menu"
+      class="pickMenu"
+      role="menu"
+      aria-label="选择图层"
+      ref="panel"
+      @keydown="menuKey"
+      :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+    >
+      <strong>选择图层</strong>
+      <button
+        v-for="item in menu.items"
+        :key="item.id"
+        role="menuitem"
+        @click="choose(item)"
+        @focus="hover(item)"
+        @pointerenter="hover(item)"
+      >
+        <Check v-if="item.id === selection" /><Layers v-else /><span>{{ layerTitle(item) }}</span
+        ><small>{{ item.tag }}</small>
+      </button>
     </div>
     <div class="statusbar">
       <button

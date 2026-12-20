@@ -10,9 +10,20 @@ Frameleaf is an open-source visual workspace for existing Vue 3 and HTML/CSS pro
 
 ![The visual workspace with page layers, a selected Save trail button and the radius set to 24px](docs/visual-studio.png)
 
-## Visual workspace in v0.5.0
+## Find the right layer in v0.5.1
 
-**Go from project import to handoff with the code panel closed.** Try changing the radius of a button in [Trailnotes](examples/vue-trails).
+| When you need to… | Try this |
+| --- | --- |
+| Find one item in a long page | Search the tree by text, tag, CSS class or ID. Matching layers retain their ancestors. Press Enter to select the first match. |
+| Select a button behind an icon | Alt/Option-click to move up one level, or right-click and choose a layer under the pointer. Hover to preview bounds. The purple selection shows the actual size. |
+| Trace a Vue component | Open **组件** (Components) or follow `App → Explore → TrailCard` in the inspector. Double-click a component row to focus its layers. |
+| Check repeated instances | Step between instances with the arrows in the inspector. Focus filters the tree. Editing a shared template can still affect every instance. |
+
+[Layer navigation, shortcuts and component scope](docs/guide.md#layers-and-components)
+
+## Edit a real button with the code panel closed
+
+Try changing the radius of a button in [Trailnotes](examples/vue-trails).
 
 1. Click the Frameleaf logo and choose **Trails · Vue 3**. If you trust the sample, choose **信任并预览** (Trust and preview). For your own folder, use **导入项目** (Import project).
 2. Click **Save trail** on the canvas. Set **圆角** (Radius) from `12px` to `24` and press Enter. If you pick a nested icon, use the path below the canvas to select its parent.
@@ -77,7 +88,7 @@ Open a project folder with **导入项目** (Import project), or pick a ZIP or a
 
 [Compare a design and its implementation](docs/guide.md#compare-and-review) · [Supported files and limits](docs/guide.md#bring-your-own-files)
 
-## What v0.5.0 supports
+## What v0.5.1 supports
 
 - **Two-way editing** connects the selected layer to its Vue template, scoped styles, external CSS or static HTML. Shared templates affect every instance. Change runtime bindings in code. The design draft remains independent.
 - **Vue preview** runs trusted client-side code in a sandbox after you opt in. It supports common Vue 3 and Vite layouts. Extra packages may need [local bundling](docs/guide.md#extra-packages). Server rendering, arbitrary Vite plugins and React projects are outside this preview.

@@ -1,5 +1,6 @@
 import { transform } from 'sucrase'
 import { parse, init } from 'es-module-lexer/js'
+import previewLayers from './previewLayers.js?raw'
 import runtime from 'vue/dist/vue.runtime.esm-browser.prod.js?raw'
 import router from 'vue-router/dist/vue-router.esm-browser.prod.js?raw'
 import pinia from '../../node_modules/pinia/dist/pinia.esm-browser.js?raw'
@@ -44,7 +45,7 @@ export async function buildVue(
   const styles: string[] = []
   const modules = new Set<string>()
   const imports: Record<string, string> = { ...builtins, 'vue-router': memoryRouter(route) }
-  let scope = 0
+  const componentPaths = new Map<string, string>()
   const exists = (p: string) => files.has(p) || urls.has(p)
   function resolve(ref: string, from: string) {
     const raw = ref.split('?')[0]
@@ -104,10 +105,12 @@ export async function buildVue(
     let localStyles: string[] = []
     try {
       if (isVue(path)) {
+        const id = 'data-v-fl' + (componentPaths.size + 1)
+        componentPaths.set(id, path)
         const compiled = component({
           path,
           text,
-          id: 'data-v-fl' + ++scope,
+          id,
           targets,
           style,
           css,
@@ -115,7 +118,7 @@ export async function buildVue(
           resolve,
           files
         })
-        code = compiled.code
+        code = compiled.code + '\n__fl_component.__flSource=' + JSON.stringify(id)
         ts = compiled.ts
         localStyles = compiled.styles
       } else if (/\.css$/i.test(path)) {
@@ -188,6 +191,7 @@ export async function buildVue(
   const srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
     ${sheet}<script nonce="${nonce}" type="importmap">${JSON.stringify({ imports }).replaceAll('<', '\\u003c')}</script>
     <body><div id="${mount}"></div><script nonce="${nonce}" type="module">
+    ${previewLayers}
     const send=data=>parent.postMessage({...data,token:"${nonce}"},"*")
     const fail=err=>send({error:String(err?.message||err).slice(0,500)})
     addEventListener("error",e=>fail(e.error||e.message))
@@ -202,7 +206,7 @@ export async function buildVue(
         pending=true
         setTimeout(()=>{
           pending=false
-          send({body:document.body.innerHTML,route:window.__flRoute})
+          send({body:snapshotLayers(),route:window.__flRoute})
         },32)
       }
       addEventListener('message',event=>{
@@ -223,6 +227,7 @@ export async function buildVue(
     styles: style,
     sources: files,
     targets,
+    componentPaths,
     imports,
     start
   }
