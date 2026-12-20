@@ -46,8 +46,13 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
   }
   watch(project, schedule, { deep: true })
   onUnmounted(() => clearTimeout(timer))
-  async function open(next: Mode, action?: File[] | 'generate' | 'blank' | 'example') {
-    if (loading.value) return
+  type Action = File[] | 'generate' | 'blank' | 'example' | 'vue'
+  let pending: { next: Mode; action: Action } | undefined
+  async function open(next: Mode, action?: Action) {
+    if (loading.value) {
+      if (action) pending = { next, action }
+      return
+    }
     if (next === 'design' || (!action && project.value)) {
       mode.value = next
       return
@@ -69,6 +74,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
       let result: Project
       if (Array.isArray(action)) result = await importProject(action)
       else if (action === 'blank') result = blankProject()
+      else if (action === 'vue') result = await (await import('./sample')).vueExample()
       else if (action === 'example') {
         const { example } = await import('./sample')
         result = example()
@@ -82,6 +88,9 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
       notify(e instanceof Error ? e.message : '无法打开网页文件')
     } finally {
       loading.value = false
+      const request = pending
+      pending = undefined
+      if (request) void open(request.next, request.action)
     }
   }
   function exportWeb() {

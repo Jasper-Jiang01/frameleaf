@@ -5,12 +5,22 @@ import {
   defaultTreeAdapter as tree,
   type DefaultTreeAdapterMap
 } from 'parse5'
-import { styleIndex, markerReset } from './styleSource'
+import type { TemplateTarget } from './vueComponent'
+import { styleIndex, markerReset, type StyleIndex } from './styleSource'
 import type { Project } from './project'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
 
 type ElementNode = DefaultTreeAdapterMap['element']
+export interface VueSnapshot {
+  html: string
+  styles: StyleIndex
+  targets: Map<string, TemplateTarget>
+  sources: Map<string, string>
+}
 export interface Layer {
+  path?: string
+  bound?: boolean
+  instances?: number
   id: string
   depth: number
   name: string
@@ -28,12 +38,16 @@ const blocked =
 
 // Parse outside the live DOM, then resolve local URLs without making network requests.
 // The preview iframe never gets allow-scripts. Original files stay intact for export.
-export function buildPage(project: Project, urls: Map<string, string>) {
+export function buildPage(project: Project, urls: Map<string, string>, snapshot?: VueSnapshot) {
   const path = project.entry
-  const sources = new Map(project.sources.map((f) => [f.path, f.text]))
-  const html = sources.get(path) ?? ''
+  const sources = snapshot?.sources ?? new Map(project.sources.map((f) => [f.path, f.text]))
+  const html = snapshot?.html ?? (project.vue ? '' : (sources.get(path) ?? ''))
   const doc = parse(html, { sourceCodeLocationInfo: true })
   const styles = styleIndex()
+  if (snapshot) {
+    styles.entries.push(...snapshot.styles.entries)
+    styles.blocks.push(...snapshot.styles.blocks)
+  }
   const layers: Layer[] = []
   const missing = new Set<string>()
   const used = new Set<string>()
@@ -91,7 +105,7 @@ export function buildPage(project: Project, urls: Map<string, string>) {
         continue
       }
       if (tag === 'link') {
-        if (!/\bstylesheet\b/i.test(attr('rel'))) {
+        if (snapshot || !/\bstylesheet\b/i.test(attr('rel'))) {
           tree.detachNode(node)
           continue
         }
@@ -112,10 +126,12 @@ export function buildPage(project: Project, urls: Map<string, string>) {
           const start = loc.startTag.endOffset
           const raw = html.slice(start, loc.endTag.startOffset)
           for (const c of node.childNodes)
-            if ('value' in c) c.value = css(styles.annotate(raw, path, start), path)
+            if ('value' in c)
+              c.value = snapshot ? raw : css(styles.annotate(raw, path, start), path)
         }
         continue
       }
+      const target = snapshot?.targets.get(attr('data-fl-template'))
       const inlineLoc = node.sourceCodeLocation?.attrs?.style
       const inline = inlineLoc
         ? { from: inlineLoc.startOffset, to: inlineLoc.endOffset, css: attr('style') }
@@ -135,13 +151,17 @@ export function buildPage(project: Project, urls: Map<string, string>) {
         ) {
           a.value = tag === 'a' && !a.value.startsWith('#') ? '' : asset(a.value, path)
         }
-        if (a.name === 'style') a.value = css(styles.annotate(a.value, path, 0, true), path)
+        if (a.name === 'style') {
+          if (!snapshot) a.value = css(styles.annotate(a.value, path, 0, true), path)
+          else if (target?.inline && !target.bound)
+            a.value = css(styles.annotate(target.inline.css, target.path!, 0, true), target.path!)
+        }
       }
       node.attrs = node.attrs.filter(
         (a) => !['src', 'href', 'poster'].includes(a.name) || !!a.value
       )
       const loc = node.sourceCodeLocation?.startTag
-      const visible = inBody && !!loc && tag !== 'title'
+      const visible = inBody && !!loc && tag !== 'title' && (!snapshot || target?.tag === tag)
       if (visible) {
         const id = String(layers.length)
         const name = attr('id')
@@ -173,7 +193,8 @@ export function buildPage(project: Project, urls: Map<string, string>) {
           tag,
           from: loc.startOffset,
           to: loc.endOffset,
-          line: loc.startLine
+          line: loc.startLine,
+          ...(target ? { ...target, inline: target.inline, text: target.text } : {})
         })
         node.attrs.push({ name: 'data-fl-node', value: id })
       }
@@ -181,6 +202,12 @@ export function buildPage(project: Project, urls: Map<string, string>) {
     }
   }
   visit(doc, 0)
+  if (snapshot) {
+    const counts = new Map<string, number>()
+    const key = (l: Layer) => l.path + ':' + l.from
+    for (const l of layers) counts.set(key(l), (counts.get(key(l)) ?? 0) + 1)
+    for (const l of layers) l.instances = counts.get(key(l))
+  }
   const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>@font-face{font-family:Inter;src:url("${inter}");font-weight:100 900}${markerReset}</style>`
   const root = doc.childNodes.find((c) => 'tagName' in c && c.tagName === 'html') as ElementNode
   const header = root.childNodes.find((c) => 'tagName' in c && c.tagName === 'head') as ElementNode

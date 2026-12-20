@@ -5,9 +5,11 @@ import { EditorState } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { indentWithTab, undo, redo, isolateHistory } from '@codemirror/commands'
 import { html } from '@codemirror/lang-html'
+import { javascript } from '@codemirror/lang-javascript'
+import { vue } from '@codemirror/lang-vue'
 import { css } from '@codemirror/lang-css'
 import { oneDark } from '@codemirror/theme-one-dark'
-import { isHtml, type Source } from './project'
+import { isHtml, isVue, type Source } from './project'
 
 const props = defineProps<{ file: Source }>()
 const emit = defineEmits<{ edit: [value: string]; position: [value: string] }>()
@@ -25,7 +27,18 @@ function state(file: Source) {
     extensions: [
       basicSetup,
       oneDark,
-      isHtml(file.path) ? html() : css(),
+      isVue(file.path)
+        ? vue()
+        : isHtml(file.path)
+          ? html()
+          : /\.(css|less|scss)$/i.test(file.path)
+            ? css()
+            : /\.([cm]?[jt]sx?|jsonc?)$/i.test(file.path)
+              ? javascript({
+                  typescript: /\.[cm]?tsx?$/i.test(file.path),
+                  jsx: /x$/i.test(file.path)
+                })
+              : [],
       keymap.of([indentWithTab]),
       EditorView.contentAttributes.of({ 'aria-label': '源码编辑器', spellcheck: 'false' }),
       EditorView.theme({

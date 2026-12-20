@@ -2,6 +2,7 @@ import { type Editor } from '@open-pencil/core'
 import { layerCode } from '@open-pencil/core/io'
 import { strToU8, zipSync } from 'fflate'
 import { download } from '../files'
+import { importTree, checkTree } from './importTree'
 import { dataUrl } from '../preview'
 
 export interface Source {
@@ -14,6 +15,7 @@ export interface Asset {
   bytes: Uint8Array
 }
 export interface Project {
+  vue?: { main: string; root: string; component: string }
   sources: Source[]
   assets: Asset[]
   entry: string
@@ -23,7 +25,9 @@ export interface Project {
 }
 
 export const isHtml = (path: string) => /\.html?$/i.test(path)
-export const isCode = (path: string) => isHtml(path) || /\.css$/i.test(path)
+export const isVue = (path: string) => /\.vue$/i.test(path)
+export const isCode = (path: string) => isHtml(path) || /\.(css|vue|zip)$/i.test(path)
+export const language = (path: string) => filename(path).split('.').pop()!.toUpperCase()
 export const filename = (path: string) => path.split('/').at(-1)!
 function safePath(path: string) {
   if (
@@ -116,24 +120,64 @@ export async function fromDesign(ed: Editor) {
   )
 }
 
-export async function importProject(input: File[]) {
-  const files = input.filter(
-    (f) =>
-      !/(^|\/)(\.|node_modules\/)/.test(f.webkitRelativePath || f.name) &&
-      /\.(html?|css|png|webp|gif|svg|jpe?g|avif|woff2?)$/i.test(f.name)
+export async function importProject(input: File[]): Promise<Project> {
+  const items = await importTree(input)
+  const vue = items.some((i) => isVue(i.path))
+  const files = items.filter(
+    ({ path }) => vue || /\.(html?|css|png|webp|gif|svg|jpe?g|avif|woff2?)$/i.test(path)
   )
-  if (!files.some((f) => isCode(f.name))) throw Error('请选择 HTML 或 CSS 文件')
-  if (files.length > 300 || files.reduce((sum, f) => sum + f.size, 0) > 40 * 1024 * 1024)
-    throw Error('单次导入上限为 300 个文件、40 MB')
+  if (!files.some((f) => isCode(f.path))) throw Error('请选择 Vue 工程、HTML 或 CSS 文件')
+  checkTree(files)
   const sources: Source[] = [],
     assets: Asset[] = []
   const names = new Set<string>()
-  for (const file of files) {
-    const path = safePath(file.webkitRelativePath?.replace(/^[^/]+\//, '') || file.name)
+  for (const { path, file } of files) {
+    safePath(path)
     if (names.has(path)) throw Error('有同名文件，请使用「导入文件夹」保留目录')
     names.add(path)
-    if (isCode(path)) sources.push(source(path, await file.text()))
+    if (
+      /\.(vue|html?|css|[cm]?[jt]sx?|jsonc?|scss|sass|less|styl|md|txt|ya?ml|xml|graphql|gql|lock|toml|postcss)$/i.test(
+        path
+      )
+    )
+      sources.push(source(path, await file.text()))
     else assets.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) })
+  }
+  if (vue) {
+    const components = sources
+      .filter((f) => isVue(f.path))
+      .sort((a, b) => a.path.length - b.path.length)
+    const entry = (
+      components.find((f) => /(^|\/)src\/App\.vue$/i.test(f.path)) ??
+      components.find((f) => /(^|\/)App\.vue$/i.test(f.path)) ??
+      components[0]
+    ).path
+    const root = entry.includes('src/') ? entry.slice(0, entry.lastIndexOf('src/')) : ''
+    const index = sources.find((f) => f.path === root + 'index.html')?.text
+    const script = index?.match(
+      /<script\b(?=[^>]*type=["']module["'])[^>]*?src=["']([^"']+)["']/i
+    )?.[1]
+    const main =
+      [
+        ...(script ? [script.replace(/^\.?\//, '')] : []),
+        'src/main.ts',
+        'src/main.js',
+        'src/main.mts',
+        'src/main.mjs',
+        'main.ts',
+        'main.js'
+      ]
+        .map((p) => root + p)
+        .find((p) => names.has(p)) ?? ''
+    return {
+      sources,
+      assets,
+      entry,
+      active: entry,
+      width: 1080,
+      height: 640,
+      vue: { main, root, component: '' }
+    }
   }
   const onlyCSS = !sources.some((f) => isHtml(f.path))
   if (onlyCSS)
@@ -154,7 +198,8 @@ export async function assetUrls(assets: Asset[]) {
   const urls = new Map<string, string>()
   for (const { path, bytes } of assets) {
     const ext = path.split('.').pop()!.toLowerCase()
-    const type = ext.startsWith('woff')
+    if (!/^(png|webp|gif|svg|jpe?g|avif|woff2?|ttf|otf|ico)$/.test(ext)) continue
+    const type = /^(woff2?|ttf|otf)$/.test(ext)
       ? 'font/' + ext
       : 'image/' + (ext === 'jpg' ? 'jpeg' : ext === 'svg' ? 'svg+xml' : ext)
     urls.set(path, await dataUrl(bytes, type))
@@ -165,5 +210,5 @@ export function downloadProject(project: Project) {
   const files: Record<string, Uint8Array> = Object.create(null)
   for (const { path, text } of project.sources) files[safePath(path)] = strToU8(text)
   for (const { path, bytes } of project.assets) files[safePath(path)] = bytes
-  download('frameleaf-web.zip', zipSync(files, { level: 1 }))
+  download(project.vue ? 'frameleaf-vue.zip' : 'frameleaf-web.zip', zipSync(files, { level: 1 }))
 }

@@ -1,0 +1,9 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #eff3f0; color: #183b32; font: 16px system-ui, sans-serif; }
+main { width: min(90%, 780px); margin: 0 auto; padding: 4vh 0; }
+nav { display: flex; align-items: center; gap: 28px; padding: 14px 4px 32px; }
+nav b { font-size: 24px; margin-right: auto; letter-spacing: -1px; }
+nav a { text-decoration: none; color: #658178; font-weight: 500; }
+nav .router-link-active { color: #09604f; box-shadow: 0 2px #20846a; }
+h1 { font-size: 40px; margin: 14px 0; letter-spacing: -1.6px; }
+p { color: #698077; margin: 0 0 36px; line-height: 1.7; }

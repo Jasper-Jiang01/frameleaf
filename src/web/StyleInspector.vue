@@ -197,11 +197,16 @@ function step(e: KeyboardEvent, name: Property, sign: number) {
           {{ layer.tag }}<ArrowUpRight />
         </button>
       </div>
+      <div v-if="layer.path" class="context">{{ layer.path }} · L{{ layer.line }}</div>
+      <div v-if="(layer.instances ?? 0) > 1" class="hint">
+        本页有 {{ layer.instances }} 个实例共用这段模板，改动将一起生效。
+      </div>
+      <div v-if="layer.bound" class="hint">动态样式请在模板或脚本中修改。</div>
       <div class="scopes" aria-label="样式写入范围">
         <button
           :aria-pressed="scope === 'auto'"
           @click="scope = 'auto'"
-          title="优先写入独立规则，共享时仅修改当前元素"
+          :title="layer.path ? '共享时写入当前模板' : '优先写入独立规则，共享时仅修改当前元素'"
         >
           <Focus />自动
         </button>
@@ -210,7 +215,7 @@ function step(e: KeyboardEvent, name: Property, sign: number) {
           @click="scope = 'inline'"
           title="写入当前元素的 style 属性"
         >
-          <MousePointer2 />仅此元素
+          <MousePointer2 />{{ layer.path ? '模板行内' : '仅此元素' }}
         </button>
         <button
           :aria-pressed="scope === 'rule'"
@@ -231,7 +236,7 @@ function step(e: KeyboardEvent, name: Property, sign: number) {
       </div>
       <div v-if="field.block?.context" class="context">{{ field.block.context }}</div>
       <div v-if="shared && scope !== 'inline'" class="hint">
-        {{ scope === 'rule' ? '共享规则的改动会影响其他匹配元素。' : '共享样式默认仅改当前元素。' }}
+        {{ scope === 'rule' ? '共享规则的改动会影响其他匹配元素。' : '共享样式默认写入行内。' }}
         <span v-if="field.shared && field.matches">本页匹配 {{ field.matches }} 个。</span>
       </div>
       <div v-if="warning" role="alert">{{ warning }}</div>

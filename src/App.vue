@@ -23,6 +23,7 @@ import {
   Redo2,
   Download,
   FilePlus2,
+  Folders,
   FolderOpen,
   MousePointer2,
   Frame,
@@ -73,6 +74,7 @@ const tools = [
   ['TEXT', Type, '文本', 'T']
 ] as const
 const input = ref<HTMLInputElement>()
+const projectDir = ref<HTMLInputElement>()
 const assetInput = ref<HTMLInputElement>()
 
 const { mode, web, open, project, saved, loading, changed, urls, version, exportWeb } = useProject(
@@ -407,7 +409,7 @@ onUnmounted(() => {
       hidden
       type="file"
       multiple
-      accept=".fig,.pen,.sketch,.svg,.png,.jpg,.jpeg,.webp,.html,.htm,.css,.woff,.woff2,.avif,.gif"
+      accept=".fig,.pen,.sketch,.svg,.png,.jpg,.jpeg,.webp,.html,.htm,.css,.woff,.woff2,.avif,.gif,.vue,.zip,.js,.ts,.json"
       @change="choose"
     />
     <input
@@ -427,7 +429,7 @@ onUnmounted(() => {
           @change="rename"
           @keydown.enter="($event.target as HTMLInputElement).blur()"
         />
-        <span v-else>{{ project?.entry }}</span>
+        <span v-else>{{ project?.vue ? project.active : project?.entry }}</span>
       </div>
       <div class="modebar">
         <button :aria-pressed="mode === 'design'" @click="open('design')"><PenTool />设计</button>
@@ -438,11 +440,24 @@ onUnmounted(() => {
         </button>
       </div>
       <div class="fileActions">
-        <button class="outline" title="导入设计稿、HTML、CSS 或图片" @click="input?.click()">
+        <button class="outline" title="导入项目文件夹" @click="projectDir?.click()">
+          <Folders /><span>导入项目</span>
+        </button>
+        <input type="file" hidden multiple webkitdirectory ref="projectDir" @change="choose" />
+        <button
+          class="outline"
+          title="导入 Vue 项目 ZIP、组件、设计稿、HTML、CSS 或图片"
+          @click="input?.click()"
+        >
           <FolderOpen /><span>导入文件</span>
         </button>
-        <button v-if="web" class="outline" title="下载网页 ZIP" @click="exportWeb">
-          <Download /><span>下载网页</span>
+        <button
+          v-if="web"
+          class="outline"
+          :title="project?.vue ? '下载 Vue 工程 ZIP' : '下载网页 ZIP'"
+          @click="exportWeb"
+        >
+          <Download /><span>{{ project?.vue ? '下载工程' : '下载网页' }}</span>
         </button>
         <button v-else class="outline" title="下载 .fig 设计文件" @click="save">
           <Download /><span>下载设计</span>
@@ -587,6 +602,7 @@ onUnmounted(() => {
         :changed="changed"
         :urls="urls"
         @open="open('split', $event)"
+        @folder="projectDir?.click()"
         @mode="open($event)"
         @compare="review($event)"
         @notice="notify"

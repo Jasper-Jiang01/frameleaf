@@ -5,3 +5,4 @@ playwright-report
 .DS_Store
 .env*
 *.log
+/frameleaf-deps.json

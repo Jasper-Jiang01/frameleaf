@@ -769,3 +769,16 @@ kbd {
     width: 23px;
   }
 }
+@media (max-width: 1290px) {
+  .mainHead .fileActions .outline span {
+    display: none;
+  }
+}
+@media (max-width: 465px) {
+  .mainHead .brand {
+    display: none;
+  }
+  .mainHead .fileActions button {
+    padding: 0 4px;
+  }
+}

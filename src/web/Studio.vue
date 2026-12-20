@@ -6,6 +6,7 @@ import {
   FilePlus2,
   FileType2,
   FolderOpen,
+  Search,
   Folder,
   Image as Picture,
   Layers,
@@ -47,8 +48,8 @@ import {
   type Scope,
   type Patch
 } from './styleSource'
-import { filename, isHtml, source, type Project } from './project'
-import { buildPage, type Layer } from './render'
+import { filename, isHtml, isVue, language, source, type Project } from './project'
+import { buildPage, type Layer, type VueSnapshot } from './render'
 import { download } from '../files'
 import type { Mode } from './useProject'
 
@@ -61,14 +62,16 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   notice: [message: string]
-  open: [action: File[] | 'generate' | 'blank' | 'example']
+  folder: []
+  open: [action: File[] | 'generate' | 'blank' | 'example' | 'vue']
   mode: [mode: Mode]
   compare: [html: string]
 }>()
 const project = props.project
+const vue = project.vue
 const active = computed(() => project.sources.find((f) => f.path === project.active)!)
 const editor = ref<InstanceType<typeof SourceEditor>>()
-const directory = ref<HTMLInputElement>()
+
 const position = ref('行 1 · 列 1')
 const left = ref(innerWidth > 800)
 const right = ref(innerWidth > 1080)
@@ -137,6 +140,17 @@ const changesOpen = ref(false)
 const changesDialog = ref<HTMLDialogElement>()
 const layerList = ref<HTMLElement>()
 const fileTabs = ref<HTMLElement>()
+const opened = ref(new Set([project.active]))
+const tabs = computed(() =>
+  vue
+    ? Array.from(opened.value).map((path) => project.sources.find((f) => f.path === path)!)
+    : project.sources
+)
+function closeTab(path: string) {
+  if (opened.value.size === 1) return
+  opened.value.delete(path)
+  if (path === project.active) openFile([...opened.value].at(-1)!)
+}
 watch(
   () => project.active,
   async () => {
@@ -155,11 +169,14 @@ const changes = computed(() =>
     .filter((f) => f.text !== f.original)
     .map((f) => ({ path: f.path, parts: diffLines(f.original, f.text, { timeout: 100 }) }))
 )
+const filter = ref('')
+const fileList = ref<HTMLElement>()
 const folders = ref(new Set<string>())
 const fileRows = computed(() => {
   const rows: { path: string; folder: boolean; depth: number }[] = []
   const seen = new Set<string>()
   for (const file of [...project.sources].sort((a, b) => a.path.localeCompare(b.path))) {
+    if (!file.path.toLowerCase().includes(filter.value.trim().toLowerCase())) continue
     const parts = file.path.split('/')
     for (let depth = 0; depth < parts.length; depth++) {
       const path = parts.slice(0, depth + 1).join('/')
@@ -167,7 +184,7 @@ const fileRows = computed(() => {
         rows.push({ path, folder: depth < parts.length - 1, depth })
         seen.add(path)
       }
-      if (folders.value.has(path)) break
+      if (!filter.value && folders.value.has(path)) break
     }
   }
   return rows
@@ -177,29 +194,51 @@ function showFile(path: string) {
   changesDialog.value?.close()
 }
 function openFile(path: string) {
+  if (vue) {
+    if (!path.toLowerCase().includes(filter.value.trim().toLowerCase())) filter.value = ''
+    for (const dir of folders.value) if (path.startsWith(dir + '/')) folders.value.delete(dir)
+    nextTick(() => fileList.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' }))
+  }
+  opened.value.add(path)
   project.active = path
-  if (isHtml(path) && path !== project.entry) {
+  if (!project.vue && isHtml(path) && path !== project.entry) {
     project.entry = path
     selection.value = '0'
     refresh()
   }
 }
 function createFile() {
-  const name = window.prompt('新建 HTML 或 CSS 文件，如 styles/theme.css', 'new.css')?.trim()
+  const name = window
+    .prompt(
+      project.vue
+        ? '新建 Vue、JS、TS、JSON 或 CSS 文件'
+        : '新建 HTML 或 CSS 文件，如 styles/theme.css',
+      project.vue ? 'src/components/NewCard.vue' : 'new.css'
+    )
+    ?.trim()
   if (!name) return
   if (
-    !/^[\p{L}\d_. -]+(?:\/[\p{L}\d_. -]+)*\.(css|html?)$/iu.test(name) ||
+    !/^[\p{L}\d_. -]+(?:\/[\p{L}\d_. -]+)*$/iu.test(name) ||
+    !(project.vue ? /\.(vue|js|ts|json|css|html?)$/i : /\.(css|html?)$/i).test(name) ||
     name.split('/').some((n) => ['.', '..', '__proto__'].includes(n)) ||
     project.sources.some((f) => f.path === name)
   )
-    return emit('notice', '请填写不重复的 HTML 或 CSS 文件名')
+    return emit(
+      'notice',
+      vue ? '请填写有效且不重复的源码文件名' : '请填写不重复的 HTML 或 CSS 文件名'
+    )
   const file = source(name, '')
-  file.text = isHtml(name)
-    ? '<!doctype html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n'
-    : '/* ' + name + ' */\n'
+  file.text = isVue(name)
+    ? '<template>\n  <section>New component</section>\n</template>\n\n<style scoped>\nsection { padding: 16px; }\n</style>\n'
+    : /\.json$/.test(name)
+      ? '{}'
+      : isHtml(name)
+        ? '<!doctype html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n'
+        : '/* ' + name + ' */\n'
   folders.value.clear()
   project.sources.push(file)
   openFile(name)
+  refresh()
 }
 function addLink() {
   const page = project.sources.find((f) => f.path === project.entry)!
@@ -213,11 +252,125 @@ function addLink() {
   editor.value?.invalidate(project.entry)
   refresh()
 }
-function changeFolder(e: Event) {
-  const el = e.target as HTMLInputElement
-  if (el.files?.length) emit('open', Array.from(el.files))
-  el.value = ''
+
+const trusted = ref(false)
+const building = ref(false)
+const problem = ref('')
+const runtime = ref<HTMLIFrameElement>()
+type VueBuild = Awaited<ReturnType<typeof import('./vuePreview').buildVue>>
+const compiled = shallowRef<VueBuild>()
+const depInput = ref<HTMLInputElement>()
+const deps = shallowRef<import('./vuePreview').PreviewDeps>(new Map())
+async function loadDependencies(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    if (file.size > 20 * 1024 * 1024) throw Error()
+    const data = JSON.parse(await file.text())
+    if (data.format !== 'frameleaf-deps-v1') throw Error()
+    const packages = new Map<string, { js: string; css: string }>(Object.entries(data.modules))
+    if (
+      !packages.size ||
+      [...packages.values()].some((d) => typeof d.js !== 'string' || typeof d.css !== 'string')
+    )
+      throw Error()
+    if (
+      !window.confirm(
+        '预览将运行以下依赖的代码。请仅加载可信的本地打包结果。\n' + [...packages.keys()].join('、')
+      )
+    )
+      return
+    deps.value = packages
+    refresh()
+  } catch {
+    emit('notice', '请选择由 npm run vue:deps 生成的依赖文件，最大 20 MB')
+  }
 }
+const route = ref('/')
+let generation = 0
+let timeout: number
+const components = computed(() => project.sources.filter((f) => isVue(f.path)))
+async function compile() {
+  if (!vue || !trusted.value) return
+  const previous = problem.value || building.value ? undefined : compiled.value
+  const current = ++generation
+  clearTimeout(timeout)
+  building.value = true
+  problem.value = ''
+  try {
+    const { buildVue } = await import('./vuePreview')
+    if (current !== generation) return
+    const result = await buildVue(project, props.urls, route.value, deps.value)
+    if (current !== generation) return
+    // Updating only the stylesheet keeps router navigation and Pinia state alive.
+    const win = runtime.value?.contentWindow
+    if (
+      previous &&
+      win &&
+      result.start === previous.start &&
+      Object.keys(previous.imports).length === Object.keys(result.imports).length &&
+      Object.entries(result.imports).every(
+        ([key, code]) => key === 'vue-router' || previous.imports[key] === code
+      )
+    ) {
+      compiled.value = { ...result, nonce: previous.nonce, srcdoc: previous.srcdoc }
+      win.postMessage({ css: result.cssText, token: previous.nonce }, '*')
+    } else compiled.value = result
+    timeout = window.setTimeout(() => {
+      building.value = false
+      problem.value = 'Vue 应用未能在 12 秒内启动，请检查入口或切换组件'
+    }, 12000)
+  } catch (err) {
+    if (current !== generation) return
+    building.value = false
+    problem.value = String(err instanceof Error ? err.message : err).slice(0, 650)
+  }
+}
+function previewVue() {
+  trusted.value = true
+  if (vue) openFile(vue.component || project.entry)
+  selection.value = '0'
+  route.value = '/'
+  inspecting.value = true
+  refresh()
+}
+function receive(event: MessageEvent) {
+  const bundle = compiled.value
+  if (
+    problem.value ||
+    !bundle ||
+    !runtime.value ||
+    event.source !== runtime.value.contentWindow ||
+    event.origin !== 'null' ||
+    event.data?.token !== bundle.nonce
+  )
+    return
+  const { body, error, route: path } = event.data
+  clearTimeout(timeout)
+  building.value = false
+  if (typeof error === 'string') {
+    problem.value = error.slice(0, 500)
+    return
+  }
+  if (typeof body !== 'string' || body.length > 16000000) {
+    problem.value = '预览内容过大'
+    return
+  }
+  if (typeof path === 'string' && path.startsWith('/') && path.length <= 2048) route.value = path
+  try {
+    updateFrame({ ...bundle, html: bundle.sheet + '<body>' + body + '</body>' })
+  } catch {
+    problem.value = '无法解析渲染结果'
+  }
+}
+if (vue) window.addEventListener('message', receive)
+onUnmounted(() => {
+  generation++
+  clearTimeout(timeout)
+  window.removeEventListener('message', receive)
+})
 let debounce: number
 function edit(text: string) {
   active.value.text = text
@@ -226,31 +379,53 @@ function edit(text: string) {
 }
 function refresh() {
   clearTimeout(debounce)
+  if (vue) {
+    void compile()
+    return
+  }
   try {
-    const page = buildPage(project, props.urls)
-    if (page.srcdoc !== frame.value.srcdoc) {
-      cancelPreview()
-      const win = iframe.value?.contentWindow
-      if (win && ready.value) scrollPosition = { x: win.scrollX, y: win.scrollY }
-      ready.value = false
-    }
-    frame.value = page
-    if (!layer.value) selection.value = page.layers[0]?.id ?? ''
-    if (!layer.value) {
-      fields.value = undefined
-      bounds.value = undefined
-    }
-    if (ready.value) measure()
+    updateFrame()
   } catch {
     emit('notice', '预览暂时无法更新，请检查 HTML 或 CSS')
   }
 }
+function updateFrame(snapshot?: VueSnapshot) {
+  const page = buildPage(project, props.urls, snapshot)
+  if (page.srcdoc !== frame.value.srcdoc) {
+    cancelPreview()
+    const win = iframe.value?.contentWindow
+    if (win && ready.value) scrollPosition = { x: win.scrollX, y: win.scrollY }
+    ready.value = false
+  }
+  // Preserve selection when a conditional sibling is inserted or removed.
+  const previous = layer.value
+  frame.value = page
+  if (
+    previous?.path &&
+    (layer.value?.path !== previous.path || layer.value?.tag !== previous.tag)
+  ) {
+    const match = page.layers.find(
+      (l) => l.path === previous.path && l.tag === previous.tag && l.name === previous.name
+    )
+    selection.value = match?.id ?? page.layers[0]?.id ?? ''
+  }
+  if (!layer.value) selection.value = page.layers[0]?.id ?? ''
+  if (!layer.value) {
+    fields.value = undefined
+    bounds.value = undefined
+  }
+  if (ready.value) measure()
+}
 function compare() {
-  refresh()
+  if (vue && (!compiled.value || building.value || problem.value))
+    return emit('notice', '请先启用 Vue 预览')
+  if (!vue) refresh()
   emit('compare', frame.value.srcdoc)
 }
 function run() {
-  refresh()
+  if (vue && (!compiled.value || problem.value || building.value))
+    return emit('notice', '请先在分屏中完成 Vue 预览')
+  if (!vue) refresh()
   running.value = true
   nextTick(() => modal.value?.showModal())
 }
@@ -277,7 +452,7 @@ watch(viewport, (el) => {
   if (el) observer.observe(el)
 })
 watch(
-  () => [project.width, project.height, props.mode],
+  () => [project.width, project.height, props.mode, inspecting.value],
   () => {
     requestAnimationFrame(measure)
   }
@@ -314,7 +489,7 @@ function cancelPreview() {
 }
 function previewStyle(name: Property, value: string) {
   const el = currentNode()
-  if (!ready.value || !el) return
+  if (!ready.value || !el || building.value || problem.value) return
   if (!restore) {
     const previous = el.getAttribute('style')
     restore = () => {
@@ -327,7 +502,7 @@ function previewStyle(name: Property, value: string) {
 }
 function measure() {
   const target = currentNode()
-  if (!ready.value || !target) return
+  if (!ready.value || !target || (vue && !inspecting.value)) return
   const rect = target.getBoundingClientRect()
   bounds.value = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
   if (!restore) fields.value = readStyles(target, frame.value.styles, project)
@@ -353,6 +528,8 @@ async function applyPatch(patch: Patch) {
   const file = project.sources.find((f) => f.path === path)
   if (
     !ready.value ||
+    building.value ||
+    problem.value ||
     !file ||
     project.sources.some((f) => f.text !== frame.value.sources.get(f.path))
   ) {
@@ -369,6 +546,10 @@ async function applyPatch(patch: Patch) {
 function changeStyle(name: Property, value: string, scope: Scope) {
   if (!layer.value || !fields.value) return
   const field = fields.value[name]
+  if (layer.value.bound && currentNode()?.style.getPropertyValue(name)) {
+    emit('notice', '此属性由动态样式控制，请在模板或脚本中修改绑定')
+    return
+  }
   try {
     void applyPatch(stylePatch(project, layer.value, name, value, field, scope))
   } catch (e) {
@@ -379,10 +560,14 @@ function changeText(value: string) {
   const text = layer.value?.text
   if (!text || value === text.value) return
   void applyPatch({
-    path: project.entry,
+    path: layer.value?.path ?? project.entry,
     from: text.from,
     to: text.to,
-    insert: value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    insert: value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('{{', vue ? '&#123;&#123;' : '{{')
   })
 }
 function loaded() {
@@ -417,7 +602,7 @@ async function select(item: Layer, scroll = true) {
     right.value = true
     if (narrow.matches) left.value = false
   }
-  openFile(project.entry)
+  openFile(item.path ?? project.entry)
   await nextTick()
   layerList.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
   editor.value?.locate(item.from, item.to)
@@ -473,19 +658,20 @@ const outline = computed(() => {
           </button>
         </div>
         <div class="fileTools" v-if="side === 'files'">
-          <strong>网页文件</strong>
+          <strong>{{ vue ? 'Vue 工程' : '网页文件' }}</strong>
           <button title="新建源码文件" @click="createFile"><Plus /></button>
-          <button title="导入文件夹" @click="directory?.click()"><FolderOpen /></button>
-          <input
-            hidden
-            type="file"
-            webkitdirectory
-            multiple
-            ref="directory"
-            @change="changeFolder"
-          />
+          <button title="导入文件夹" @click="emit('folder')"><FolderOpen /></button>
         </div>
-        <div class="treeList" v-if="side === 'files'">
+        <label class="findFile" v-if="side === 'files' && vue"
+          ><Search /><input
+            type="search"
+            aria-label="搜索工程文件"
+            placeholder="搜索工程文件"
+            v-model="filter"
+            @keydown.esc="filter = ''"
+        /></label>
+        <div class="treeList" ref="fileList" v-if="side === 'files'">
+          <p class="muted" v-if="!fileRows.length">没有匹配的文件</p>
           <button
             v-for="row in fileRows"
             :key="row.path"
@@ -496,13 +682,13 @@ const outline = computed(() => {
             @click="row.folder ? toggleFolder(row.path) : openFile(row.path)"
           >
             <template v-if="row.folder"
-              ><ChevronRight v-if="folders.has(row.path)" /><ChevronDown v-else /><Folder
+              ><ChevronRight v-if="!filter && folders.has(row.path)" /><ChevronDown
+                v-else /><Folder
             /></template>
-            <FileCode2 v-else-if="isHtml(row.path)" class="htmlIcon" /><FileType2
-              class="cssIcon"
-              v-else
-            />
-            <span>{{ filename(row.path) }}</span><i
+            <CodeXml v-else-if="isVue(row.path)" class="vueIcon" /><FileCode2
+              v-else-if="isHtml(row.path)"
+              class="htmlIcon"
+            /><FileType2 class="cssIcon" v-else /> <span>{{ filename(row.path) }}</span><i
               v-if="project.sources.find((f) => f.path === row.path && f.text !== f.original)"
               class="dot"
             />
@@ -518,7 +704,7 @@ const outline = computed(() => {
             @click="copy(asset.path)"
           >
             <img
-              v-if="!asset.path.match(/\.woff2?$/i)"
+              v-if="urls.has(asset.path) && !asset.path.match(/\.(woff2?|ttf|otf)$/i)"
               :src="urls.get(asset.path)"
               alt=""
             /><Picture v-else /><span>{{ filename(asset.path) }}</span
@@ -538,11 +724,13 @@ const outline = computed(() => {
             @click="select(item)"
             :title="item.tag + ' · ' + item.name"
           >
-            <CodeXml /><span>{{ item.name }}</span>
+            <CodeXml /><span>{{ item.name }}</span
+            ><small v-if="item.path">{{ filename(item.path) }}</small>
           </button>
         </div>
         <div class="quick">
           <button @click="emit('open', 'example')"><SquareArrowOutUpRight />响应式示例</button>
+          <button class="vueExample" @click="emit('open', 'vue')"><CodeXml />Vue 示例</button>
           <button title="新建网页" @click="emit('open', 'blank')"><FilePlus2 /></button>
         </div>
       </aside>
@@ -591,9 +779,73 @@ const outline = computed(() => {
             </button>
             <button title="切换属性栏" @click="togglePane('right')"><PanelRight /></button>
           </div>
+          <div class="vueBar" v-if="vue">
+            <strong><CodeXml /> Vue 3</strong>
+            <select
+              aria-label="Vue 预览入口"
+              v-model="vue.component"
+              @change="trusted && previewVue()"
+            >
+              <option value="">应用 · {{ vue.main || project.entry }}</option>
+              <option v-for="file in components" :key="file.path" :value="file.path">
+                {{ file.path }}
+              </option>
+            </select>
+            <span v-if="trusted" :title="route">{{
+              building ? '编译中…' : problem ? '预览异常' : route
+            }}</span>
+            <input ref="depInput" type="file" accept=".json" hidden @change="loadDependencies" />
+            <button class="deps" title="加载本地预览依赖" @click="depInput?.click()">
+              <Boxes />依赖{{ deps.size || '' }}
+            </button>
+            <button
+              v-if="trusted"
+              :disabled="!!problem || building"
+              :aria-pressed="!inspecting"
+              @click="inspecting = !inspecting"
+            >
+              <MousePointer2 />{{ inspecting ? '交互预览' : '返回选取' }}
+            </button>
+          </div>
           <div class="viewArea" ref="viewport">
-            <div class="livePaper" :style="scaleBox">
+            <div v-if="vue && !trusted" class="vueTrust">
+              <CodeXml /><strong>已载入 {{ project.sources.length }} 个源码文件</strong>
+              <p>可以直接编辑源码。预览会在隔离窗口运行项目脚本，请仅运行可信项目。</p>
+              <button class="primary" @click="previewVue">信任并预览</button>
+            </div>
+            <div class="vueProblem" role="alert" v-else-if="vue && problem">
+              <strong>Vue 预览失败</strong>
+              <p>{{ problem }}</p>
+              <p v-if="problem.includes('未提供依赖')">
+                在 Frameleaf 目录运行 npm run vue:deps -- 项目路径 包名，通过上方「依赖」加载生成的
+                JSON。
+              </p>
+              <button @click="refresh">重新编译</button>
+            </div>
+            <div
+              v-if="vue && compiled"
+              :class="['runtimeBox', { interactive: !inspecting && !problem }]"
+              :style="scaleBox"
+            >
               <iframe
+                class="vueRuntime"
+                :key="compiled.nonce"
+                title="Vue 交互预览"
+                ref="runtime"
+                sandbox="allow-scripts"
+                referrerpolicy="no-referrer"
+                :srcdoc="compiled.srcdoc"
+                :style="webStyle"
+              />
+            </div>
+
+            <div
+              class="livePaper"
+              v-show="!vue || (trusted && inspecting && !problem)"
+              :style="scaleBox"
+            >
+              <iframe
+                :class="{ waiting: vue && !ready }"
                 ref="iframe"
                 title="实时网页画布"
                 sandbox="allow-same-origin"
@@ -632,16 +884,23 @@ const outline = computed(() => {
             </button>
             <div class="fileTabs" ref="fileTabs">
               <button
-                v-for="f in project.sources"
+                v-for="f in tabs"
                 :key="f.path"
                 :title="f.path"
                 :class="{ current: f.path === project.active }"
                 @click="openFile(f.path)"
+                @auxclick.middle="closeTab(f.path)"
               >
-                <FileCode2 v-if="isHtml(f.path)" class="htmlIcon" /><FileType2
-                  v-else
-                  class="cssIcon"
-                />{{ filename(f.path) }}<i class="dot" v-if="f.text !== f.original" />
+                <CodeXml v-if="isVue(f.path)" class="vueIcon" /><FileCode2
+                  v-else-if="isHtml(f.path)"
+                  class="htmlIcon"
+                /><FileType2 v-else class="cssIcon" />{{ filename(f.path)
+                }}<i class="dot" v-if="f.text !== f.original" /><span
+                  v-if="vue && tabs.length > 1"
+                  class="closeTab"
+                  title="关闭标签"
+                  @click.stop="closeTab(f.path)"
+                ></span>
               </button>
             </div>
             <button title="撤销代码修改" @click="editor?.back()"><Undo2 /></button>
@@ -657,7 +916,7 @@ const outline = computed(() => {
             </button>
             <button v-else title="打开分屏" @click="emit('mode', 'split')"><Rows2 /></button>
           </div>
-          <div v-if="!isHtml(active.path) && !frame.used.has(active.path)" class="unused">
+          <div v-if="!vue && !isHtml(active.path) && !frame.used.has(active.path)" class="unused">
             当前页面未引用此样式表<button @click="addLink">
               关联到 {{ filename(project.entry) }}
             </button>
@@ -670,11 +929,16 @@ const outline = computed(() => {
           <span class="chosen"><ScanLine />设计属性</span
           ><button @click="emit('mode', 'code')"><CodeXml />代码</button>
         </div>
-        <div class="propertyScroll" v-if="layer && fields && bounds">
+        <div class="vueMessage" v-if="vue && !inspecting && !problem">
+          <MousePointer2 /><strong>交互预览中</strong>
+          <p>可以操作页面、跳转路由。返回选取后，点击页面图层即可编辑。</p>
+          <button class="outline" @click="inspecting = true">继续编辑图层</button>
+        </div>
+        <div class="propertyScroll" v-else-if="layer && fields && bounds && !problem">
           <StyleInspector
             :layer="layer"
             :fields="fields"
-            :entry="project.entry"
+            :entry="layer.path ?? project.entry"
             :size="bounds"
             :ready="ready"
             @history="(redo) => (redo ? editor?.forward() : editor?.back())"
@@ -685,7 +949,13 @@ const outline = computed(() => {
             @cancel="cancelPreview"
           />
         </div>
-        <p v-else class="muted">在网页画布中选择元素查看尺寸与样式。</p>
+        <p v-else class="muted">
+          {{
+            vue && !trusted
+              ? '项目源码已就绪。启用预览后，即可选中组件中的元素编辑属性。'
+              : '在网页画布中选择元素查看尺寸与样式。'
+          }}
+        </p>
         <div class="bottomControl">
           <button class="outline" @click="showChanges">
             <FileDiff />查看代码变更 ({{ changed }})
@@ -705,17 +975,30 @@ const outline = computed(() => {
       <span v-if="!frame.missing.length || saved.startsWith('未保存')"
         ><Check v-if="saved.startsWith('网页')" />{{ saved }}</span
       >
-      <span class="entry">{{ project.entry }}</span>
-      <span>{{ position }}</span><span>{{ isHtml(active.path) ? 'HTML' : 'CSS' }}</span>
+      <span class="entry">{{ vue ? project.active : project.entry }}</span>
+      <span>{{ position }}</span><span>{{ language(active.path) }}</span>
       <button @click="showChanges"><FileDiff />{{ changed }} 项变更</button>
     </div>
     <dialog v-if="running" class="runner" ref="modal" @close="running = false">
       <div>
         <button @click="modal?.close()"><ArrowLeft />返回工作台</button
         ><strong>{{ project.entry }}</strong
-        ><small>HTML + CSS</small>
+        ><small>{{ vue ? 'Vue 3' : 'HTML + CSS' }}</small>
       </div>
-      <iframe title="运行网页" sandbox="" referrerpolicy="no-referrer" :srcdoc="frame.srcdoc" />
+      <iframe
+        v-if="vue && compiled"
+        title="运行 Vue 工程"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        :srcdoc="compiled.run"
+      />
+      <iframe
+        v-else
+        title="运行网页"
+        sandbox=""
+        referrerpolicy="no-referrer"
+        :srcdoc="frame.srcdoc"
+      />
     </dialog>
     <dialog
       v-if="changesOpen"

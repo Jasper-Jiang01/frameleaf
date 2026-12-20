@@ -31,6 +31,7 @@ export const properties = [
 export type Property = (typeof properties)[number]
 type Block = {
   path: string
+  scopeId?: string
   selector: string
   context: string
   start: number
@@ -73,7 +74,7 @@ export const markerReset =
 export function styleIndex() {
   const entries: Entry[] = []
   const blocks: Block[] = []
-  function annotate(text: string, path: string, offset: number, inline = false) {
+  function annotate(text: string, path: string, offset: number, inline = false, scopeId?: string) {
     if (!text.trim()) return text
     try {
       const ast = postcss.parse(text, { from: undefined })
@@ -137,6 +138,7 @@ export function styleIndex() {
             rule,
             {
               path,
+              scopeId,
               selector: rule.selector,
               context: context.join(' '),
               start: start + offset,
@@ -175,7 +177,7 @@ export function readStyles(el: HTMLElement, index: StyleIndex, project: Project)
       let matches = 1
       let shared = false
       if (block && block.inline === undefined) {
-        const selector = block.selector
+        const selector = block.scopeId ? block.selector + '[' + block.scopeId + ']' : block.selector
         if (!counts.has(selector)) {
           try {
             counts.set(selector, doc.querySelectorAll(selector).length)
@@ -253,7 +255,7 @@ export function stylePatch(
   scope: Scope
 ): Patch {
   const local = isLocal(field, scope)
-  const path = local ? project.entry : field.block!.path
+  const path = local ? (layer.path ?? project.entry) : field.block!.path
   const text = project.sources.find((f) => f.path === path)!.text
   const entry = field.entry
   const original = local ? (layer.inline?.css ?? '') : text
