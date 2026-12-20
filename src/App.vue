@@ -5,6 +5,7 @@ import { SceneGraph, type SceneNode } from '@open-pencil/scene-graph'
 import { provideEditor } from '@open-pencil/vue'
 import { CanvasRoot, CanvasSurface } from '@open-pencil/vue/canvas'
 import {
+  Play,
   Undo2,
   Redo2,
   Download,
@@ -40,6 +41,7 @@ import {
 import { sample, rgb } from './sample'
 import { download, localDraft, parse, serialize } from './files'
 import Inspector from './Inspector.vue'
+import Review from './Review.vue'
 import CodePanel from './CodePanel.vue'
 
 const graph = new SceneGraph()
@@ -57,6 +59,7 @@ const tools = [
 const input = ref<HTMLInputElement>()
 const assetInput = ref<HTMLInputElement>()
 
+const reviewing = ref(false)
 const code = ref(false)
 const left = ref(window.innerWidth > 860)
 const right = ref(window.innerWidth > 700)
@@ -286,6 +289,7 @@ async function changePage(e: Event) {
 }
 function key(e: KeyboardEvent) {
   if (
+    reviewing.value ||
     busy.value ||
     state.editingTextId ||
     e.isComposing ||
@@ -372,6 +376,14 @@ onUnmounted(() => {
         />
       </div>
       <div class="fileActions">
+        <button
+          class="reviewButton"
+          title="预览与对比"
+          :disabled="!!busy || !!fatal"
+          @click="reviewing = true"
+        >
+          <Play /><span>预览与对比</span>
+        </button>
         <button class="outline" title="导入 FIG、PEN、Sketch、SVG 或图片" @click="input?.click()">
           <FolderOpen /><span>导入文件</span>
         </button>
@@ -475,6 +487,7 @@ onUnmounted(() => {
         <CodePanel v-if="code" @notice="notify" /><Inspector v-else />
       </aside>
     </div>
+    <Review v-if="reviewing" @close="reviewing = false" />
     <div class="toast" v-if="notice" role="status">{{ notice }}</div>
     <div class="overlay drop" v-if="dragging" @dragleave="dragging = false">
       松开以导入设计或图片

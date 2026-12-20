@@ -689,3 +689,42 @@ kbd {
     right: 10px;
   }
 }
+.reviewButton {
+  background: var(--tint);
+  color: #593bcf;
+  font-weight: 550;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+.reviewButton:hover {
+  background: #e3dcff;
+}
+.reviewButton svg {
+  fill: currentColor;
+  width: 14px;
+}
+@media (max-width: 1120px) {
+  .title {
+    width: 19%;
+    left: 44%;
+  }
+  .reviewButton span {
+    display: none;
+  }
+}
+@media (max-width: 860px) {
+  .title {
+    left: 50%;
+    width: 27%;
+  }
+}
+@media (max-width: 700px) {
+  .title {
+    width: calc(100% - 320px);
+    left: 49%;
+  }
+  .fileActions {
+    gap: 4px;
+  }
+}
