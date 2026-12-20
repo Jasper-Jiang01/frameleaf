@@ -3,8 +3,10 @@ import { computed, ref, watch } from 'vue'
 import { CodeXml, ArrowUpRight, Users, Focus, MousePointer2 } from '@lucide/vue'
 import type { Layer } from './render'
 import { isLocal, normalize, type Fields, type Property, type Scope } from './styleSource'
+import { groups } from './inspectorGroups'
 import { filename } from './project'
 const props = defineProps<{
+  visual: boolean
   layer: Layer
   fields: Fields
   entry: string
@@ -19,73 +21,6 @@ const emit = defineEmits<{
   locate: [name?: Property]
   cancel: []
 }>()
-const groups: { title: string; items: [Property, string, string[]?][] }[] = [
-  {
-    title: '尺寸与外观',
-    items: [
-      ['width', '宽度'],
-      ['height', '高度'],
-      ['border-radius', '圆角'],
-      ['opacity', '透明度'],
-      ['background-color', '填充'],
-      ['color', '文字颜色']
-    ]
-  },
-  {
-    title: '布局与间距',
-    items: [
-      [
-        'display',
-        '布局',
-        ['block', 'inline', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'none']
-      ],
-      ['position', '定位', ['static', 'relative', 'absolute', 'fixed', 'sticky']],
-      ['left', '左侧'],
-      ['top', '顶部'],
-      ['flex-direction', '方向', ['row', 'column', 'row-reverse', 'column-reverse']],
-      [
-        'justify-content',
-        '主轴',
-        [
-          'start',
-          'center',
-          'end',
-          'flex-start',
-          'flex-end',
-          'space-between',
-          'space-around',
-          'space-evenly'
-        ]
-      ],
-      [
-        'align-items',
-        '交叉轴',
-        ['stretch', 'center', 'flex-start', 'flex-end', 'baseline', 'start', 'end']
-      ],
-      ['gap', '间距'],
-      ['padding', '内边距'],
-      ['margin', '外边距'],
-      ['grid-template-columns', '网格列']
-    ]
-  },
-  {
-    title: '文字',
-    items: [
-      ['font-size', '字号'],
-      ['font-weight', '字重'],
-      ['line-height', '行高'],
-      ['letter-spacing', '字距'],
-      ['text-align', '对齐', ['left', 'center', 'right', 'justify', 'start', 'end']]
-    ]
-  },
-  {
-    title: '边框与效果',
-    items: [
-      ['border', '边框'],
-      ['box-shadow', '阴影']
-    ]
-  }
-]
 const scope = ref<Scope>('auto')
 const focus = ref<Property>('width')
 const warning = ref('')
@@ -133,12 +68,12 @@ watch([() => props.layer.id, () => props.entry], () => {
 function undoShortcut(e: KeyboardEvent) {
   if (
     (e.metaKey || e.ctrlKey) &&
-    e.key.toLowerCase() === 'z' &&
+    ['z', 'y'].includes(e.key.toLowerCase()) &&
     !draft.value &&
     textDraft.value === undefined
   ) {
     e.preventDefault()
-    emit('history', e.shiftKey)
+    emit('history', e.shiftKey || e.key.toLowerCase() === 'y')
   }
 }
 function edit(name: Property, e: Event) {
@@ -192,9 +127,11 @@ function step(e: KeyboardEvent, name: Property, sign: number) {
   <div class="styleInspector" :aria-busy="!ready" @keydown="undoShortcut">
     <div class="head">
       <div class="elementName">
-        <CodeXml /><strong :title="layer.name">{{ layer.name }}</strong
+        <MousePointer2 v-if="visual" /><CodeXml v-else /><strong :title="layer.name">{{
+          visual && layer.caption ? layer.caption : layer.name
+        }}</strong
         ><button @click="emit('locate')" :title="entry + ' · 第 ' + layer.line + ' 行'">
-          {{ layer.tag }}<ArrowUpRight />
+          {{ visual ? '定位源码' : layer.tag }}<ArrowUpRight />
         </button>
       </div>
       <div v-if="layer.path" class="context">{{ layer.path }} · L{{ layer.line }}</div>
@@ -215,14 +152,14 @@ function step(e: KeyboardEvent, name: Property, sign: number) {
           @click="scope = 'inline'"
           title="写入当前元素的 style 属性"
         >
-          <MousePointer2 />{{ layer.path ? '模板行内' : '仅此元素' }}
+          <MousePointer2 />{{ layer.path ? (visual ? '当前模板' : '模板行内') : '仅此元素' }}
         </button>
         <button
           :aria-pressed="scope === 'rule'"
           @click="scope = 'rule'"
           title="修改生效规则，可能影响多个元素"
         >
-          <Users />原规则
+          <Users />{{ visual ? '共享样式' : '原规则' }}
         </button>
       </div>
       <div class="origin">

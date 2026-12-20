@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { defineAsyncComponent, computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   CodeXml,
+  Type,
+  Square,
   FileCode2,
   FilePlus2,
   FileType2,
@@ -38,7 +40,8 @@ import {
 } from '@lucide/vue'
 import { diffLines } from 'diff'
 import { strToU8 } from 'fflate'
-import SourceEditor from './SourceEditor.vue'
+import { projectHistory, type EditNote } from './history'
+import { propertyLabel } from './inspectorGroups'
 import StyleInspector from './StyleInspector.vue'
 import {
   readStyles,
@@ -53,6 +56,7 @@ import { buildPage, type Layer, type VueSnapshot } from './render'
 import { download } from '../files'
 import type { Mode } from './useProject'
 
+const SourceEditor = defineAsyncComponent(() => import('./SourceEditor.vue'))
 const props = defineProps<{
   project: Project
   mode: Mode
@@ -63,19 +67,41 @@ const props = defineProps<{
 const emit = defineEmits<{
   notice: [message: string]
   folder: []
+  export: []
   open: [action: File[] | 'generate' | 'blank' | 'example' | 'vue']
   mode: [mode: Mode]
   compare: [html: string]
 }>()
 const project = props.project
 const vue = project.vue
+const visual = computed(() => props.mode === 'visual')
+const { past, future, write, step } = projectHistory(project)
 const active = computed(() => project.sources.find((f) => f.path === project.active)!)
 const editor = ref<InstanceType<typeof SourceEditor>>()
 
+// An explicit jump to source can precede the first lazy mount of CodeMirror.
+let pendingRange: { path: string; from: number; to: number } | undefined
+function highlight(from: number, to: number) {
+  if (editor.value) editor.value.locate(from, to)
+  else pendingRange = { path: project.active, from, to }
+}
+watch(
+  editor,
+  (view) => {
+    if (!view) return
+    const range = pendingRange
+    pendingRange = undefined
+    if (range?.path === project.active) view.locate(range.from, range.to)
+  },
+  { flush: 'post' }
+)
 const position = ref('行 1 · 列 1')
 const left = ref(innerWidth > 800)
 const right = ref(innerWidth > 1080)
-const side = ref<'files' | 'layers' | 'assets'>('files')
+const side = ref<'files' | 'layers' | 'assets'>(visual.value ? 'layers' : 'files')
+watch(visual, (value) => {
+  side.value = value ? 'layers' : 'files'
+})
 const vertical = ref(true)
 const fraction = ref(0.56)
 const narrow = matchMedia('(max-width: 800px)')
@@ -106,6 +132,7 @@ const inspecting = ref(true)
 const autoFit = ref(true)
 const dragging = ref(false)
 const split = computed(() => props.mode === 'split')
+const canvas = computed(() => visual.value || split.value)
 const frame = shallowRef(buildPage(project, props.urls))
 const ready = ref(false)
 const size = ref({ width: 0, height: 0 })
@@ -134,6 +161,43 @@ const webStyle = computed(() => ({
 }))
 const selection = ref('0')
 const layer = computed(() => frame.value.layers.find((n) => n.id === selection.value))
+const layerKinds: Record<string, string> = {
+  main: '页面',
+  nav: '导航',
+  header: '页头',
+  footer: '页脚',
+  section: '区块',
+  article: '内容',
+  img: '图片',
+  button: '按钮',
+  a: '链接',
+  ul: '列表',
+  li: '列表项',
+  div: '容器',
+  span: '文字'
+}
+function layerTitle(item: Layer) {
+  return item.caption || (item.name !== item.tag ? item.name : layerKinds[item.tag] || item.name)
+}
+function layerIcon(item: Layer) {
+  if (!visual.value) return CodeXml
+  if (item.tag === 'img' || item.tag === 'svg') return Picture
+  if (item.tag === 'button' || item.tag === 'a') return MousePointer2
+  return item.caption ? Type : Square
+}
+const trailEl = ref<HTMLElement>()
+const trail = computed(() => {
+  const items: Layer[] = []
+  let depth = Infinity
+  for (let i = frame.value.layers.findIndex((item) => item.id === selection.value); i >= 0; i--) {
+    const item = frame.value.layers[i]
+    if (item.depth >= depth) continue
+    items.unshift(item)
+    depth = item.depth
+    if (!depth) break
+  }
+  return items
+})
 const fields = shallowRef<Fields>()
 const bounds = ref<{ left: number; top: number; width: number; height: number }>()
 const changesOpen = ref(false)
@@ -160,14 +224,20 @@ watch(
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 )
+const summary = ref(false)
 function showChanges() {
+  summary.value = visual.value
   changesOpen.value = true
   nextTick(() => changesDialog.value?.showModal())
 }
 const changes = computed(() =>
   project.sources
     .filter((f) => f.text !== f.original)
-    .map((f) => ({ path: f.path, parts: diffLines(f.original, f.text, { timeout: 100 }) }))
+    .map((f) => ({
+      path: f.path,
+      parts: summary.value ? undefined : diffLines(f.original, f.text, { timeout: 100 }),
+      steps: summary.value ? past.filter((edit) => edit.path === f.path) : []
+    }))
 )
 const filter = ref('')
 const fileList = ref<HTMLElement>()
@@ -190,6 +260,7 @@ const fileRows = computed(() => {
   return rows
 })
 function showFile(path: string) {
+  if (visual.value) emit('mode', 'split')
   openFile(path)
   changesDialog.value?.close()
 }
@@ -246,10 +317,12 @@ function addLink() {
     '../'.repeat(project.entry.split('/').length - 1) +
     active.value.path.split('/').map(encodeURIComponent).join('/')
   const link = '<link rel="stylesheet" href="' + path + '">'
-  page.text = /<\/head\s*>/i.test(page.text)
-    ? page.text.replace(/<\/head\s*>/i, (m) => '  ' + link + '\n' + m)
-    : link + '\n' + page.text
-  editor.value?.invalidate(project.entry)
+  write(
+    page,
+    /<\/head\s*>/i.test(page.text)
+      ? page.text.replace(/<\/head\s*>/i, (m) => '  ' + link + '\n' + m)
+      : link + '\n' + page.text
+  )
   refresh()
 }
 
@@ -373,7 +446,7 @@ onUnmounted(() => {
 })
 let debounce: number
 function edit(text: string) {
-  active.value.text = text
+  write(active.value, text)
   clearTimeout(debounce)
   debounce = window.setTimeout(refresh, 160)
 }
@@ -424,7 +497,7 @@ function compare() {
 }
 function run() {
   if (vue && (!compiled.value || problem.value || building.value))
-    return emit('notice', '请先在分屏中完成 Vue 预览')
+    return emit('notice', '请先启用 Vue 预览')
   if (!vue) refresh()
   running.value = true
   nextTick(() => modal.value?.showModal())
@@ -508,6 +581,10 @@ function measure() {
   if (!restore) fields.value = readStyles(target, frame.value.styles, project)
 }
 async function locate(name?: Property) {
+  if (visual.value) {
+    emit('mode', 'split')
+    await nextTick()
+  }
   const item = layer.value
   if (!item) return
   const field = name ? fields.value?.[name] : undefined
@@ -518,12 +595,9 @@ async function locate(name?: Property) {
   }
   openFile(rule.path)
   await nextTick()
-  editor.value?.locate(
-    field.entry?.start ?? rule.start,
-    field.entry?.end ?? rule.start + rule.selector.length
-  )
+  highlight(field.entry?.start ?? rule.start, field.entry?.end ?? rule.start + rule.selector.length)
 }
-async function applyPatch(patch: Patch) {
+async function applyPatch(patch: Patch, note: EditNote) {
   const { path, from, to, insert } = patch
   const file = project.sources.find((f) => f.path === path)
   if (
@@ -536,12 +610,26 @@ async function applyPatch(patch: Patch) {
     emit('notice', '正在刷新预览，请稍后再试')
     return
   }
-  const before = file.text
+  if (from < 0 || to < from || to > file.text.length)
+    return emit('notice', '源码位置已变化，请重新选中元素')
+  write(file, file.text.slice(0, from) + insert + file.text.slice(to), note)
   openFile(path)
-  await nextTick()
-  if (active.value !== file || file.text !== before) return
-  editor.value?.apply(from, to, insert)
   refresh()
+  await nextTick()
+  highlight(from, from + insert.length)
+}
+async function history(redo = false) {
+  cancelPreview()
+  try {
+    const range = step(redo)
+    if (!range) return
+    openFile(range.path)
+    refresh()
+    await nextTick()
+    highlight(range.start, range.end)
+  } catch (err) {
+    emit('notice', (err as Error).message)
+  }
 }
 function changeStyle(name: Property, value: string, scope: Scope) {
   if (!layer.value || !fields.value) return
@@ -551,30 +639,40 @@ function changeStyle(name: Property, value: string, scope: Scope) {
     return
   }
   try {
-    void applyPatch(stylePatch(project, layer.value, name, value, field, scope))
+    void applyPatch(stylePatch(project, layer.value, name, value, field, scope), {
+      target: layerTitle(layer.value),
+      label: propertyLabel(name),
+      before: field.css || field.computed,
+      after: value
+    })
   } catch (e) {
     emit('notice', (e as Error).message)
   }
 }
 function changeText(value: string) {
-  const text = layer.value?.text
-  if (!text || value === text.value) return
-  void applyPatch({
-    path: layer.value?.path ?? project.entry,
-    from: text.from,
-    to: text.to,
-    insert: value
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;')
-      .replaceAll('{{', vue ? '&#123;&#123;' : '{{')
-  })
+  const item = layer.value
+  const text = item?.text
+  if (!item || !text || value === text.value) return
+  void applyPatch(
+    {
+      path: item.path ?? project.entry,
+      from: text.from,
+      to: text.to,
+      insert: value
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('{{', vue ? '&#123;&#123;' : '{{')
+    },
+    { target: layerTitle(item), label: '文本', before: text.value, after: value }
+  )
 }
 function loaded() {
   const doc = iframe.value?.contentDocument
   if (!doc || doc.URL !== 'about:srcdoc') return
   ready.value = true
   doc.defaultView?.scrollTo(scrollPosition.x, scrollPosition.y)
+  doc.addEventListener('keydown', shortcut, true)
   doc.addEventListener('scroll', measure, true)
   doc.addEventListener('pointerout', () => requestAnimationFrame(measure))
   doc.addEventListener('pointerover', () => requestAnimationFrame(measure))
@@ -597,7 +695,7 @@ async function select(item: Layer, scroll = true) {
   selection.value = item.id
   if (scroll) currentNode()?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   measure()
-  if (split.value) {
+  if (canvas.value) {
     inspecting.value = true
     right.value = true
     if (narrow.matches) left.value = false
@@ -605,14 +703,36 @@ async function select(item: Layer, scroll = true) {
   openFile(item.path ?? project.entry)
   await nextTick()
   layerList.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
-  editor.value?.locate(item.from, item.to)
+  if (trailEl.value) trailEl.value.scrollLeft = trailEl.value.scrollWidth
+  highlight(item.from, item.to)
 }
 function shortcut(e: KeyboardEvent) {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+  if (
+    props.mode === 'design' ||
+    !(e.metaKey || e.ctrlKey) ||
+    e.altKey ||
+    e.isComposing ||
+    document.querySelector('dialog[open]')
+  )
+    return
+  const key = e.key.toLowerCase()
+  if (key === 's') {
     e.preventDefault()
-    saveFile()
+    if (visual.value) {
+      if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+      emit('export')
+    } else saveFile()
+  } else if (
+    (key === 'z' || key === 'y') &&
+    !(e.target as HTMLElement)?.closest?.('input,textarea,select')
+  ) {
+    e.preventDefault()
+    e.stopPropagation()
+    void history(e.shiftKey || key === 'y')
   }
 }
+window.addEventListener('keydown', shortcut, true)
+onUnmounted(() => window.removeEventListener('keydown', shortcut, true))
 function saveFile() {
   download(filename(project.active), strToU8(active.value.text))
 }
@@ -625,7 +745,10 @@ async function copy(text: string) {
   }
 }
 function reset() {
-  if (confirm('恢复当前文件到打开时的内容？此操作可撤销。')) editor.value?.reset()
+  if (confirm('恢复当前文件到打开时的内容？此操作可撤销。')) {
+    write(active.value, active.value.original)
+    refresh()
+  }
 }
 function toggleFolder(path: string) {
   if (folders.value.has(path)) folders.value.delete(path)
@@ -643,7 +766,7 @@ const outline = computed(() => {
 })
 </script>
 <template>
-  <div class="studio" @keydown.capture="shortcut">
+  <div class="studio" :class="{ visual }">
     <div class="workbody">
       <aside class="navigator" v-if="left">
         <div class="railTabs">
@@ -659,7 +782,7 @@ const outline = computed(() => {
         </div>
         <div class="fileTools" v-if="side === 'files'">
           <strong>{{ vue ? 'Vue 工程' : '网页文件' }}</strong>
-          <button title="新建源码文件" @click="createFile"><Plus /></button>
+          <button v-if="!visual" title="新建源码文件" @click="createFile"><Plus /></button>
           <button title="导入文件夹" @click="emit('folder')"><FolderOpen /></button>
         </div>
         <label class="findFile" v-if="side === 'files' && vue"
@@ -675,11 +798,21 @@ const outline = computed(() => {
           <button
             v-for="row in fileRows"
             :key="row.path"
-            :title="row.path"
+            :title="
+              visual && !row.folder && (vue || !isHtml(row.path))
+                ? '在分屏中查看 ' + row.path
+                : row.path
+            "
             class="treeRow"
             :class="{ selected: project.active === row.path }"
             :style="{ paddingLeft: 10 + row.depth * 15 + 'px' }"
-            @click="row.folder ? toggleFolder(row.path) : openFile(row.path)"
+            @click="
+              row.folder
+                ? toggleFolder(row.path)
+                : visual && (vue || !isHtml(row.path))
+                  ? showFile(row.path)
+                  : openFile(row.path)
+            "
           >
             <template v-if="row.folder"
               ><ChevronRight v-if="!filter && folders.has(row.path)" /><ChevronDown
@@ -724,8 +857,11 @@ const outline = computed(() => {
             @click="select(item)"
             :title="item.tag + ' · ' + item.name"
           >
-            <CodeXml /><span>{{ item.name }}</span
-            ><small v-if="item.path">{{ filename(item.path) }}</small>
+            <component :is="layerIcon(item)" /><span>{{
+              visual ? layerTitle(item) : item.name
+            }}</span>
+            <small v-if="visual && item.caption && item.name !== item.tag">{{ item.name }}</small>
+            <small v-else-if="!visual && item.path">{{ filename(item.path) }}</small>
           </button>
         </div>
         <div class="quick">
@@ -740,9 +876,17 @@ const outline = computed(() => {
         :class="{ horizontal: !vertical && split, dragging }"
         :style="{ '--fraction': fraction * 100 + '%' }"
       >
-        <div class="browserPane" v-show="split">
+        <div class="browserPane" v-show="canvas">
           <div class="devices">
             <button title="切换文件栏" @click="togglePane('left')"><PanelLeft /></button>
+            <div v-if="visual" class="visualHistory">
+              <button title="撤销修改" :disabled="!past.length" @click="history()">
+                <Undo2 />
+              </button>
+              <button title="重做修改" :disabled="!future.length" @click="history(true)">
+                <Redo2 />
+              </button>
+            </div>
             <div class="deviceSet">
               <button
                 v-for="[label, Icon, w, h] in devices"
@@ -810,7 +954,7 @@ const outline = computed(() => {
           <div class="viewArea" ref="viewport">
             <div v-if="vue && !trusted" class="vueTrust">
               <CodeXml /><strong>已载入 {{ project.sources.length }} 个源码文件</strong>
-              <p>可以直接编辑源码。预览会在隔离窗口运行项目脚本，请仅运行可信项目。</p>
+              <p>预览会在隔离窗口运行项目脚本，请仅运行可信项目。</p>
               <button class="primary" @click="previewVue">信任并预览</button>
             </div>
             <div class="vueProblem" role="alert" v-else-if="vue && problem">
@@ -857,6 +1001,22 @@ const outline = computed(() => {
               <div class="mark" v-if="bounds && inspecting && ready" :style="outline" />
             </div>
           </div>
+          <nav ref="trailEl" class="trail" v-if="visual" aria-label="图层路径">
+            <Layers />
+            <template v-if="inspecting && trail.length && (!vue || trusted)">
+              <template v-for="item in trail" :key="item.id">
+                <ChevronRight />
+                <button
+                  :title="item.name"
+                  :aria-current="item.id === selection"
+                  @click="select(item)"
+                >
+                  {{ layerTitle(item) }}
+                </button>
+              </template>
+            </template>
+            <span v-else>{{ inspecting ? '选择图层以编辑属性' : '返回选取模式以编辑图层' }}</span>
+          </nav>
         </div>
         <div
           class="handle"
@@ -877,7 +1037,7 @@ const outline = computed(() => {
         >
           <i />
         </div>
-        <div class="codePane">
+        <div class="codePane" v-if="!visual && mode !== 'design'">
           <div class="editBar">
             <button v-if="!split" title="切换文件栏" @click="togglePane('left')">
               <PanelLeft />
@@ -903,8 +1063,8 @@ const outline = computed(() => {
                 ></span>
               </button>
             </div>
-            <button title="撤销代码修改" @click="editor?.back()"><Undo2 /></button>
-            <button title="重做代码修改" @click="editor?.forward()"><Redo2 /></button>
+            <button title="撤销代码修改" @click="history()"><Undo2 /></button>
+            <button title="重做代码修改" @click="history(true)"><Redo2 /></button>
             <button title="下载当前文件" @click="saveFile"><Download /></button>
             <button
               v-if="split"
@@ -924,7 +1084,7 @@ const outline = computed(() => {
           <SourceEditor ref="editor" :file="active" @edit="edit" @position="position = $event" />
         </div>
       </div>
-      <aside v-if="right && split" class="property">
+      <aside v-if="right && canvas" class="property">
         <div class="railTabs">
           <span class="chosen"><ScanLine />设计属性</span
           ><button @click="emit('mode', 'code')"><CodeXml />代码</button>
@@ -937,11 +1097,12 @@ const outline = computed(() => {
         <div class="propertyScroll" v-else-if="layer && fields && bounds && !problem">
           <StyleInspector
             :layer="layer"
+            :visual="visual"
             :fields="fields"
             :entry="layer.path ?? project.entry"
             :size="bounds"
-            :ready="ready"
-            @history="(redo) => (redo ? editor?.forward() : editor?.back())"
+            :ready="ready && !building"
+            @history="history"
             @change="changeStyle"
             @text="changeText"
             @locate="locate"
@@ -958,7 +1119,7 @@ const outline = computed(() => {
         </p>
         <div class="bottomControl">
           <button class="outline" @click="showChanges">
-            <FileDiff />查看代码变更 ({{ changed }})
+            <FileDiff />{{ visual ? '查看修改' : '查看代码变更' }} ({{ changed }})
           </button>
         </div>
       </aside>
@@ -976,7 +1137,10 @@ const outline = computed(() => {
         ><Check v-if="saved.startsWith('网页')" />{{ saved }}</span
       >
       <span class="entry">{{ vue ? project.active : project.entry }}</span>
-      <span>{{ position }}</span><span>{{ language(active.path) }}</span>
+      <template v-if="!visual"
+        ><span>{{ position }}</span
+        ><span>{{ language(active.path) }}</span></template
+      >
       <button @click="showChanges"><FileDiff />{{ changed }} 项变更</button>
     </div>
     <dialog v-if="running" class="runner" ref="modal" @close="running = false">
@@ -1003,27 +1167,49 @@ const outline = computed(() => {
     <dialog
       v-if="changesOpen"
       ref="changesDialog"
-      aria-label="查看代码变更"
+      :aria-label="summary ? '修改摘要' : '查看代码变更'"
       class="changeDialog"
       @close="changesOpen = false"
     >
       <div class="changes">
         <div class="changeTitle">
-          <strong>代码变更 · {{ changed }} 个文件</strong
-          ><button v-if="active.original !== active.text" @click="reset">
+          <strong>{{ summary ? '修改摘要' : '代码变更' }} · {{ changed }} 个文件</strong>
+          <button v-if="visual && changed" @click="summary = !summary">
+            {{ summary ? '查看源码差异' : '返回摘要' }}
+          </button>
+          <button v-if="!summary && active.original !== active.text" @click="reset">
             <RotateCcw />恢复当前文件</button
           ><button class="outline" @click="changesDialog?.close()">关闭</button>
         </div>
         <p v-if="!changed">与打开时的源码一致。</p>
         <div v-for="file in changes" :key="file.path">
-          <button class="jump" @click="showFile(file.path)">
-            {{ file.path }} <ArrowUpRight />
-          </button>
-          <pre
-            v-if="file.parts"
-          ><span v-for="(part,i) in file.parts" :key="i" :class="{added:part.added,removed:part.removed}">{{part.value}}</span></pre>
-          <p v-else>文件变化较大，请下载源码后查看。</p>
+          <section class="fileSummary" v-if="summary">
+            <strong>{{ file.path }}</strong>
+            <p v-if="!file.steps.length">已保存的草稿包含修改</p>
+            <div v-for="(edit, index) in file.steps" :key="index">
+              <template v-if="edit.note">
+                <b>{{ edit.note.target }} · {{ edit.note.label }}</b>
+                <span
+                  >{{ edit.note.before || '空' }} → <em>{{ edit.note.after || '空' }}</em></span
+                >
+              </template>
+              <span v-else>手动编辑了文件</span>
+            </div>
+          </section>
+          <template v-else>
+            <button class="jump" @click="showFile(file.path)">
+              {{ file.path }} <ArrowUpRight />
+            </button>
+            <pre
+              v-if="file.parts"
+            ><span v-for="(part,i) in file.parts" :key="i" :class="{added:part.added,removed:part.removed}">{{part.value}}</span></pre>
+            <p v-else>文件变化较大，请下载源码后查看。</p>
+          </template>
         </div>
+        <footer v-if="summary">
+          <span>显示本次编辑步骤，导出包含完整项目。原文件保持不变。</span>
+          <button class="primary" @click="emit('export')"><Download />导出 ZIP</button>
+        </footer>
       </div>
     </dialog>
   </div>

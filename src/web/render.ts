@@ -24,6 +24,7 @@ export interface Layer {
   id: string
   depth: number
   name: string
+  caption?: string
   tag: string
   from: number
   to: number
@@ -190,6 +191,10 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
           id,
           depth,
           name,
+          caption: (attr('aria-label') || attr('alt') || text?.value || '')
+            .trim()
+            .replace(/\s+/g, ' ')
+            .slice(0, 80),
           tag,
           from: loc.startOffset,
           to: loc.endOffset,

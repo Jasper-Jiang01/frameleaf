@@ -33,18 +33,28 @@ export function localDraft(next?: Draft) {
 }
 
 export function storedDraft<T>(key: string, next?: T) {
-  return new Promise<T | undefined>((resolve, reject) => {
+  return draftTransaction<T | undefined>(next ? 'readwrite' : 'readonly', (store) => {
+    const request = next ? store.put(next, key) : store.get(key)
+    return () => next ?? request.result
+  })
+}
+
+export function draftTransaction<T>(
+  mode: IDBTransactionMode,
+  action: (store: IDBObjectStore) => () => T
+) {
+  return new Promise<T>((resolve, reject) => {
     const open = indexedDB.open('frameleaf', 1)
     open.onupgradeneeded = () => open.result.createObjectStore('drafts')
     open.onerror = () => reject(open.error)
     open.onsuccess = () => {
       const db = open.result
-      const tx = db.transaction('drafts', next ? 'readwrite' : 'readonly')
+      const tx = db.transaction('drafts', mode)
       const store = tx.objectStore('drafts')
-      const request = next ? store.put(next, key) : store.get(key)
+      const result = action(store)
       tx.oncomplete = () => {
         db.close()
-        resolve(next ?? request.result)
+        resolve(result())
       }
       tx.onabort = () => {
         db.close()

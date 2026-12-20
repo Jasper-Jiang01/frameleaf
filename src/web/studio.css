@@ -668,3 +668,83 @@ iframe {
   width: 14px;
   height: 14px;
 }
+.visual .browserPane {
+  flex: 1;
+}
+.visualHistory,
+.trail {
+  display: flex;
+  align-items: center;
+}
+.visualHistory {
+  border-left: 1px solid var(--line);
+  padding-left: 6px;
+}
+.trail {
+  gap: 3px;
+  flex: none;
+  height: 38px;
+  padding: 0 12px;
+  border-top: 1px solid var(--line);
+  background: white;
+  overflow: auto;
+  color: #676d80;
+  font-size: 12px;
+}
+.trail svg {
+  width: 14px;
+}
+.trail button {
+  flex: none;
+  display: block;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trail [aria-current='true'] {
+  color: var(--purple);
+  font-weight: 600;
+}
+.fileSummary {
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+}
+.fileSummary div {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 12px;
+  background: var(--wash);
+  margin-top: 6px;
+  border-radius: 8px;
+}
+.fileSummary em {
+  color: var(--purple);
+  font-style: normal;
+  font-weight: 600;
+}
+.changes footer {
+  height: auto;
+  padding: 16px 0 0;
+  justify-content: space-between;
+}
+@container (max-width:790px) {
+  .visual .deviceSet span {
+    display: none;
+  }
+}
+@container (max-width:540px) {
+  .visual .dimensions {
+    display: none;
+  }
+}
+@container (max-width:390px) {
+  .visual .devices button {
+    padding: 0 4px;
+  }
+}
+@container (max-width:330px) {
+  .visual .deviceSet {
+    display: none;
+  }
+}

@@ -13,6 +13,8 @@ async function load(p: Page, html: string, css?: string) {
   const files = [{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }]
   if (css) files.push({ name: 'style.css', mimeType: 'text/css', buffer: Buffer.from(css) })
   await p.locator('input[type=file]').first().setInputFiles(files)
+  await expect(p.locator('.studio.visual')).toBeVisible()
+  await p.locator('.modebar').getByText('分屏').click()
 }
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (d) => d.accept())

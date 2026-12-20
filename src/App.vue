@@ -15,6 +15,7 @@ import { provideEditor } from '@open-pencil/vue'
 import { CanvasRoot, CanvasSurface } from '@open-pencil/vue/canvas'
 import {
   Play,
+  Trash2,
   Rows2,
   ScanEye,
   Folder,
@@ -77,10 +78,35 @@ const input = ref<HTMLInputElement>()
 const projectDir = ref<HTMLInputElement>()
 const assetInput = ref<HTMLInputElement>()
 
-const { mode, web, open, project, saved, loading, changed, urls, version, exportWeb } = useProject(
-  ed,
-  notify
-)
+const {
+  mode,
+  web,
+  open,
+  project,
+  saved,
+  loading,
+  changed,
+  urls,
+  version,
+  exportWeb,
+  recent,
+  current,
+  remove
+} = useProject(ed, notify)
+const hub = ref<HTMLDialogElement>()
+const hubOpen = ref(false)
+function showHub() {
+  hubOpen.value = true
+  nextTick(() => hub.value?.showModal())
+}
+function pickProject(picker?: HTMLInputElement) {
+  hub.value?.close()
+  picker?.click()
+}
+function startVisual(action?: Parameters<typeof open>[1]) {
+  hub.value?.close()
+  void open('visual', action)
+}
 const studio = ref<InstanceType<typeof Studio>>()
 const resourceTab = ref(false)
 const reviewing = ref(false)
@@ -100,7 +126,7 @@ function importFiles(files?: FileList | null) {
   dragging.value = false
   if (!files?.length) return
   const list = Array.from(files)
-  if (list.some((f) => isCode(f.name))) void open('split', list)
+  if (list.some((f) => isCode(f.name))) startVisual(list)
   else if (list.length > 1) notify('请一次导入一个设计文件，或同时选择 HTML、CSS 和图片')
   else {
     mode.value = 'design'
@@ -347,6 +373,7 @@ async function changePage(e: Event) {
 function key(e: KeyboardEvent) {
   if (
     web.value ||
+    hub.value?.open ||
     reviewing.value ||
     busy.value ||
     state.editingTextId ||
@@ -420,7 +447,9 @@ onUnmounted(() => {
       @change="choose"
     />
     <header class="mainHead">
-      <div class="brand"><img src="/leaf.svg" alt="" /><strong>Frameleaf</strong></div>
+      <button class="brand" title="项目中心" aria-label="项目中心" @click="showHub()">
+        <img src="/leaf.svg" alt="" /><strong>Frameleaf</strong><ChevronDown />
+      </button>
       <div class="projectLabel">
         <input
           v-if="!web"
@@ -429,12 +458,18 @@ onUnmounted(() => {
           @change="rename"
           @keydown.enter="($event.target as HTMLInputElement).blur()"
         />
-        <span v-else>{{ project?.vue ? project.active : project?.entry }}</span>
+        <span v-else>{{ current?.name }}</span>
       </div>
       <div class="modebar">
         <button :aria-pressed="mode === 'design'" @click="open('design')"><PenTool />设计</button>
-        <button :aria-pressed="mode === 'code'" @click="open('code')"><CodeXml />代码</button>
+        <button
+          :aria-pressed="mode === 'visual'"
+          @click="project || recent.length ? startVisual() : showHub()"
+        >
+          <MousePointer2 />可视化
+        </button>
         <button :aria-pressed="mode === 'split'" @click="open('split')"><Rows2 />分屏</button>
+        <button :aria-pressed="mode === 'code'" @click="open('code')"><CodeXml />代码</button>
         <button title="设计与网页对比" @click="web ? studio?.compare() : review()">
           <ScanEye />对比
         </button>
@@ -471,8 +506,48 @@ onUnmounted(() => {
         </button>
       </div>
     </header>
+    <dialog
+      v-if="hubOpen"
+      @close="hubOpen = false"
+      class="projectHub"
+      aria-label="项目中心"
+      ref="hub"
+    >
+      <div class="hubHead">
+        <strong>可视化工作台</strong
+        ><button title="关闭项目中心" @click="hub?.close()"><X /></button>
+      </div>
+      <p>打开 HTML、CSS 或 Vue 3 项目，直接在页面上调整样式和文字。</p>
+      <div class="hubActions">
+        <button class="primary" @click="pickProject(projectDir)"><Folders />打开项目文件夹</button>
+        <button class="outline" @click="pickProject(input)"><FolderOpen />打开文件或 ZIP</button>
+      </div>
+      <h4>最近项目</h4>
+      <p v-if="!recent.length">本地草稿会保存在当前浏览器，导出 ZIP 可保留完整项目。</p>
+      <div v-for="item in recent" :key="item.key" class="recentItem">
+        <button :disabled="loading" @click="startVisual(item)">
+          <Folder /><strong>{{ item.name }}</strong>
+          <small
+            >{{ item.vue ? 'Vue 3' : 'HTML' }} · {{ item.changed }} 项变更 ·
+            {{ new Date(item.updated).toLocaleString() }}</small
+          >
+        </button>
+        <button :title="'删除本地草稿 ' + item.name" :disabled="loading" @click="remove(item)">
+          <Trash2 />
+        </button>
+      </div>
+      <h4>从示例或设计稿开始</h4>
+      <div class="hubActions">
+        <button class="outline" @click="startVisual('example')">Aurora · HTML</button>
+        <button class="outline" @click="startVisual('vue')">Trails · Vue 3</button>
+        <button class="outline" @click="startVisual('generate')">从当前设计生成</button>
+      </div>
+    </dialog>
     <div class="workspace" v-show="!web">
       <aside v-if="left" class="left">
+        <button class="launchProject" @click="showHub()">
+          <Folders />打开项目与最近草稿<ChevronRight />
+        </button>
         <div class="tabs designNav">
           <button :class="{ on: !resourceTab }" @click="resourceTab = false"><Layers />图层</button>
           <button @click="filesPanel"><Folder />文件</button>
@@ -601,7 +676,8 @@ onUnmounted(() => {
         :saved="saved"
         :changed="changed"
         :urls="urls"
-        @open="open('split', $event)"
+        @open="open(mode === 'visual' ? 'visual' : 'split', $event)"
+        @export="exportWeb"
         @folder="projectDir?.click()"
         @mode="open($event)"
         @compare="review($event)"

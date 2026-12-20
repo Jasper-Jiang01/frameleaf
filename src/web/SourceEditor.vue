@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { basicSetup } from 'codemirror'
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
-import { indentWithTab, undo, redo, isolateHistory } from '@codemirror/commands'
+import { indentWithTab } from '@codemirror/commands'
 import { html } from '@codemirror/lang-html'
 import { javascript } from '@codemirror/lang-javascript'
 import { vue } from '@codemirror/lang-vue'
@@ -67,11 +67,15 @@ onMounted(() => {
   view = new EditorView({ parent: host.value, state: state(props.file) })
   position()
 })
+// Source files are authoritative, including edits made while this view was unmounted.
 watch(
-  () => props.file,
-  (file, old) => {
-    states.set(old.path, view.state)
-    view.setState(states.get(file.path) ?? state(file))
+  () => [props.file, props.file.text] as const,
+  ([file, text], [old]) => {
+    if (old !== file) states.set(old.path, view.state)
+    const cached = old === file ? view.state : states.get(file.path)
+    const next =
+      cached && cached.doc.toString() === text.replace(/\r\n?/g, '\n') ? cached : state(file)
+    if (next !== view.state) view.setState(next)
     position()
   }
 )
@@ -89,30 +93,6 @@ function locate(start: number, stop: number) {
     effects: EditorView.scrollIntoView(from, { y: 'center' })
   })
 }
-function apply(start: number, stop: number, raw: string) {
-  const from = offset(start),
-    to = offset(stop),
-    insert = raw.replace(/\r\n?/g, '\n')
-  if (from < 0 || from > to || to > view.state.doc.length)
-    throw Error('源码位置已变化，请重新选中元素')
-  const end = from + insert.length
-  view.dispatch({
-    changes: { from, to, insert },
-    selection: { anchor: from, head: end },
-    effects: EditorView.scrollIntoView(from, { y: 'center' }),
-    annotations: isolateHistory.of('full')
-  })
-}
-function reset() {
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: props.file.original } })
-}
-defineExpose({
-  apply,
-  locate,
-  reset,
-  invalidate: (path: string) => states.delete(path),
-  back: () => undo(view),
-  forward: () => redo(view)
-})
+defineExpose({ locate })
 </script>
 <template><div class="sourceHost" ref="host" @keydown.stop /></template>

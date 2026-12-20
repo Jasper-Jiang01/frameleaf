@@ -1,16 +1,25 @@
 <div align="center">
   <img src="public/leaf.svg" width="48" alt="">
   <h1>Frameleaf</h1>
-  <p><strong>Edit a page visually. See exactly which CSS changed.</strong></p>
+  <p><strong>Edit a working page visually. Hand off the source files.</strong></p>
   <p>English · <a href="README.zh-CN.md">简体中文</a></p>
   <p><a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">MIT license</a></p>
 </div>
 
-Frameleaf is a local Vue 3, HTML and CSS editor that runs in your browser. Pick an element in the preview and change its styles in the inspector. Edit the CSS directly and the preview and inspector update together. No account or API key required.
+Frameleaf is an open-source visual workspace for existing Vue 3 and HTML/CSS projects. Open a local folder, select an element on the running page and adjust its text, spacing, color or layout. Export the edited source and assets as a ZIP. It runs in your browser without an account or API key.
 
-![Editing the Aurora button in Frameleaf. The inspector sets the radius to 24px and changes the fill to teal. Editing style.css turns the button purple again.](docs/visual-css.gif)
+![The visual workspace with page layers, a selected Save trail button and the radius set to 24px](docs/visual-studio.png)
 
-*The [Aurora example](examples/aurora) in Split view. [View a still screenshot](docs/studio.png).*
+## Visual workspace in v0.5.0
+
+**Go from project import to handoff with the code panel closed.** Try changing the radius of a button in [Trailnotes](examples/vue-trails).
+
+1. Click the Frameleaf logo and choose **Trails · Vue 3**. If you trust the sample, choose **信任并预览** (Trust and preview). For your own folder, use **导入项目** (Import project).
+2. Click **Save trail** on the canvas. Set **圆角** (Radius) from `12px` to `24` and press Enter. If you pick a nested icon, use the path below the canvas to select its parent.
+3. Undo and redo the edit, switch to **Mobile** to check the layout, then use **交互预览** (Interact) to test the button.
+4. Choose **查看修改** (Review edits) to check the radius change and target file. Choose **导出 ZIP** (Export ZIP) to download a copy. The original folder stays untouched.
+
+Developers can switch to **分屏** (Split) to inspect [TrailCard.vue](examples/vue-trails/src/components/TrailCard.vue) or edit the source directly. Visual, Split and Code share one project and undo history. **设计** (Design) keeps a separate design document.
 
 ## Run locally
 
@@ -27,11 +36,11 @@ Open the local URL printed by Vite. The first launch loads CanvasKit and opens a
 
 ## Edit a Vue project
 
-**New in v0.4.0** · Open a project folder with **导入项目** (Import project), or pick a ZIP or a single `.vue` file with **导入文件** (Import files). You can inspect the source before running any code.
+Open a project folder with **导入项目** (Import project), or pick a ZIP or a single `.vue` file with **导入文件** (Import files). You can inspect the source before running any code.
 
 ![Frameleaf selects the Save trail button and updates its scoped radius in TrailCard.vue](docs/vue-studio.png)
 
-1. Open **分屏** (Split) → **Vue 示例** (Vue example) → **信任并预览** (Trust and preview). Back up any previous web draft before replacing it.
+1. Open **分屏** (Split) → **Vue 示例** (Vue example) → **信任并预览** (Trust and preview).
 2. Pick **Save trail** on the canvas. Follow the selection through [Explore.vue](examples/vue-trails/src/pages/Explore.vue) to the button in [TrailCard.vue](examples/vue-trails/src/components/TrailCard.vue). Set **圆角** (Radius) to `24` and press Enter. The editor highlights `border-radius: 24px` in the component’s scoped style block.
 3. Change the value to `1rem` in the editor. Check the preview and the inspector, then use **交互预览** (Interact) to save the trail and visit **Saved**. **返回选取** (Select) resumes visual editing on that route.
 4. Review the diff, then use **下载工程** (Download project) to export the edited source tree. The original folder stays untouched.
@@ -40,7 +49,11 @@ Open the local URL printed by Vite. The first launch loads CanvasKit and opens a
 
 ## Try it on a button
 
-1. Open **分屏** (Split) and click **响应式示例** (Responsive example) at the bottom left. If you have a web draft, download a backup before replacing it.
+![Editing the Aurora button in Frameleaf. The inspector sets the radius to 24px and changes the fill to teal. Editing style.css turns the button purple again.](docs/visual-css.gif)
+
+*The [Aurora example](examples/aurora) in Split view. [View a still screenshot](docs/studio.png).*
+
+1. Open **分屏** (Split) and click **响应式示例** (Responsive example) at the bottom left.
 2. Select `.like` under **页面图层** (Page layers). In **圆角** (Radius), type `24` and press Enter. The editor jumps to the declaration in [style.css](examples/aurora/style.css).
 
    ```diff
@@ -51,24 +64,24 @@ Open the local URL printed by Vite. The first launch loads CanvasKit and opens a
 3. Set **填充** (Fill) to `#087e72` and press Enter. In the CSS editor, change it back to `#6849e8`. Watch the button and the inspector turn purple together.
 4. Click **查看代码变更** (Review changes) to check the edit. **下载网页** (Download website) exports a ZIP. The original files on disk stay untouched.
 
-**What if two buttons share a class?** By default, Frameleaf uses an inline override when a selector matches multiple elements on the page. Choose **原规则** (Original rule) to edit the shared rule. [See how Frameleaf chooses where to write](docs/guide.md#where-visual-edits-go).
+**What if two buttons share a class?** By default, Frameleaf uses an inline override when a selector matches multiple elements on the page. Choose **共享样式** in Visual or **原规则** in Split to edit the shared rule. [See how Frameleaf chooses where to write](docs/guide.md#where-visual-edits-go).
 
 ## Bring your own work
 
 | Start with | What you can do |
 | --- | --- |
 | Vue 3 | Search the project tree, edit templates, scripts and styles, or preview a single component. Vue Router and Pinia are included. |
-| HTML and CSS | Import files together or open a static site folder. Edit text and 24 CSS properties, inspect the active media query and undo changes per file. |
+| HTML and CSS | Import files together or open a static site folder. Edit text and 24 CSS properties, inspect the active media query and undo across files in editing order. |
 | A design file | Open a `.fig`, `.pen` (pen.dev) or `.sketch` file. Select a frame to generate editable HTML and CSS, or export a React or Vue component. |
 | A screenshot | Compare a design layer with a screenshot or the rendered HTML. Drag the divider to check alignment or export a PNG of the highlighted differences. |
 
 [Compare a design and its implementation](docs/guide.md#compare-and-review) · [Supported files and limits](docs/guide.md#bring-your-own-files)
 
-## What v0.4.0 supports
+## What v0.5.0 supports
 
 - **Two-way editing** connects the selected layer to its Vue template, scoped styles, external CSS or static HTML. Shared templates affect every instance. Change runtime bindings in code. The design draft remains independent.
 - **Vue preview** runs trusted client-side code in a sandbox after you opt in. It supports common Vue 3 and Vite layouts. Extra packages may need [local bundling](docs/guide.md#extra-packages). Server rendering, arbitrary Vite plugins and React projects are outside this preview.
-- **Local drafts** live in browser storage, with one design and one web draft per origin. Download backups before clearing site data or switching ports.
+- **Local drafts** live in browser storage, with one design and multiple projects per origin. Click the Frameleaf logo to resume or remove a draft. Undo history lasts for the current editing session. Download backups before clearing site data or switching ports.
 - **Static previews** disable scripts, form submissions and external resources. The design SDK may fetch fonts or icons. Exported pages can run their original scripts outside the preview. [Storage and preview details](docs/guide.md#storage-and-preview-boundaries)
 
 ## Development

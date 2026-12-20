@@ -25,6 +25,8 @@ async function upload(p: Page, buffer: Buffer) {
     .locator('input[type=file]')
     .first()
     .setInputFiles({ name: 'app.zip', mimeType: 'application/zip', buffer })
+  await expect(p.locator('.studio.visual')).toBeVisible()
+  await p.locator('.modebar').getByText('分屏').click()
 }
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (d) => d.accept())
@@ -36,6 +38,7 @@ test('folder import, router + Pinia, scoped writes, source edits, undo, export a
 }) => {
   await page.locator('input[webkitdirectory]').setInputFiles(resolve('examples/vue-trails'))
   await expect(page.locator('.vueTrust')).toBeVisible()
+  await page.locator('.modebar').getByText('分屏').click()
   await expect(page.locator('.vueRuntime')).toHaveCount(0)
   await trust(page)
   const card = paper(page).locator('button')

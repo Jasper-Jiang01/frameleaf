@@ -57,6 +57,8 @@ test('import HTML and CSS, edit, undo, review change, export ZIP, restore', asyn
     file('index.html', '<link rel="stylesheet" href="./main.css"><button>送出</button>'),
     file('main.css', 'button { color: blue }')
   ])
+  await expect(page.locator('.studio.visual')).toBeVisible()
+  await mode(page, '分屏').click()
   const button = live(page).getByText('送出')
   await expect(button).toHaveCSS('color', 'rgb(0, 0, 255)')
   await page.locator('.fileTabs').getByText('main.css').click()
@@ -122,6 +124,8 @@ test('local folder preserves relative CSS, artwork, nested pages and blocks acti
   })
   await mode(page, '分屏').click()
   await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  await expect(page.locator('.studio.visual')).toBeVisible()
+  await mode(page, '分屏').click()
   await expect(live(page).getByText('Local')).toHaveCSS('background-image', /data:image\/svg/)
   await expect(live(page).locator('script')).toHaveCount(0)
   await expect(page.locator('.statusbar')).toContainText('资源未加载')
@@ -131,6 +135,8 @@ test('local folder preserves relative CSS, artwork, nested pages and blocks acti
 })
 test('CSS-only import, stylesheet attachment and restored tab histories', async ({ page }) => {
   await upload(page).setInputFiles(file('theme.css', '.submit{color:purple}'))
+  await expect(page.locator('.studio.visual')).toBeVisible()
+  await mode(page, '分屏').click()
   await expect(live(page).getByText('提交')).toHaveCSS('color', 'rgb(128, 0, 128)')
   await type(page, 'button{color:darkgreen}')
   await page.locator('.fileTabs').getByText('index.html').click()

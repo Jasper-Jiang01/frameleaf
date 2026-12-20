@@ -1,6 +1,6 @@
 import { computed, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
 import type { Editor } from '@open-pencil/core'
-import { storedDraft } from '../files'
+import { draftTransaction, storedDraft } from '../files'
 import {
   assetUrls,
   blankProject,
@@ -10,7 +10,35 @@ import {
   type Project
 } from './project'
 
-export type Mode = 'design' | 'code' | 'split'
+export type Mode = 'design' | 'visual' | 'code' | 'split'
+interface Recent {
+  key: string
+  name: string
+  updated: number
+  vue: boolean
+  changed: number
+}
+type Action = File[] | 'generate' | 'blank' | 'example' | 'vue' | Recent
+const savedLabel = '网页已保存到本地'
+const indexKey = 'web-index'
+const legacyKey = 'web-v1'
+
+// Commit a draft and its listing together, including when storage is full.
+function updateDraft(item: Recent, snapshot?: Project) {
+  return draftTransaction('readwrite', (store) => {
+    const request = store.get(indexKey)
+    let list: Recent[]
+    request.onsuccess = () => {
+      list = ((request.result ?? []) as Recent[]).filter((row) => row.key !== item.key)
+      if (snapshot) {
+        store.put(snapshot, item.key)
+        list.unshift(item)
+      } else store.delete(item.key)
+      store.put(list, indexKey)
+    }
+    return () => list
+  })
+}
 export function useProject(ed: Editor, notify: (text: string) => void) {
   const mode = ref<Mode>('design')
   const project = ref<Project>()
@@ -22,31 +50,80 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
   const changed = computed(
     () => project.value?.sources.filter((f) => f.original !== f.text).length ?? 0
   )
+  const recent = shallowRef<Recent[]>([])
+  const current = shallowRef<Recent>()
+  const initial = (async () => {
+    const list = await storedDraft<Recent[]>(indexKey)
+    if (list) recent.value = list
+    else {
+      const old = await storedDraft<Project>(legacyKey)
+      if (old)
+        recent.value = await updateDraft(
+          {
+            key: legacyKey,
+            name: old.entry,
+            updated: Date.now(),
+            vue: !!old.vue,
+            changed: old.sources.filter((f) => f.text !== f.original).length
+          },
+          old
+        )
+    }
+  })().catch(() => notify('无法读取本地草稿，请下载 ZIP 保留修改'))
   let timer: number,
     revision = 0
   let queue = Promise.resolve()
-  const storageKey = 'web-v1'
-  function schedule() {
-    if (!project.value) return
-    const id = ++revision
-    saved.value = '保存中…'
+  function save() {
     clearTimeout(timer)
-    timer = window.setTimeout(() => {
-      queue = queue
-        .then(async () => {
-          if (id !== revision || !project.value) return
-          const snapshot = structuredClone(toRaw(project.value))
-          await storedDraft(storageKey, snapshot)
-          if (id === revision) saved.value = '网页已保存到本地'
-        })
-        .catch(() => {
-          if (id === revision) saved.value = '未保存，请下载 ZIP'
-        })
-    }, 350)
+    const id = revision
+    queue = queue
+      .then(async () => {
+        if (id !== revision || !current.value || !project.value) return
+        const item = { ...current.value, updated: Date.now(), changed: changed.value }
+        recent.value = await updateDraft(item, structuredClone(toRaw(project.value)))
+        if (id === revision) saved.value = savedLabel
+      })
+      .catch(() => {
+        if (id === revision) saved.value = '未保存，请下载 ZIP'
+      })
+    return queue
   }
-  watch(project, schedule, { deep: true })
+  watch(
+    project,
+    () => {
+      if (!project.value) return
+      revision++
+      saved.value = '保存中…'
+      clearTimeout(timer)
+      timer = window.setTimeout(save, 350)
+    },
+    { deep: true }
+  )
   onUnmounted(() => clearTimeout(timer))
-  type Action = File[] | 'generate' | 'blank' | 'example' | 'vue'
+  async function remove(item: Recent) {
+    if (loading.value || !confirm('删除「' + item.name + '」的本地草稿？未导出的修改将丢失。'))
+      return
+    loading.value = true
+    try {
+      if (current.value?.key === item.key) {
+        clearTimeout(timer)
+        revision++
+        await queue
+      }
+      recent.value = await updateDraft(item)
+      if (current.value?.key === item.key) {
+        mode.value = 'design'
+        project.value = undefined
+        current.value = undefined
+        urls.value = new Map()
+        saved.value = ''
+      }
+    } catch {
+      notify('删除失败，请检查本地存储')
+    } finally {
+      loading.value = false
+    }
+  }
   let pending: { next: Mode; action: Action } | undefined
   async function open(next: Mode, action?: Action) {
     if (loading.value) {
@@ -59,28 +136,55 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
     }
     loading.value = true
     try {
-      const previous =
-        project.value ??
-        (await storedDraft<Project>(storageKey).catch(() => {
-          notify('无法读取网页草稿，请下载 ZIP 保留修改')
-          return undefined
-        }))
-      if (
-        previous &&
-        action &&
-        !window.confirm('这会替换当前网页草稿。请先下载需要保留的网页 ZIP。设计稿不会改变。')
-      )
-        return
-      let result: Project
-      if (Array.isArray(action)) result = await importProject(action)
-      else if (action === 'blank') result = blankProject()
-      else if (action === 'vue') result = await (await import('./sample')).vueExample()
-      else if (action === 'example') {
-        const { example } = await import('./sample')
-        result = example()
-      } else if (!action && previous) result = previous
-      else result = await fromDesign(ed)
-      urls.value = await assetUrls(result.assets)
+      await initial
+      const target = action ?? recent.value[0]
+      let result: Project, name: string
+      let key = ''
+      if (Array.isArray(target)) {
+        result = await importProject(target)
+        name =
+          target[0].webkitRelativePath?.split('/')[0] ||
+          (target.length === 1 ? target[0].name : result.entry)
+      } else if (typeof target === 'object') {
+        if (current.value?.key === target.key) {
+          mode.value = next
+          return
+        }
+        const draft = await storedDraft<Project>(target.key)
+        if (!draft) throw Error('未找到此草稿，请重新导入')
+        result = draft
+        name = target.name
+        key = target.key
+      } else if (target === 'blank') {
+        result = blankProject()
+        name = '新建网页'
+      } else if (target === 'vue') {
+        result = await (await import('./sample')).vueExample()
+        name = 'Vue Trails'
+      } else if (target === 'example') {
+        result = (await import('./sample')).example()
+        name = 'Aurora'
+      } else {
+        result = await fromDesign(ed)
+        name = '来自设计稿'
+      }
+      const assets = await assetUrls(result.assets)
+      if (project.value && saved.value !== savedLabel) {
+        await save()
+        if (
+          saved.value !== savedLabel &&
+          !confirm('当前项目尚未保存。继续切换会丢失未导出的修改，仍要切换？')
+        )
+          return
+      }
+      current.value = {
+        key: key || 'web-' + crypto.getRandomValues(new Uint32Array(4)).join('-'),
+        name,
+        updated: Date.now(),
+        changed: 0,
+        vue: !!result.vue
+      }
+      urls.value = assets
       project.value = result
       version.value++
       mode.value = next
@@ -96,5 +200,19 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
   function exportWeb() {
     if (project.value) downloadProject(project.value)
   }
-  return { mode, web, open, project, saved, loading, changed, urls, version, exportWeb }
+  return {
+    mode,
+    web,
+    open,
+    project,
+    saved,
+    loading,
+    changed,
+    urls,
+    version,
+    exportWeb,
+    recent,
+    current,
+    remove
+  }
 }

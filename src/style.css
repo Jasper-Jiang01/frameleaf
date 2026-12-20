@@ -718,21 +718,23 @@ kbd {
 .designResources button {
   flex: none;
 }
-@media (max-width: 1150px) {
+@media (max-width: 1380px) {
   .fileActions .outline span {
     display: none;
   }
   .projectLabel {
     max-width: 14vw;
   }
+}
+@media (max-width: 1150px) {
+  .mainHead .brand strong {
+    display: none;
+  }
   .modebar button {
     padding: 0 9px;
   }
 }
 @media (max-width: 940px) {
-  .mainHead .brand strong {
-    display: none;
-  }
   .mainHead .fileActions button {
     padding: 0 8px;
   }
@@ -769,16 +771,92 @@ kbd {
     width: 23px;
   }
 }
-@media (max-width: 1290px) {
-  .mainHead .fileActions .outline span {
-    display: none;
-  }
-}
 @media (max-width: 465px) {
-  .mainHead .brand {
-    display: none;
-  }
   .mainHead .fileActions button {
     padding: 0 4px;
+  }
+}
+.launchProject {
+  background: var(--tint);
+  color: var(--purple);
+  margin: 12px 12px 0;
+  min-height: 36px;
+}
+.projectHub {
+  width: min(560px, 94vw);
+  max-height: 84vh;
+  border: 0;
+  border-radius: 16px;
+  padding: 24px;
+  color: inherit;
+}
+.projectHub::backdrop {
+  background: #18133352;
+}
+.hubHead,
+.recentItem,
+.hubActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hubHead {
+  font-size: 19px;
+  justify-content: space-between;
+}
+.hubActions {
+  flex-wrap: wrap;
+}
+.projectHub h4 {
+  margin: 24px 0 10px;
+}
+.projectHub p,
+.recentItem small {
+  color: #666b7d;
+  line-height: 1.6;
+}
+.recentItem {
+  border-bottom: 1px solid var(--line);
+  padding: 6px 0;
+}
+.recentItem button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.recentItem strong {
+  max-width: 95%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recentItem small {
+  margin-left: auto;
+}
+@media (max-width: 780px) {
+  .mainHead .projectLabel {
+    display: none;
+  }
+  .mainHead .modebar button {
+    padding: 0 6px;
+  }
+}
+@media (max-width: 530px) {
+  .mainHead .brand {
+    padding: 0;
+  }
+  .mainHead .brand svg,
+  .mainHead .fileActions button[title='导入项目文件夹'] {
+    display: none;
+  }
+  .mainHead .modebar button {
+    padding: 0 4px;
+  }
+}
+@media (max-width: 365px) {
+  .mainHead .fileActions button:nth-of-type(2) {
+    display: none;
+  }
+  .mainHead .modebar button {
+    padding: 0 2px;
   }
 }
