@@ -38,6 +38,15 @@ import {
 import { diffLines } from 'diff'
 import { strToU8 } from 'fflate'
 import SourceEditor from './SourceEditor.vue'
+import StyleInspector from './StyleInspector.vue'
+import {
+  readStyles,
+  stylePatch,
+  type Fields,
+  type Property,
+  type Scope,
+  type Patch
+} from './styleSource'
 import { filename, isHtml, source, type Project } from './project'
 import { buildPage, type Layer } from './render'
 import { download } from '../files'
@@ -122,7 +131,7 @@ const webStyle = computed(() => ({
 }))
 const selection = ref('0')
 const layer = computed(() => frame.value.layers.find((n) => n.id === selection.value))
-const details = ref<[string, string][]>([])
+const fields = shallowRef<Fields>()
 const bounds = ref<{ left: number; top: number; width: number; height: number }>()
 const changesOpen = ref(false)
 const changesDialog = ref<HTMLDialogElement>()
@@ -219,9 +228,18 @@ function refresh() {
   clearTimeout(debounce)
   try {
     const page = buildPage(project, props.urls)
-    if (page.srcdoc !== frame.value.srcdoc) ready.value = false
+    if (page.srcdoc !== frame.value.srcdoc) {
+      cancelPreview()
+      const win = iframe.value?.contentWindow
+      if (win && ready.value) scrollPosition = { x: win.scrollX, y: win.scrollY }
+      ready.value = false
+    }
     frame.value = page
     if (!layer.value) selection.value = page.layers[0]?.id ?? ''
+    if (!layer.value) {
+      fields.value = undefined
+      bounds.value = undefined
+    }
     if (ready.value) measure()
   } catch {
     emit('notice', '预览暂时无法更新，请检查 HTML 或 CSS')
@@ -286,32 +304,92 @@ function currentNode() {
     '[data-fl-node="' + selection.value + '"]'
   )
 }
+let restore: undefined | (() => void)
+let scrollPosition = { x: 0, y: 0 }
+function cancelPreview() {
+  if (!restore) return
+  restore()
+  restore = undefined
+  measure()
+}
+function previewStyle(name: Property, value: string) {
+  const el = currentNode()
+  if (!ready.value || !el) return
+  if (!restore) {
+    const previous = el.getAttribute('style')
+    restore = () => {
+      if (previous === null) el.removeAttribute('style')
+      else el.setAttribute('style', previous)
+    }
+  }
+  el.style.setProperty(name, value, 'important')
+  measure()
+}
 function measure() {
   const target = currentNode()
-  const win = iframe.value?.contentWindow
-  if (!ready.value || !target || !win) {
-    details.value = []
-    bounds.value = undefined
+  if (!ready.value || !target) return
+  const rect = target.getBoundingClientRect()
+  bounds.value = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+  if (!restore) fields.value = readStyles(target, frame.value.styles, project)
+}
+async function locate(name?: Property) {
+  const item = layer.value
+  if (!item) return
+  const field = name ? fields.value?.[name] : undefined
+  const rule = field?.block
+  if (!rule || rule.inline !== undefined) {
+    await select(item)
     return
   }
-  const rect = target.getBoundingClientRect()
-  const s = win.getComputedStyle(target)
-  bounds.value = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
-  details.value = [
-    ['布局', s.display],
-    ['定位', s.position],
-    ['圆角', s.borderRadius],
-    ['填充', s.backgroundColor],
-    ['文字', s.color],
-    ['字号', s.fontSize],
-    ['内边距', s.padding],
-    ['间距', s.gap]
-  ]
+  openFile(rule.path)
+  await nextTick()
+  editor.value?.locate(
+    field.entry?.start ?? rule.start,
+    field.entry?.end ?? rule.start + rule.selector.length
+  )
+}
+async function applyPatch(patch: Patch) {
+  const { path, from, to, insert } = patch
+  const file = project.sources.find((f) => f.path === path)
+  if (
+    !ready.value ||
+    !file ||
+    project.sources.some((f) => f.text !== frame.value.sources.get(f.path))
+  ) {
+    emit('notice', '正在刷新预览，请稍后再试')
+    return
+  }
+  const before = file.text
+  openFile(path)
+  await nextTick()
+  if (active.value !== file || file.text !== before) return
+  editor.value?.apply(from, to, insert)
+  refresh()
+}
+function changeStyle(name: Property, value: string, scope: Scope) {
+  if (!layer.value || !fields.value) return
+  const field = fields.value[name]
+  try {
+    void applyPatch(stylePatch(project, layer.value, name, value, field, scope))
+  } catch (e) {
+    emit('notice', (e as Error).message)
+  }
+}
+function changeText(value: string) {
+  const text = layer.value?.text
+  if (!text || value === text.value) return
+  void applyPatch({
+    path: project.entry,
+    from: text.from,
+    to: text.to,
+    insert: value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  })
 }
 function loaded() {
   const doc = iframe.value?.contentDocument
   if (!doc || doc.URL !== 'about:srcdoc') return
   ready.value = true
+  doc.defaultView?.scrollTo(scrollPosition.x, scrollPosition.y)
   doc.addEventListener('scroll', measure, true)
   doc.addEventListener('pointerout', () => requestAnimationFrame(measure))
   doc.addEventListener('pointerover', () => requestAnimationFrame(measure))
@@ -330,10 +408,15 @@ function loaded() {
   void doc.fonts.ready.then(measure)
 }
 async function select(item: Layer, scroll = true) {
+  cancelPreview()
   selection.value = item.id
   if (scroll) currentNode()?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   measure()
-  if (innerWidth > 1080) right.value = true
+  if (split.value) {
+    inspecting.value = true
+    right.value = true
+    if (narrow.matches) left.value = false
+  }
   openFile(project.entry)
   await nextTick()
   layerList.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
@@ -587,38 +670,20 @@ const outline = computed(() => {
           <span class="chosen"><ScanLine />设计属性</span
           ><button @click="emit('mode', 'code')"><CodeXml />代码</button>
         </div>
-        <div class="propertyScroll" v-if="layer && bounds">
-          <section>
-            <div class="elementName">
-              <CodeXml /><strong>{{ layer.name }}</strong
-              ><small>只读</small>
-            </div>
-            <button class="jump" @click="select(layer)">
-              {{ filename(project.entry) }} · 第 {{ layer.line }} 行 <ArrowUpRight />
-            </button>
-          </section>
-          <section>
-            <h4>实际尺寸</h4>
-            <div class="metrics">
-              <span>W　{{ Math.round(bounds.width) }}</span
-              ><span>H　{{ Math.round(bounds.height) }}</span>
-            </div>
-          </section>
-          <section>
-            <h4>计算样式</h4>
-            <button
-              class="pair"
-              v-for="[label, value] in details"
-              :key="label"
-              @click="copy(value)"
-              :title="'复制 ' + value"
-            >
-              <span>{{ label }}</span><i
-                v-if="['文字', '填充'].includes(label)"
-                :style="{ background: value }"
-              /><span>{{ value }}</span>
-            </button>
-          </section>
+        <div class="propertyScroll" v-if="layer && fields && bounds">
+          <StyleInspector
+            :layer="layer"
+            :fields="fields"
+            :entry="project.entry"
+            :size="bounds"
+            :ready="ready"
+            @history="(redo) => (redo ? editor?.forward() : editor?.back())"
+            @change="changeStyle"
+            @text="changeText"
+            @locate="locate"
+            @preview="previewStyle"
+            @cancel="cancelPreview"
+          />
         </div>
         <p v-else class="muted">在网页画布中选择元素查看尺寸与样式。</p>
         <div class="bottomControl">

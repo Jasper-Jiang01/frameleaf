@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { basicSetup } from 'codemirror'
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
-import { indentWithTab, undo, redo } from '@codemirror/commands'
+import { indentWithTab, undo, redo, isolateHistory } from '@codemirror/commands'
 import { html } from '@codemirror/lang-html'
 import { css } from '@codemirror/lang-css'
 import { oneDark } from '@codemirror/theme-one-dark'
@@ -63,17 +63,38 @@ watch(
   }
 )
 onUnmounted(() => view?.destroy())
-function locate(from: number, to: number) {
+// The HTML and CSS parsers use original offsets. CodeMirror counts CRLF as one character.
+function offset(i: number) {
+  return props.file.text.slice(0, i).replace(/\r\n?/g, '\n').length
+}
+function locate(start: number, stop: number) {
+  const from = offset(start),
+    to = offset(stop)
   if (to > view.state.doc.length) return
   view.dispatch({
     selection: { anchor: from, head: to },
     effects: EditorView.scrollIntoView(from, { y: 'center' })
   })
 }
+function apply(start: number, stop: number, raw: string) {
+  const from = offset(start),
+    to = offset(stop),
+    insert = raw.replace(/\r\n?/g, '\n')
+  if (from < 0 || from > to || to > view.state.doc.length)
+    throw Error('源码位置已变化，请重新选中元素')
+  const end = from + insert.length
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from, head: end },
+    effects: EditorView.scrollIntoView(from, { y: 'center' }),
+    annotations: isolateHistory.of('full')
+  })
+}
 function reset() {
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: props.file.original } })
 }
 defineExpose({
+  apply,
   locate,
   reset,
   invalidate: (path: string) => states.delete(path),

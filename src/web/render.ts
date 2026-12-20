@@ -5,6 +5,7 @@ import {
   defaultTreeAdapter as tree,
   type DefaultTreeAdapterMap
 } from 'parse5'
+import { styleIndex, markerReset } from './styleSource'
 import type { Project } from './project'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
 
@@ -16,6 +17,8 @@ export interface Layer {
   tag: string
   from: number
   to: number
+  inline?: { from: number; to: number; css: string }
+  text?: { from: number; to: number; value: string }
   line: number
 }
 const policy =
@@ -30,6 +33,7 @@ export function buildPage(project: Project, urls: Map<string, string>) {
   const sources = new Map(project.sources.map((f) => [f.path, f.text]))
   const html = sources.get(path) ?? ''
   const doc = parse(html, { sourceCodeLocationInfo: true })
+  const styles = styleIndex()
   const layers: Layer[] = []
   const missing = new Set<string>()
   const used = new Set<string>()
@@ -68,7 +72,7 @@ export function buildPage(project: Project, urls: Map<string, string>) {
         )
           return ''
         used.add(name)
-        return css(sources.get(name)!, name, [...parents, name])
+        return css(styles.annotate(sources.get(name)!, name, 0), name, [...parents, name])
       })
       .replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (_, quote, ref: string) => {
         const result = asset(ref.trim(), base)
@@ -99,13 +103,23 @@ export function buildPage(project: Project, urls: Map<string, string>) {
         used.add(file)
         node.tagName = node.nodeName = 'style'
         node.attrs = node.attrs.filter((a) => a.name === 'media')
-        tree.insertText(node, css(sources.get(file)!, file, [file]))
+        tree.insertText(node, css(styles.annotate(sources.get(file)!, file, 0), file, [file]))
         continue
       }
       if (tag === 'style') {
-        for (const c of node.childNodes) if ('value' in c) c.value = css(c.value, path)
+        const loc = node.sourceCodeLocation
+        if (loc?.startTag && loc.endTag) {
+          const start = loc.startTag.endOffset
+          const raw = html.slice(start, loc.endTag.startOffset)
+          for (const c of node.childNodes)
+            if ('value' in c) c.value = css(styles.annotate(raw, path, start), path)
+        }
         continue
       }
+      const inlineLoc = node.sourceCodeLocation?.attrs?.style
+      const inline = inlineLoc
+        ? { from: inlineLoc.startOffset, to: inlineLoc.endOffset, css: attr('style') }
+        : undefined
       node.attrs = node.attrs.filter(
         (a) =>
           !/^on|^(data-fl-node|srcset|action|formaction|target|ping|autofocus|is|srcdoc|nonce)$/i.test(
@@ -121,7 +135,7 @@ export function buildPage(project: Project, urls: Map<string, string>) {
         ) {
           a.value = tag === 'a' && !a.value.startsWith('#') ? '' : asset(a.value, path)
         }
-        if (a.name === 'style') a.value = css(a.value, path)
+        if (a.name === 'style') a.value = css(styles.annotate(a.value, path, 0, true), path)
       }
       node.attrs = node.attrs.filter(
         (a) => !['src', 'href', 'poster'].includes(a.name) || !!a.value
@@ -135,7 +149,24 @@ export function buildPage(project: Project, urls: Map<string, string>) {
           : attr('class')
             ? '.' + attr('class').trim().split(/\s+/)[0]
             : tag
+        const only = node.childNodes.length === 1 ? node.childNodes[0] : undefined
+        let text: Layer['text']
+        if (!['textarea', 'title', 'iframe', 'xmp'].includes(tag)) {
+          if (only && 'value' in only && only.sourceCodeLocation)
+            text = {
+              from: only.sourceCodeLocation.startOffset,
+              to: only.sourceCodeLocation.endOffset,
+              value: only.value
+            }
+          else if (
+            !node.childNodes.length &&
+            node.sourceCodeLocation?.endTag?.startOffset === loc.endOffset
+          )
+            text = { from: loc.endOffset, to: loc.endOffset, value: '' }
+        }
         layers.push({
+          inline,
+          text,
           id,
           depth,
           name,
@@ -150,12 +181,12 @@ export function buildPage(project: Project, urls: Map<string, string>) {
     }
   }
   visit(doc, 0)
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>@font-face{font-family:Inter;src:url("${inter}");font-weight:100 900}</style>`
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>@font-face{font-family:Inter;src:url("${inter}");font-weight:100 900}${markerReset}</style>`
   const root = doc.childNodes.find((c) => 'tagName' in c && c.tagName === 'html') as ElementNode
   const header = root.childNodes.find((c) => 'tagName' in c && c.tagName === 'head') as ElementNode
   const meta = parseFragment(header, head, {})
   for (const tag of meta.childNodes) tag.parentNode = header
   header.childNodes.unshift(...meta.childNodes)
   const srcdoc = '<!doctype html>' + serialize(doc).replace(/^<!doctype html>/i, '')
-  return { srcdoc, layers, missing: [...missing], used }
+  return { srcdoc, styles, sources, layers, missing: [...missing], used }
 }
