@@ -1,0 +1,151 @@
+.layerTools {
+  padding: 6px 10px 9px;
+}
+.layerTools .treeHead,
+.layerTools .layerSearch,
+.outlineList .treeRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.layerTools .treeHead {
+  color: #71778c;
+  margin-bottom: 6px;
+}
+.layerTools .treeHead button {
+  padding: 0 6px;
+  gap: 3px;
+  font-weight: 550;
+  transition:
+    background 0.16s var(--ease-ui),
+    color 0.16s var(--ease-ui),
+    transform 0.12s var(--ease-ui);
+}
+.layerTools .treeHead button:active {
+  transform: scale(0.97);
+}
+.layerTools .treeHead strong {
+  padding-left: 5px;
+}
+.layerTools .treeHead button[aria-pressed='true'] {
+  color: var(--purple);
+  background: var(--tint);
+}
+.layerTools .treeHead small {
+  margin-right: auto;
+}
+.layerTools .layerSearch {
+  padding: 0 8px;
+  background: var(--wash);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #787e91;
+}
+.layerTools .layerSearch:hover {
+  border-color: var(--line-strong);
+}
+.layerTools .layerSearch:focus-within {
+  border-color: var(--purple);
+  background: white;
+  box-shadow: 0 0 0 2px rgba(99, 91, 255, 0.14);
+}
+.layerTools .layerSearch input {
+  height: 28px;
+  flex: 1;
+  outline: 0;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.layerTools .layerSearch button {
+  padding: 0;
+}
+.outlineList {
+  flex: 1.5;
+  overflow: auto;
+  min-height: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 1px 8px 12px;
+}
+.outlineInner {
+  animation: flTabEnter 0.16s var(--ease-ui) both;
+}
+.outlineList p {
+  padding: 12px 5px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.outlineList .treeRow {
+  position: relative;
+  height: 28px;
+  border-radius: 6px;
+  padding-right: 6px;
+  cursor: pointer;
+  color: #3f4354;
+  font-size: 12px;
+}
+.outlineList .treeRow:hover,
+.outlineList .linked {
+  background: #f3f1ff;
+}
+.outlineList .treeRow.selected {
+  background: #ede9ff;
+  color: #5939cf;
+  font-weight: 600;
+}
+.outlineList .treeRow:focus-visible {
+  outline: 1px solid var(--purple);
+  outline-offset: -1px;
+}
+.outlineList .treeRow span,
+.outlineList .treeRow small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.outlineList .treeRow small {
+  margin-left: auto;
+  max-width: 40%;
+  color: #8186a0;
+  font-size: 10px;
+}
+.outlineList .treeRow svg,
+.layerTools .layerSearch svg,
+.layerTools .treeHead svg {
+  width: 14px;
+  height: 14px;
+}
+.outlineList .treeRow svg {
+  color: #7e859c;
+}
+.outlineList .treeRow .diamond,
+.outlineList .selected svg {
+  color: var(--purple);
+}
+.outlineList .disclose,
+.outlineList .treeRow i {
+  flex: none;
+  padding: 0;
+  width: 16px;
+  min-height: 21px;
+}
+.outlineList .ancestor {
+  color: #8b90a2;
+}
+.layerTools .scopeChip {
+  width: 100%;
+  margin-bottom: 6px;
+  background: var(--tint);
+  color: var(--purple);
+  font-size: 12px;
+  justify-content: flex-start;
+}
+.layerTools .scopeChip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-right: auto;
+}
+.layerTools .scopeChip svg {
+  width: 14px;
+}

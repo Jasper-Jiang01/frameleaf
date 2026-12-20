@@ -6,7 +6,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "playwright test",
     "format": "prettier --write src tests *.ts index.html",
@@ -33,6 +33,7 @@
     "diff": "9.0.0",
     "es-module-lexer": "3.0.6",
     "fflate": "0.8.4",
+    "lucide-react": "^1.94.0",
     "parse5": "8.1.1",
     "pinia": "3.0.4",
     "postcss": "8.5.35",
@@ -45,6 +46,9 @@
   "devDependencies": {
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "@vitejs/plugin-vue": "6.1.2",
     "prettier": "3.10.3",
     "typescript": "6.0.3",

@@ -2,6 +2,7 @@ import { build, defineConfig, type Plugin } from 'vite'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import vue from '@vitejs/plugin-vue'
+import react from '@vitejs/plugin-react'
 import { openPencil } from '@open-pencil/core/node/vite'
 
 const require = createRequire(import.meta.url)
@@ -66,7 +67,7 @@ export { React, jsxRuntime, ReactDOMClient }`
 }
 
 export default defineConfig({
-  plugins: [vue(), openPencil(), reactRuntime()],
+  plugins: [react(), vue(), openPencil(), reactRuntime()],
   // Discover lazy editor/runtime dependencies before the first project import.
   optimizeDeps: {
     include: [

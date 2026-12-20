@@ -1,0 +1,2188 @@
+import {
+  forwardRef,
+  Fragment,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type PointerEvent
+} from 'react'
+import {
+  CodeXml,
+  Component,
+  Focus,
+  ChevronLeft,
+  FileCode2,
+  FilePlus2,
+  FileType2,
+  FolderOpen,
+  Search,
+  Folder,
+  Image as Picture,
+  Layers,
+  Boxes,
+  Monitor,
+  Tablet,
+  Smartphone,
+  Columns2,
+  Rows2,
+  Undo2,
+  Redo2,
+  PanelLeft,
+  PanelRight,
+  Scan,
+  ScanLine,
+  Check,
+  ChevronRight,
+  ChevronDown,
+  MousePointer2,
+  Download,
+  FileDiff,
+  RotateCcw,
+  ArrowLeft,
+  SquareArrowOutUpRight,
+  TriangleAlert,
+  Plus,
+  Copy,
+  Sparkles
+} from 'lucide-react'
+import { diffLines } from 'diff'
+import { strToU8 } from 'fflate'
+import { projectHistory, type EditNote } from '../../web/history'
+import { propertyLabel } from '../../web/inspectorGroups'
+import {
+  ancestors,
+  indexLayers,
+  layerTitle,
+  restoreSelection,
+  templateKey,
+  type Row
+} from '../../web/layers'
+import {
+  applyStylePair,
+  readStyles,
+  stylePatch,
+  type Fields,
+  type Property,
+  type Scope,
+  type Patch
+} from '../../web/styleSource'
+import {
+  filename,
+  importProject,
+  isHtml,
+  isReact,
+  isVue,
+  language,
+  source,
+  type Project
+} from '../../web/project'
+import { hasTailwind } from '../../web/tailwindSource'
+import { diagnoseProject } from '../../web/diagnose'
+import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../../web/deliver'
+import { buildAiPrompt, type CheckItem } from '../../web/aiHandoff'
+import { applyProjectSync, planProjectSync } from '../../web/mergeProject'
+import { buildPage, type Layer, type VueSnapshot } from '../../web/render'
+import { download } from '../../files'
+import type { Mode, ProjectAction } from './useProject'
+import { useCanvasPick } from './useCanvasPick'
+import { LayerTree, type LayerTreeHandle } from '../layers/LayerTree'
+import { StyleInspector } from '../inspector/StyleInspector'
+import type { SourceEditorHandle } from './SourceEditor'
+import { ChangesDialog } from '../delivery/ChangesDialog'
+import { AiHandoffDialog } from '../ai/AiHandoffDialog'
+import { SyncDialog, type MergeChoice, type SyncState } from '../sync/SyncDialog'
+import '../../web/studio.css'
+
+const SourceEditor = lazy(() =>
+  import('./SourceEditor').then((m) => ({ default: m.SourceEditor }))
+)
+
+export interface StudioHandle {
+  run: () => void
+  compare: () => void
+  showFiles: (tab: 'files' | 'assets' | 'layers') => void
+}
+
+const devices = [
+  ['Desktop', Monitor, 1440, 900],
+  ['Tablet', Tablet, 768, 1024],
+  ['Mobile', Smartphone, 390, 844]
+] as const
+
+type VueBuild = Awaited<ReturnType<typeof import('../../web/vuePreview').buildVue>>
+type PreviewDeps = import('../../web/vuePreview').PreviewDeps
+
+export const Studio = forwardRef<
+  StudioHandle,
+  {
+    project: Project
+    mode: Mode
+    urls: Map<string, string>
+    saved: string
+    changed: number
+    onTouch: () => void
+    onNotice: (message: string) => void
+    onFolder: () => void
+    onExport: () => void
+    onRefreshAssets: () => void
+    onOpen: (action: ProjectAction) => void
+    onMode: (mode: Mode) => void
+    onCompare: (html: string) => void
+  }
+>(function Studio(
+  {
+    project,
+    mode,
+    urls,
+    saved,
+    changed,
+    onTouch,
+    onNotice,
+    onFolder,
+    onExport,
+    onRefreshAssets,
+    onOpen,
+    onMode,
+    onCompare
+  },
+  ref
+) {
+  const app = project.vue ?? project.react
+  const framework = project.vue ? 'Vue 3' : project.react ? 'React' : ''
+  const visual = mode === 'visual'
+  const split = mode === 'split'
+  const canvas = visual || split
+
+  const historyRef = useRef<ReturnType<typeof projectHistory> | null>(null)
+  if (!historyRef.current) historyRef.current = projectHistory(project)
+  const { past, future, write: rawWrite, step } = historyRef.current
+
+  const [, setLocalTick] = useState(0)
+  const bump = useCallback(() => {
+    setLocalTick((t) => t + 1)
+    onTouch()
+  }, [onTouch])
+
+  const write = useCallback(
+    (file: Project['sources'][number], text: string, note?: EditNote, batch?: number) => {
+      rawWrite(file, text, note, batch)
+      bump()
+    },
+    [rawWrite, bump]
+  )
+
+  const active =
+    project.sources.find((f) => f.path === project.active) ?? project.sources[0]!
+
+  const editorRef = useRef<SourceEditorHandle>(null)
+  const pendingRangeRef = useRef<{ path: string; from: number; to: number } | undefined>(undefined)
+
+  const highlight = useCallback(
+    (from: number, to: number) => {
+      if (editorRef.current) editorRef.current.locate(from, to)
+      else pendingRangeRef.current = { path: project.active, from, to }
+    },
+    [project]
+  )
+
+  useEffect(() => {
+    if (!visual && editorRef.current && pendingRangeRef.current) {
+      const range = pendingRangeRef.current
+      pendingRangeRef.current = undefined
+      if (range.path === project.active) editorRef.current.locate(range.from, range.to)
+    }
+  })
+
+  const [position, setPosition] = useState('行 1 · 列 1')
+  const [left, setLeft] = useState(() => window.innerWidth > 800)
+  const [right, setRight] = useState(() => window.innerWidth > 1080)
+  const [side, setSide] = useState<'files' | 'layers' | 'assets'>(visual ? 'layers' : 'files')
+
+  useEffect(() => {
+    setSide(visual ? 'layers' : 'files')
+  }, [visual])
+
+  const [vertical, setVertical] = useState(true)
+  const [fraction, setFraction] = useState(0.56)
+  const narrowRef = useRef<MediaQueryList | null>(null)
+  if (!narrowRef.current) narrowRef.current = window.matchMedia('(max-width: 800px)')
+
+  useEffect(() => {
+    const mq = narrowRef.current!
+    const onChange = () => {
+      setLeft(!mq.matches)
+      if (mq.matches) {
+        setRight(false)
+        setVertical(true)
+        setFraction(0.56)
+      }
+    }
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  function togglePane(which: 'left' | 'right') {
+    const mq = narrowRef.current!
+    if (which === 'left') {
+      setLeft((prev) => {
+        const next = !prev
+        if (mq.matches && next) setRight(false)
+        return next
+      })
+    } else {
+      setRight((prev) => {
+        const next = !prev
+        if (mq.matches && next) setLeft(false)
+        return next
+      })
+    }
+  }
+
+  const centerRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const modalRef = useRef<HTMLDialogElement>(null)
+  const runtimeRef = useRef<HTMLIFrameElement>(null)
+  const trailElRef = useRef<HTMLElement>(null)
+  const layerListRef = useRef<LayerTreeHandle>(null)
+  const fileTabsRef = useRef<HTMLDivElement>(null)
+  const fileListRef = useRef<HTMLDivElement>(null)
+  const depInputRef = useRef<HTMLInputElement>(null)
+  const syncInputRef = useRef<HTMLInputElement>(null)
+
+  const [running, setRunning] = useState(false)
+  const [inspecting, setInspecting] = useState(true)
+  const [autoFit, setAutoFit] = useState(true)
+  const [dragging, setDragging] = useState(false)
+  const [frame, setFrame] = useState(() => buildPage(project, urls))
+  const [ready, setReady] = useState(false)
+  const [problem, setProblem] = useState('')
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  const [selection, setSelection] = useState('0')
+  const [ownerFocus, setOwnerFocus] = useState('')
+  const [fields, setFields] = useState<Fields>()
+  const [bounds, setBounds] = useState<{ left: number; top: number; width: number; height: number }>()
+  const [peerBounds, setPeerBounds] = useState<
+    { left: number; top: number; width: number; height: number }[]
+  >([])
+  const [activeScope, setActiveScope] = useState<Scope>('auto')
+
+  const [trusted, setTrusted] = useState(false)
+  const [building, setBuilding] = useState(false)
+  const [compiled, setCompiled] = useState<VueBuild>()
+  const [deps, setDeps] = useState<PreviewDeps>(() => new Map())
+  const [route, setRoute] = useState('/')
+
+  const [changesOpen, setChangesOpen] = useState(false)
+  const [summary, setSummary] = useState(false)
+  const [excludedEdits, setExcludedEdits] = useState<Set<number>>(() => new Set())
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiGoal, setAiGoal] = useState('')
+  const [newCheckText, setNewCheckText] = useState('')
+  const [checks, setChecks] = useState<CheckItem[]>([
+    { id: 'empty', label: '空状态 / 初始状态显示正常', done: false },
+    { id: 'interact', label: '交互操作后状态与文案更新正确', done: false },
+    { id: 'mobile', label: '手机端（390px）布局无溢出', done: false }
+  ])
+  const [syncState, setSyncState] = useState<
+    (SyncState & { incoming: Project }) | undefined
+  >()
+
+  const [opened, setOpened] = useState<Set<string>>(() => new Set([project.active]))
+  const [filter, setFilter] = useState('')
+  const [folders, setFolders] = useState<Set<string>>(() => new Set())
+
+  // Mirror frequently-read state in refs for async/event callbacks.
+  const readyRef = useRef(ready)
+  readyRef.current = ready
+  const buildingRef = useRef(building)
+  buildingRef.current = building
+  const problemRef = useRef(problem)
+  problemRef.current = problem
+  const inspectingRef = useRef(inspecting)
+  inspectingRef.current = inspecting
+  const frameRef = useRef(frame)
+  frameRef.current = frame
+  const selectionRef = useRef(selection)
+  selectionRef.current = selection
+  const activeScopeRef = useRef(activeScope)
+  activeScopeRef.current = activeScope
+  const compiledRef = useRef(compiled)
+  compiledRef.current = compiled
+  const trustedRef = useRef(trusted)
+  trustedRef.current = trusted
+  const depsRef = useRef(deps)
+  depsRef.current = deps
+  const routeRef = useRef(route)
+  routeRef.current = route
+  const urlsRef = useRef(urls)
+  urlsRef.current = urls
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const boundsRef = useRef(bounds)
+  boundsRef.current = bounds
+  const fieldsRef = useRef(fields)
+  fieldsRef.current = fields
+  const canvasRef = useRef(canvas)
+  canvasRef.current = canvas
+  const visualRef = useRef(visual)
+  visualRef.current = visual
+
+  const restoreRef = useRef<(() => void) | undefined>(undefined)
+  const scrollPositionRef = useRef({ x: 0, y: 0 })
+  const nestedScrollRef = useRef<{ id: string; x: number; y: number }[]>([])
+  const previousRuntimeRef = useRef('')
+  const generationRef = useRef(0)
+  const timeoutRef = useRef<number | undefined>(undefined)
+  const debounceRef = useRef<number | undefined>(undefined)
+  const resizeStateRef = useRef<
+    | {
+        axis: 'e' | 's' | 'se'
+        startX: number
+        startY: number
+        startW: number
+        startH: number
+        nextW?: number
+        nextH?: number
+      }
+    | undefined
+  >(undefined)
+
+  const tailwind = hasTailwind(project)
+  const report = useMemo(() => diagnoseProject(project, new Set(deps.keys())), [project, deps])
+
+  const zoom = autoFit
+    ? Math.min(
+        1,
+        Math.max(0.01, (size.width - 40) / project.width),
+        Math.max(0.01, (size.height - 32) / project.height)
+      )
+    : 1
+
+  const scaleBox: CSSProperties = {
+    width: project.width * zoom + 'px',
+    height: project.height * zoom + 'px'
+  }
+  const webStyle: CSSProperties = {
+    width: project.width + 'px',
+    height: project.height + 'px',
+    transform: `scale(${zoom})`
+  }
+
+  const index = useMemo(() => indexLayers(frame.layers), [frame.layers])
+  const layer = index.elements.get(selection)?.layer
+  const layerRef = useRef(layer)
+  layerRef.current = layer
+
+  const trail = useMemo(
+    () => ancestors(index.elements.get(selection)).map((row) => row.layer),
+    [index, selection]
+  )
+  const componentTrail = useMemo(
+    () => ancestors(index.components.get(layer?.owners?.at(-1)?.id ?? '')),
+    [index, layer]
+  )
+  const owner =
+    componentTrail.find((row) => row.id === ownerFocus) ?? componentTrail.at(-1)
+  const instances = useMemo(
+    () => (layer ? (index.repeats.get(templateKey(layer)) ?? []) : []),
+    [index, layer]
+  )
+  const instancesRef = useRef(instances)
+  instancesRef.current = instances
+  const instance = layer ? instances.indexOf(layer) : -1
+
+  const selectRef = useRef<
+    (item: Layer, scroll?: boolean, componentId?: string, reveal?: boolean) => void
+  >(() => {})
+
+  const {
+    attach,
+    hover,
+    hovered,
+    measureHover,
+    hoverStyle,
+    hoverBounds,
+    panelRef,
+    menu,
+    menuKey,
+    choose,
+    rectStyle,
+    dismiss,
+    node
+  } = useCanvasPick(
+    iframeRef,
+    index,
+    selection,
+    canvas && ready && inspecting && !problem,
+    zoom,
+    (item, scroll) => selectRef.current(item, scroll)
+  )
+
+  const currentNode = useCallback(() => node(selectionRef.current), [node])
+
+  const measure = useCallback(() => {
+    measureHover()
+    const target = currentNode()
+    if (!readyRef.current || !target || (app && !inspectingRef.current)) return
+    const rect = target.getBoundingClientRect()
+    const nextBounds = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    boundsRef.current = nextBounds
+    setBounds(nextBounds)
+    let currentFields = fieldsRef.current
+    if (!restoreRef.current) {
+      currentFields = readStyles(target, frameRef.current.styles, project)
+      fieldsRef.current = currentFields
+      setFields(currentFields)
+    }
+    const peers: { left: number; top: number; width: number; height: number }[] = []
+    const seen = new Set<Element>([target])
+    for (const inst of instancesRef.current) {
+      if (inst.id === selectionRef.current) continue
+      const el = node(inst.id)
+      if (el && !seen.has(el)) {
+        seen.add(el)
+        const r = el.getBoundingClientRect()
+        if (r.width && r.height)
+          peers.push({ left: r.left, top: r.top, width: r.width, height: r.height })
+      }
+    }
+    if (activeScopeRef.current === 'rule' && currentFields) {
+      const doc = target.ownerDocument
+      const rule = currentFields.width.block ?? currentFields['border-radius'].block
+      if (rule && rule.inline === undefined) {
+        const sel = rule.scopeId ? rule.selector + '[' + rule.scopeId + ']' : rule.selector
+        try {
+          for (const el of doc.querySelectorAll(sel)) {
+            if (seen.has(el)) continue
+            seen.add(el)
+            const r = el.getBoundingClientRect()
+            if (r.width && r.height)
+              peers.push({ left: r.left, top: r.top, width: r.width, height: r.height })
+          }
+        } catch {
+          /* ignore complex selector */
+        }
+      }
+    }
+    setPeerBounds(peers)
+  }, [app, currentNode, measureHover, node, project])
+
+  const cancelPreview = useCallback(() => {
+    if (!restoreRef.current) return
+    restoreRef.current()
+    restoreRef.current = undefined
+    measure()
+  }, [measure])
+
+  const previewStyle = useCallback(
+    (name: Property, value: string) => {
+      const el = currentNode()
+      if (!readyRef.current || !el || buildingRef.current || problemRef.current) return
+      if (!restoreRef.current) {
+        const previous = el.getAttribute('style')
+        restoreRef.current = () => {
+          if (previous === null) el.removeAttribute('style')
+          else el.setAttribute('style', previous)
+        }
+      }
+      el.style.setProperty(name, value, 'important')
+      measure()
+    },
+    [currentNode, measure]
+  )
+
+  const updateFrame = useCallback(
+    (snapshot?: VueSnapshot) => {
+      const page = buildPage(project, urlsRef.current, snapshot)
+      if (page.srcdoc !== frameRef.current.srcdoc) {
+        cancelPreview()
+        const win = iframeRef.current?.contentWindow
+        if (win && readyRef.current) {
+          scrollPositionRef.current = { x: win.scrollX, y: win.scrollY }
+          nestedScrollRef.current = []
+          for (let el = currentNode()?.parentElement; el; el = el.parentElement) {
+            const id = el.getAttribute('data-fl-node')
+            if (id && (el.scrollLeft || el.scrollTop))
+              nestedScrollRef.current.push({ id, x: el.scrollLeft, y: el.scrollTop })
+          }
+        }
+        readyRef.current = false
+        setReady(false)
+      }
+      const previous = layerRef.current
+      const runtimeKey = snapshot ? (compiledRef.current?.nonce ?? '') : ''
+      const sameRuntime = !!runtimeKey && runtimeKey === previousRuntimeRef.current
+      const restored =
+        previous && restoreSelection(previous, frameRef.current.layers, page.layers, sameRuntime)
+      const clearSelection =
+        sameRuntime && !restored && (!selectionRef.current || !!previous?.runtimeId)
+      if (!restored || restored.id !== previous?.id) nestedScrollRef.current = []
+      if (runtimeKey !== previousRuntimeRef.current) setOwnerFocus('')
+      previousRuntimeRef.current = runtimeKey
+      frameRef.current = page
+      setFrame(page)
+      const nextSel = restored?.id ?? (clearSelection ? '' : (page.layers[0]?.id ?? ''))
+      selectionRef.current = nextSel
+      setSelection(nextSel)
+      if (!nextSel) {
+        fieldsRef.current = undefined
+        boundsRef.current = undefined
+        setFields(undefined)
+        setBounds(undefined)
+      }
+      if (readyRef.current) requestAnimationFrame(measure)
+    },
+    [cancelPreview, currentNode, measure, project]
+  )
+
+  const compile = useCallback(async () => {
+    if (!app || !trustedRef.current) return
+    const previous = problemRef.current || buildingRef.current ? undefined : compiledRef.current
+    const current = ++generationRef.current
+    window.clearTimeout(timeoutRef.current)
+    buildingRef.current = true
+    problemRef.current = ''
+    setBuilding(true)
+    setProblem('')
+    try {
+      const result = project.vue
+        ? await (
+            await import('../../web/vuePreview')
+          ).buildVue(project, urlsRef.current, routeRef.current, depsRef.current)
+        : await (
+            await import('../../web/reactPreview')
+          ).buildReact(project, urlsRef.current, depsRef.current)
+      if (current !== generationRef.current) return
+      const win = runtimeRef.current?.contentWindow
+      if (
+        previous &&
+        win &&
+        result.start === previous.start &&
+        Object.keys(previous.imports).length === Object.keys(result.imports).length &&
+        Object.entries(result.imports).every(
+          ([key, code]) => key === 'vue-router' || previous.imports[key] === code
+        )
+      ) {
+        const kept = { ...result, nonce: previous.nonce, srcdoc: previous.srcdoc }
+        compiledRef.current = kept
+        setCompiled(kept)
+        win.postMessage({ css: result.cssText, token: previous.nonce }, '*')
+      } else {
+        compiledRef.current = result
+        setCompiled(result)
+      }
+      timeoutRef.current = window.setTimeout(() => {
+        buildingRef.current = false
+        problemRef.current = framework + ' 应用未能在 12 秒内启动，请检查入口或切换组件'
+        setBuilding(false)
+        setProblem(problemRef.current)
+      }, 12000)
+    } catch (err) {
+      if (current !== generationRef.current) return
+      buildingRef.current = false
+      problemRef.current = String(err instanceof Error ? err.message : err).slice(0, 650)
+      setBuilding(false)
+      setProblem(problemRef.current)
+    }
+  }, [app, framework, project])
+
+  const refresh = useCallback(() => {
+    window.clearTimeout(debounceRef.current)
+    if (app) {
+      void compile()
+      return
+    }
+    try {
+      updateFrame()
+    } catch {
+      onNotice('预览暂时无法更新，请检查 HTML 或 CSS')
+    }
+  }, [app, compile, onNotice, updateFrame])
+
+  const openFile = useCallback(
+    (path: string) => {
+      if (app) {
+        setFilter((prev) =>
+          !path.toLowerCase().includes(prev.trim().toLowerCase()) ? '' : prev
+        )
+        setFolders((prev) => {
+          let changedDir = false
+          for (const dir of prev) {
+            if (path.startsWith(dir + '/')) {
+              changedDir = true
+              break
+            }
+          }
+          if (!changedDir) return prev
+          const next = new Set(prev)
+          for (const dir of next) if (path.startsWith(dir + '/')) next.delete(dir)
+          return next
+        })
+        requestAnimationFrame(() => {
+          fileListRef.current?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
+        })
+      }
+      setOpened((prev) => {
+        if (prev.has(path)) return prev
+        const next = new Set(prev)
+        next.add(path)
+        return next
+      })
+      project.active = path
+      bump()
+      if (!app && isHtml(path) && path !== project.entry) {
+        project.entry = path
+        selectionRef.current = '0'
+        setSelection('0')
+        refresh()
+      }
+    },
+    [app, bump, project, refresh]
+  )
+
+  const select = useCallback(
+    (item: Layer, scroll = true, componentId = '', reveal = true) => {
+      cancelPreview()
+      setOwnerFocus(componentId)
+      selectionRef.current = item.id
+      setSelection(item.id)
+      const returning = canvasRef.current && !inspectingRef.current
+      if (canvasRef.current) {
+        inspectingRef.current = true
+        setInspecting(true)
+        setRight(true)
+        if (narrowRef.current?.matches) setLeft(false)
+      }
+      openFile(item.path ?? project.entry)
+      const finish = () => {
+        if (scroll) currentNode()?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        measure()
+        requestAnimationFrame(() => {
+          if (reveal) layerListRef.current?.reveal(true)
+          highlight(item.from, item.to)
+        })
+      }
+      if (returning) requestAnimationFrame(finish)
+      else finish()
+    },
+    [cancelPreview, currentNode, highlight, measure, openFile, project]
+  )
+  selectRef.current = select
+
+  const previewApp = useCallback(() => {
+    previousRuntimeRef.current = ''
+    setOwnerFocus('')
+    trustedRef.current = true
+    setTrusted(true)
+    if (app) openFile(app.component || project.entry)
+    selectionRef.current = '0'
+    setSelection('0')
+    routeRef.current = '/'
+    setRoute('/')
+    inspectingRef.current = true
+    setInspecting(true)
+    refresh()
+  }, [app, openFile, project, refresh])
+
+  // Receive rendered HTML snapshot from sandboxed Vue/React runtime iframe.
+  useEffect(() => {
+    if (!app) return
+    const receive = (event: MessageEvent) => {
+      const bundle = compiledRef.current
+      if (
+        problemRef.current ||
+        !bundle ||
+        !runtimeRef.current ||
+        event.source !== runtimeRef.current.contentWindow ||
+        event.origin !== 'null' ||
+        event.data?.token !== bundle.nonce
+      )
+        return
+      const { body, error, route: path } = event.data
+      window.clearTimeout(timeoutRef.current)
+      buildingRef.current = false
+      setBuilding(false)
+      if (typeof error === 'string') {
+        problemRef.current = error.slice(0, 500)
+        setProblem(problemRef.current)
+        return
+      }
+      if (typeof body !== 'string' || body.length > 16000000) {
+        problemRef.current = '预览内容过大'
+        setProblem(problemRef.current)
+        return
+      }
+      if (typeof path === 'string' && path.startsWith('/') && path.length <= 2048) {
+        routeRef.current = path
+        setRoute(path)
+      }
+      try {
+        updateFrame({ ...bundle, html: bundle.sheet + '<body>' + body + '</body>' })
+      } catch {
+        problemRef.current = '无法解析渲染结果'
+        setProblem(problemRef.current)
+      }
+    }
+    window.addEventListener('message', receive)
+    return () => {
+      generationRef.current++
+      window.clearTimeout(timeoutRef.current)
+      window.removeEventListener('message', receive)
+    }
+  }, [app, updateFrame])
+
+  // Refresh canvas when asset URLs change (e.g. live image sync).
+  const firstUrlsRef = useRef(true)
+  useEffect(() => {
+    if (firstUrlsRef.current) {
+      firstUrlsRef.current = false
+      return
+    }
+    if (!app || trustedRef.current) refresh()
+  }, [urls, app, refresh])
+
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      setSize({ width: entry.contentRect.width, height: entry.contentRect.height })
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    requestAnimationFrame(measure)
+  }, [project.width, project.height, mode, inspecting, measure])
+
+  useEffect(() => {
+    dismiss()
+  }, [left, inspecting, dismiss])
+
+  useEffect(() => {
+    if (trailElRef.current) trailElRef.current.scrollLeft = trailElRef.current.scrollWidth
+  }, [selection, canvas])
+
+  useEffect(() => {
+    fileTabsRef.current
+      ?.querySelector('.current')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [project.active])
+
+  useEffect(() => {
+    if (running && modalRef.current && !modalRef.current.open) modalRef.current.showModal()
+  }, [running])
+
+  useEffect(() => {
+    return () => window.clearTimeout(debounceRef.current)
+  }, [])
+
+  const showFiles = useCallback((tab: 'files' | 'assets' | 'layers') => {
+    setSide(tab)
+    setLeft(true)
+  }, [])
+
+  const saveFile = useCallback(() => {
+    const currentFile =
+      project.sources.find((f) => f.path === project.active) ?? project.sources[0]!
+    download(filename(project.active), strToU8(currentFile.text))
+  }, [project])
+
+  const history = useCallback(
+    (redo = false) => {
+      cancelPreview()
+      try {
+        const range = step(redo)
+        if (!range) return
+        bump()
+        openFile(range.path)
+        refresh()
+        requestAnimationFrame(() => highlight(range.start, range.end))
+      } catch (err) {
+        onNotice((err as Error).message)
+      }
+    },
+    [bump, cancelPreview, highlight, onNotice, openFile, refresh, step]
+  )
+
+  const shortcut = useCallback(
+    (e: KeyboardEvent) => {
+      if (
+        modeRef.current === 'design' ||
+        !(e.metaKey || e.ctrlKey) ||
+        e.altKey ||
+        e.isComposing ||
+        document.querySelector('dialog[open]')
+      )
+        return
+      const key = e.key.toLowerCase()
+      if (
+        key === 'f' &&
+        e.shiftKey &&
+        canvasRef.current &&
+        !(e.target as HTMLElement)?.closest?.('.cm-editor')
+      ) {
+        e.preventDefault()
+        showFiles('layers')
+        if (narrowRef.current?.matches) setRight(false)
+        requestAnimationFrame(() => layerListRef.current?.find())
+      } else if (key === 's') {
+        e.preventDefault()
+        if (visualRef.current) {
+          if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+          onExport()
+        } else saveFile()
+      } else if (
+        (key === 'z' || key === 'y') &&
+        !(e.target as HTMLElement)?.closest?.('input,textarea,select')
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
+        history(e.shiftKey || key === 'y')
+      }
+    },
+    [history, onExport, saveFile, showFiles]
+  )
+
+  useEffect(() => {
+    window.addEventListener('keydown', shortcut, true)
+    return () => window.removeEventListener('keydown', shortcut, true)
+  }, [shortcut])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      run() {
+        if (app && (!compiledRef.current || problemRef.current || buildingRef.current)) {
+          onNotice('请先启用 ' + framework + ' 预览')
+          return
+        }
+        if (!app) refresh()
+        setRunning(true)
+      },
+      compare() {
+        if (app && (!compiledRef.current || buildingRef.current || problemRef.current)) {
+          onNotice('请先启用 ' + framework + ' 预览')
+          return
+        }
+        if (!app) refresh()
+        onCompare(frameRef.current.srcdoc)
+      },
+      showFiles
+    }),
+    [app, framework, onCompare, onNotice, refresh, showFiles]
+  )
+
+  function loaded() {
+    const doc = iframeRef.current?.contentDocument
+    if (!doc || doc.URL !== 'about:srcdoc') return
+    readyRef.current = true
+    setReady(true)
+    doc.defaultView?.scrollTo(scrollPositionRef.current.x, scrollPositionRef.current.y)
+    for (const { id, x, y } of nestedScrollRef.current) node(id)?.scrollTo(x, y)
+    nestedScrollRef.current = []
+    doc.addEventListener('keydown', shortcut, true)
+    doc.addEventListener('scroll', measure, true)
+    doc.addEventListener('load', measure, true)
+    doc.addEventListener('transitionend', measure, true)
+    doc.addEventListener('pointerout', () => requestAnimationFrame(measure))
+    doc.addEventListener('pointerover', () => requestAnimationFrame(measure))
+    attach(doc)
+    measure()
+    void doc.fonts.ready.then(measure)
+  }
+
+  function applyPatch(patch: Patch, note: EditNote) {
+    const { path, from, to, insert } = patch
+    const file = project.sources.find((f) => f.path === path)
+    if (
+      !readyRef.current ||
+      buildingRef.current ||
+      problemRef.current ||
+      !file ||
+      project.sources.some((f) => f.text !== frameRef.current.sources.get(f.path))
+    ) {
+      onNotice('正在刷新预览，请稍后再试')
+      return
+    }
+    if (from < 0 || to < from || to > file.text.length) {
+      onNotice('源码位置已变化，请重新选中元素')
+      return
+    }
+    write(file, file.text.slice(0, from) + insert + file.text.slice(to), note)
+    openFile(path)
+    refresh()
+    requestAnimationFrame(() => highlight(from, from + insert.length))
+  }
+
+  function changeStyle(name: Property, value: string, scope: Scope) {
+    const curLayer = layerRef.current
+    const curFields = fieldsRef.current
+    if (!curLayer || !curFields) return
+    if (scope === 'isolate' && (curLayer.instances ?? 1) > 1) {
+      onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或独立样式区分。')
+      return
+    }
+    const field = curFields[name]
+    if (curLayer.bound && currentNode()?.style.getPropertyValue(name)) {
+      onNotice('此属性由动态样式控制，请在模板或脚本中修改绑定')
+      return
+    }
+    try {
+      applyPatch(stylePatch(project, curLayer, name, value, field, scope), {
+        target: layerTitle(curLayer),
+        label: propertyLabel(name),
+        before: field.css || field.computed,
+        after: value
+      })
+    } catch (e) {
+      onNotice((e as Error).message)
+    }
+  }
+
+  function changeText(value: string) {
+    const item = layerRef.current
+    const text = item?.text
+    if (!item || !text || value === text.value) return
+    if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
+      onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或条件逻辑区分。')
+      return
+    }
+    applyPatch(
+      {
+        path: item.path ?? project.entry,
+        from: text.from,
+        to: text.to,
+        insert: value
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('{{', project.vue ? '&#123;&#123;' : '{{')
+          .replaceAll('{', project.react ? '&#123;' : '{')
+          .replaceAll('}', project.react ? '&#125;' : '}')
+      },
+      { target: layerTitle(item), label: '文本', before: text.value, after: value }
+    )
+  }
+
+  function locate(name?: Property) {
+    if (visual) onMode('split')
+    const item = layerRef.current
+    if (!item) return
+    const field = name ? fieldsRef.current?.[name] : undefined
+    const rule = field?.block
+    if (!rule || rule.inline !== undefined) {
+      select(item)
+      return
+    }
+    openFile(rule.path)
+    requestAnimationFrame(() =>
+      highlight(field.entry?.start ?? rule.start, field.entry?.end ?? rule.start + rule.selector.length)
+    )
+  }
+
+  function startResize(axis: 'e' | 's' | 'se', e: PointerEvent<HTMLSpanElement>) {
+    if (!boundsRef.current || !readyRef.current || buildingRef.current || problemRef.current) return
+    if (activeScopeRef.current === 'isolate' && (layerRef.current?.instances ?? 1) > 1) {
+      onNotice('无法单独隔离共享模板中的单个实例，已停止写入。')
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    resizeStateRef.current = {
+      axis,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: boundsRef.current.width,
+      startH: boundsRef.current.height
+    }
+  }
+
+  function moveResize(e: PointerEvent<HTMLSpanElement>) {
+    const st = resizeStateRef.current
+    if (!st) return
+    if (!currentNode()) return
+    const dx = (e.clientX - st.startX) / zoom
+    const dy = (e.clientY - st.startY) / zoom
+    if (st.axis === 'e' || st.axis === 'se') {
+      const w = Math.max(8, Math.round(st.startW + dx))
+      st.nextW = w
+      previewStyle('width', w + 'px')
+    }
+    if (st.axis === 's' || st.axis === 'se') {
+      const h = Math.max(8, Math.round(st.startH + dy))
+      st.nextH = h
+      previewStyle('height', h + 'px')
+    }
+  }
+
+  function endResize() {
+    const st = resizeStateRef.current
+    if (!st) return
+    const { nextW, nextH } = st
+    resizeStateRef.current = undefined
+    cancelPreview()
+    const curLayer = layerRef.current
+    const curFields = fieldsRef.current
+    if (!curLayer || !curFields) return
+    const edits: [Property, string][] = []
+    if (nextW !== undefined && nextW !== Math.round(boundsRef.current?.width ?? 0))
+      edits.push(['width', nextW + 'px'])
+    if (nextH !== undefined && nextH !== Math.round(boundsRef.current?.height ?? 0))
+      edits.push(['height', nextH + 'px'])
+    if (!edits.length) return
+    if (edits.length === 1) {
+      changeStyle(edits[0][0], edits[0][1], activeScopeRef.current)
+      return
+    }
+    try {
+      const updates = applyStylePair(
+        project,
+        curLayer,
+        edits[0],
+        edits[1],
+        curFields,
+        activeScopeRef.current
+      )
+      if (!updates.length) {
+        onNotice('无法同时修改宽和高，已取消本次拖拽')
+        return
+      }
+      const batchId = updates.length > 1 ? Date.now() : undefined
+      for (let i = 0; i < updates.length; i++) {
+        const u = updates[i]
+        const file = project.sources.find((f) => f.path === u.path)
+        if (!file) continue
+        write(
+          file,
+          u.text,
+          {
+            target: layerTitle(curLayer),
+            label: updates.length === 1 ? '尺寸' : propertyLabel(edits[i][0]),
+            before:
+              updates.length === 1
+                ? Math.round(boundsRef.current?.width ?? 0) +
+                  '×' +
+                  Math.round(boundsRef.current?.height ?? 0)
+                : curFields[edits[i][0]].css || curFields[edits[i][0]].computed,
+            after: updates.length === 1 ? edits[0][1] + ' × ' + edits[1][1] : edits[i][1]
+          },
+          batchId
+        )
+      }
+      openFile(updates[0].path)
+      refresh()
+    } catch (err) {
+      onNotice((err as Error).message)
+    }
+  }
+
+  function preset(w: number, h: number) {
+    project.width = w
+    project.height = h
+    setAutoFit(true)
+    bump()
+  }
+
+  function dimension(el: HTMLInputElement, key: 'width' | 'height') {
+    project[key] = Math.max(100, Math.min(3840, Math.round(el.valueAsNumber || project[key])))
+    el.value = String(project[key])
+    bump()
+  }
+
+  function adjust(value: number) {
+    setFraction(Math.min(0.8, Math.max(0.2, value)))
+  }
+
+  function grab(e: PointerEvent<HTMLDivElement>) {
+    setDragging(true)
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+
+  function drag(e: PointerEvent<HTMLDivElement>) {
+    if (!dragging || !centerRef.current) return
+    const r = centerRef.current.getBoundingClientRect()
+    adjust(vertical ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width)
+  }
+
+  function editCode(text: string) {
+    write(active, text)
+    window.clearTimeout(debounceRef.current)
+    debounceRef.current = window.setTimeout(refresh, 160)
+  }
+
+  function createFile() {
+    const name = window
+      .prompt(
+        project.vue
+          ? '新建 Vue、JS、TS、JSON 或 CSS 文件'
+          : project.react
+            ? '新建 React TSX/JSX、JS、TS、JSON 或 CSS 文件'
+            : '新建 HTML 或 CSS 文件，如 styles/theme.css',
+        project.vue
+          ? 'src/components/NewCard.vue'
+          : project.react
+            ? 'src/components/NewCard.tsx'
+            : 'new.css'
+      )
+      ?.trim()
+    if (!name) return
+    if (
+      !/^[\p{L}\d_. -]+(?:\/[\p{L}\d_. -]+)*$/iu.test(name) ||
+      !(app ? /\.(vue|[cm]?[jt]sx?|json|css|html?)$/i : /\.(css|html?)$/i).test(name) ||
+      name.split('/').some((n) => ['.', '..', '__proto__'].includes(n)) ||
+      project.sources.some((f) => f.path === name)
+    ) {
+      onNotice(app ? '请填写有效且不重复的源码文件名' : '请填写不重复的 HTML 或 CSS 文件名')
+      return
+    }
+    const file = source(name, '', true)
+    file.text = isVue(name)
+      ? '<template>\n  <section>New component</section>\n</template>\n\n<style scoped>\nsection { padding: 16px; }\n</style>\n'
+      : isReact(name)
+        ? 'export default function NewCard() {\n  return <section>New component</section>\n}\n'
+        : /\.json$/.test(name)
+          ? '{}'
+          : isHtml(name)
+            ? '<!doctype html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n'
+            : '/* ' + name + ' */\n'
+    setFolders(new Set())
+    project.sources.push(file)
+    openFile(name)
+    refresh()
+  }
+
+  function addLink() {
+    const page = project.sources.find((f) => f.path === project.entry)!
+    const path =
+      '../'.repeat(project.entry.split('/').length - 1) +
+      active.path.split('/').map(encodeURIComponent).join('/')
+    const link = '<link rel="stylesheet" href="' + path + '">'
+    write(
+      page,
+      /<\/head\s*>/i.test(page.text)
+        ? page.text.replace(/<\/head\s*>/i, (m) => '  ' + link + '\n' + m)
+        : link + '\n' + page.text
+    )
+    refresh()
+  }
+
+  async function loadDependencies(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    try {
+      if (file.size > 20 * 1024 * 1024) throw Error()
+      const data = JSON.parse(await file.text())
+      if (data.format !== 'frameleaf-deps-v1') throw Error()
+      const packages = new Map<string, { js: string; css: string }>(Object.entries(data.modules))
+      if (
+        !packages.size ||
+        [...packages.values()].some((d) => typeof d.js !== 'string' || typeof d.css !== 'string')
+      )
+        throw Error()
+      if (
+        !window.confirm(
+          '预览将运行以下依赖的代码。请仅加载可信的本地打包结果。\n' +
+            [...packages.keys()].join('、')
+        )
+      )
+        return
+      depsRef.current = packages
+      setDeps(packages)
+      refresh()
+    } catch {
+      onNotice('请选择由 npm run vue:deps 生成的依赖文件，最大 20 MB')
+    }
+  }
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      onNotice('已复制')
+    } catch {
+      onNotice('剪贴板不可用')
+    }
+  }
+
+  function resetActive() {
+    if (confirm('恢复当前文件到打开时的内容？此操作可撤销。')) {
+      write(active, active.original)
+      refresh()
+    }
+  }
+
+  function closeTab(path: string) {
+    if (opened.size === 1) return
+    const next = new Set(opened)
+    next.delete(path)
+    setOpened(next)
+    if (path === project.active) openFile([...next].at(-1)!)
+  }
+
+  function toggleFolder(path: string) {
+    setFolders((prev) => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  function showChanges() {
+    setExcludedEdits(new Set())
+    setSummary(visual)
+    setChangesOpen(true)
+  }
+
+  function showFile(path: string) {
+    if (visual) onMode('split')
+    openFile(path)
+    setChangesOpen(false)
+  }
+
+  function toggleEdit(idx: number) {
+    setExcludedEdits((prev) => {
+      const next = new Set(prev)
+      if (next.has(idx)) next.delete(idx)
+      else next.add(idx)
+      return next
+    })
+  }
+
+  const selective = buildSelectiveTexts(project, past, excludedEdits)
+
+  function exportPatch() {
+    if (selective.conflicts.length) {
+      onNotice(selective.conflicts[0])
+      return
+    }
+    const patch = createUnifiedPatch(project, selective.texts)
+    if (!patch.trim()) {
+      onNotice('请至少保留一项有效修改后再导出补丁')
+      return
+    }
+    download('frameleaf-changes.patch', strToU8(patch))
+  }
+
+  function copySummary() {
+    void copy(createDeliverySummary(project, past, excludedEdits))
+  }
+
+  const changes = project.sources
+    .filter((f) => f.text !== f.original)
+    .map((f) => ({
+      path: f.path,
+      parts: summary ? undefined : diffLines(f.original, f.text, { timeout: 100 }),
+      steps: summary
+        ? past.map((edit, idx) => ({ edit, index: idx })).filter(({ edit }) => edit.path === f.path)
+        : []
+    }))
+
+  const aiPrompt = buildAiPrompt({
+    project,
+    layer,
+    componentPath: componentTrail.map((r) => r.title),
+    fields,
+    route,
+    goal: aiGoal,
+    checks
+  })
+
+  function addCheck() {
+    const label = newCheckText.trim()
+    if (!label) return
+    setChecks((prev) => [...prev, { id: 'c-' + Date.now(), label, done: false }])
+    setNewCheckText('')
+  }
+
+  async function copyAiPrompt() {
+    await copy(aiPrompt)
+    onNotice('已复制结构化上下文，可粘贴给 Codex 或编程助手')
+  }
+
+  async function loadSyncFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = event.target.files ? Array.from(event.target.files) : []
+    event.target.value = ''
+    if (!files.length) return
+    try {
+      const incoming = await importProject(files)
+      const plan = planProjectSync(project, incoming)
+      const choices: Record<string, MergeChoice> = {}
+      for (const c of plan.conflicts) choices[c.id] = 'incoming'
+      setSyncState({ incoming, plan, choices })
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : '无法读取新版工程文件')
+    }
+  }
+
+  function confirmSync() {
+    if (!syncState) return
+    const { incoming, plan, choices } = syncState
+    applyProjectSync(project, incoming, choices)
+    const validPaths = new Set(project.sources.map((f) => f.path))
+    const nextOpened = new Set([...opened].filter((p) => validPaths.has(p)))
+    if (!validPaths.has(project.entry) && project.sources.length) {
+      project.entry = project.sources[0].path
+    }
+    if (!validPaths.has(project.active) && project.sources.length) {
+      project.active = validPaths.has(project.entry) ? project.entry : project.sources[0].path
+    }
+    if (project.active) nextOpened.add(project.active)
+    setOpened(nextOpened)
+    past.length = 0
+    future.length = 0
+    setExcludedEdits(new Set())
+    setSyncState(undefined)
+    bump()
+    onRefreshAssets()
+    requestAnimationFrame(() => refresh())
+    onNotice(
+      `已同步新版基线（自动合并 ${plan.autoMergedCount} 个文件，删除 ${plan.deletedCount} 个，处理 ${plan.conflicts.length} 处冲突）`
+    )
+  }
+
+  function stepInstance(by: number) {
+    const count = instances.length
+    if (count) select(instances[(instance + by + count) % count])
+  }
+
+  function focusComponent() {
+    if (!owner) return
+    showFiles('layers')
+    if (narrowRef.current?.matches) setRight(false)
+    requestAnimationFrame(() => layerListRef.current?.focusComponent(owner))
+  }
+
+  const tabs = app
+    ? Array.from(opened)
+        .map((path) => project.sources.find((f) => f.path === path))
+        .filter((f): f is Project['sources'][number] => !!f)
+    : project.sources
+
+  const components = project.sources.filter((f) =>
+    project.vue ? isVue(f.path) : project.react ? isReact(f.path) : false
+  )
+
+  const fileRows = (() => {
+    const rows: { path: string; folder: boolean; depth: number }[] = []
+    const seen = new Set<string>()
+    for (const file of [...project.sources].sort((a, b) => a.path.localeCompare(b.path))) {
+      if (!file.path.toLowerCase().includes(filter.trim().toLowerCase())) continue
+      const parts = file.path.split('/')
+      for (let depth = 0; depth < parts.length; depth++) {
+        const path = parts.slice(0, depth + 1).join('/')
+        if (!seen.has(path)) {
+          rows.push({ path, folder: depth < parts.length - 1, depth })
+          seen.add(path)
+        }
+        if (!filter && folders.has(path)) break
+      }
+    }
+    return rows
+  })()
+
+  const outline = bounds ? rectStyle(bounds) : undefined
+
+  return (
+    <div className={'studio' + (visual ? ' visual' : '')}>
+      <div className="workbody">
+        {left && (
+          <aside className="navigator">
+            <div className="railTabs">
+              <button className={side === 'layers' ? 'chosen' : undefined} onClick={() => setSide('layers')}>
+                <Layers />
+                图层
+              </button>
+              <button className={side === 'files' ? 'chosen' : undefined} onClick={() => setSide('files')}>
+                <Folder />
+                文件
+              </button>
+              <button className={side === 'assets' ? 'chosen' : undefined} onClick={() => setSide('assets')}>
+                <Boxes />
+                资源
+              </button>
+            </div>
+            {side === 'files' && (
+              <>
+                <div className="fileTools">
+                  <strong>
+                    {project.vue ? 'Vue 工程' : project.react ? 'React 工程' : '网页文件'}
+                  </strong>
+                  {!visual && (
+                    <button title="新建源码文件" onClick={createFile}>
+                      <Plus />
+                    </button>
+                  )}
+                  <button title="导入文件夹" onClick={onFolder}>
+                    <FolderOpen />
+                  </button>
+                </div>
+                {app && (
+                  <label className="findFile">
+                    <Search />
+                    <input
+                      type="search"
+                      aria-label="搜索工程文件"
+                      placeholder="搜索工程文件"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setFilter('')
+                      }}
+                    />
+                  </label>
+                )}
+                <div className="treeList" ref={fileListRef}>
+                  {!fileRows.length && <p className="muted">没有匹配的文件</p>}
+                  {fileRows.map((row) => (
+                    <button
+                      key={row.path}
+                      title={
+                        visual && !row.folder && (app || !isHtml(row.path))
+                          ? '在分屏中查看 ' + row.path
+                          : row.path
+                      }
+                      className={'treeRow' + (project.active === row.path ? ' selected' : '')}
+                      style={{ paddingLeft: 10 + row.depth * 15 }}
+                      onClick={() =>
+                        row.folder
+                          ? toggleFolder(row.path)
+                          : visual && (app || !isHtml(row.path))
+                            ? showFile(row.path)
+                            : openFile(row.path)
+                      }
+                    >
+                      {row.folder ? (
+                        <>
+                          {!filter && folders.has(row.path) ? <ChevronRight /> : <ChevronDown />}
+                          <Folder />
+                        </>
+                      ) : isVue(row.path) || isReact(row.path) ? (
+                        <CodeXml className="vueIcon" />
+                      ) : isHtml(row.path) ? (
+                        <FileCode2 className="htmlIcon" />
+                      ) : (
+                        <FileType2 className="cssIcon" />
+                      )}{' '}
+                      <span>{filename(row.path)}</span>
+                      {project.sources.find(
+                        (f) => f.path === row.path && f.text !== f.original
+                      ) && <i className="dot" />}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {side === 'assets' && (
+              <div className="treeList resources">
+                {!project.assets.length && (
+                  <p>暂无本地资源。导入文件夹可保留图片和字体的相对路径。</p>
+                )}
+                {project.assets.map((asset) => (
+                  <button
+                    className="treeRow"
+                    key={asset.path}
+                    title={'复制路径 ' + asset.path}
+                    onClick={() => void copy(asset.path)}
+                  >
+                    {urls.has(asset.path) && !asset.path.match(/\.(woff2?|ttf|otf)$/i) ? (
+                      <img src={urls.get(asset.path)} alt="" />
+                    ) : (
+                      <Picture />
+                    )}
+                    <span>{filename(asset.path)}</span>
+                    <Copy />
+                  </button>
+                ))}
+              </div>
+            )}
+            <LayerTree
+              ref={layerListRef}
+              index={index}
+              visual={visual}
+              vueProject={!!app}
+              ready={ready && (!app || trusted)}
+              selected={selection}
+              owner={owner?.id}
+              hovered={hovered?.id}
+              onPick={(row: Row) => select(row.layer, true, row.path ? row.id : '', false)}
+              onHover={hover}
+            />
+            <div className="quick">
+              <button onClick={() => onOpen('example')}>
+                <SquareArrowOutUpRight />
+                响应式示例
+              </button>
+              <button className="vueExample" onClick={() => onOpen('vue')}>
+                <CodeXml />
+                Vue 示例
+              </button>
+              <button className="vueExample" onClick={() => onOpen('react')}>
+                <CodeXml />
+                React
+              </button>
+              <button title="新建网页" onClick={() => onOpen('blank')}>
+                <FilePlus2 />
+                新建网页
+              </button>
+            </div>
+          </aside>
+        )}
+
+        <div
+          className={'center' + (!vertical && split ? ' horizontal' : '') + (dragging ? ' dragging' : '')}
+          ref={centerRef}
+          style={{ '--fraction': fraction * 100 + '%' } as CSSProperties}
+        >
+          <div className="browserPane" style={{ display: canvas ? undefined : 'none' }}>
+            <div className="devices">
+              <button title="切换文件栏" onClick={() => togglePane('left')}>
+                <PanelLeft />
+              </button>
+              {visual && (
+                <div className="visualHistory">
+                  <button title="撤销修改" disabled={!past.length} onClick={() => history()}>
+                    <Undo2 />
+                  </button>
+                  <button title="重做修改" disabled={!future.length} onClick={() => history(true)}>
+                    <Redo2 />
+                  </button>
+                </div>
+              )}
+              <div className="deviceSet">
+                {devices.map(([label, Icon, w, h]) => (
+                  <button
+                    key={label}
+                    title={label}
+                    aria-pressed={project.width === w && project.height === h}
+                    onClick={() => preset(w, h)}
+                  >
+                    <Icon />
+                    <span>{label}</span>
+                  </button>
+                ))}
+                <button
+                  title="在桌面与手机断点间快速切换复核"
+                  onClick={() => (project.width <= 760 ? preset(1440, 900) : preset(390, 844))}
+                >
+                  {project.width <= 760 ? '⇄ 桌面' : '⇄ 手机'}
+                </button>
+              </div>
+              <div className="dimensions">
+                <input
+                  key={'w:' + project.width}
+                  aria-label="视口宽度"
+                  type="number"
+                  defaultValue={project.width}
+                  onBlur={(e) => dimension(e.target, 'width')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                />
+                ×
+                <input
+                  key={'h:' + project.height}
+                  aria-label="视口高度"
+                  type="number"
+                  defaultValue={project.height}
+                  onBlur={(e) => dimension(e.target, 'height')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                />
+              </div>
+              <button title="适应窗口 / 原始尺寸" onClick={() => setAutoFit((v) => !v)}>
+                <Scan />
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                title="选取网页元素"
+                aria-pressed={inspecting}
+                onClick={() => setInspecting((v) => !v)}
+              >
+                <MousePointer2 />
+              </button>
+              <button title="切换属性栏" onClick={() => togglePane('right')}>
+                <PanelRight />
+              </button>
+            </div>
+
+            {app && (
+              <div className="vueBar">
+                <strong>
+                  <CodeXml /> {framework}
+                </strong>
+                <select
+                  aria-label={(project.vue ? 'Vue' : 'React') + ' 预览入口'}
+                  value={app.component}
+                  onChange={(e) => {
+                    app.component = e.target.value
+                    bump()
+                    if (trusted) previewApp()
+                  }}
+                >
+                  <option value="">应用 · {app.main || project.entry}</option>
+                  {components.map((file) => (
+                    <option key={file.path} value={file.path}>
+                      {file.path}
+                    </option>
+                  ))}
+                </select>
+                {trusted && (
+                  <span title={route}>{building ? '编译中…' : problem ? '预览异常' : route}</span>
+                )}
+                <input
+                  ref={depInputRef}
+                  type="file"
+                  accept=".json"
+                  hidden
+                  onChange={loadDependencies}
+                />
+                <button
+                  className="deps"
+                  title="加载本地预览依赖"
+                  onClick={() => depInputRef.current?.click()}
+                >
+                  <Boxes />
+                  依赖{deps.size || ''}
+                </button>
+                {trusted && (
+                  <button
+                    disabled={!!problem || building}
+                    aria-pressed={!inspecting}
+                    onClick={() => setInspecting((v) => !v)}
+                  >
+                    <MousePointer2 />
+                    {inspecting ? '交互预览' : '返回选取'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="viewArea" ref={viewportRef}>
+              {app && !trusted ? (
+                <div className="vueTrust">
+                  <CodeXml />
+                  <strong>已载入 {project.sources.length} 个源码文件</strong>
+                  <p>
+                    {report.framework} · {report.styling.join(' / ')} ·
+                    预览会在隔离窗口运行项目脚本，请仅运行可信项目。
+                  </p>
+                  <ul className="diagList" aria-label="项目导入诊断">
+                    {report.items.map((item, idx) => (
+                      <li key={idx} className={'diag-' + item.level}>
+                        <b>{item.title}</b>
+                        <span>{item.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <button className="primary" onClick={previewApp}>
+                    信任并预览
+                  </button>
+                </div>
+              ) : app && problem ? (
+                <div className="vueProblem" role="alert">
+                  <strong>{framework} 预览失败</strong>
+                  <p>{problem}</p>
+                  {problem.includes('未提供依赖') && (
+                    <p>
+                      在 Frameleaf 目录运行 npm run vue:deps -- 项目路径 包名，通过上方「依赖」加载生成的
+                      JSON。
+                    </p>
+                  )}
+                  <button onClick={refresh}>重新编译</button>
+                </div>
+              ) : null}
+
+              {app && compiled && (
+                <div
+                  style={{ ...scaleBox, display: !problem ? undefined : 'none' }}
+                  className={'runtimeBox' + (!inspecting && !problem ? ' interactive' : '')}
+                >
+                  <iframe
+                    className="vueRuntime"
+                    key={compiled.nonce}
+                    title={framework + ' 交互预览'}
+                    ref={runtimeRef}
+                    sandbox="allow-scripts"
+                    referrerPolicy="no-referrer"
+                    srcDoc={compiled.srcdoc}
+                    style={webStyle}
+                  />
+                </div>
+              )}
+
+              <div
+                className="livePaper"
+                style={{
+                  ...scaleBox,
+                  display: !app || (trusted && inspecting && !problem) ? undefined : 'none'
+                }}
+              >
+                <iframe
+                  className={app && !ready ? 'waiting' : undefined}
+                  ref={iframeRef}
+                  title="实时网页画布"
+                  sandbox="allow-same-origin"
+                  referrerPolicy="no-referrer"
+                  srcDoc={frame.srcdoc}
+                  style={webStyle}
+                  onLoad={loaded}
+                />
+                {(inspecting && ready ? peerBounds : []).map((peer, idx) => (
+                  <div className="peerMark" key={idx} style={rectStyle(peer)} />
+                ))}
+                {bounds && inspecting && ready && bounds.width > 0 && bounds.height > 0 && (
+                  <div className="mark" style={outline}>
+                    <span
+                      className="resizeHandle e"
+                      data-handle="e"
+                      title="拖动调整宽度"
+                      onPointerDown={(e) => startResize('e', e)}
+                      onPointerMove={moveResize}
+                      onPointerUp={endResize}
+                      onLostPointerCapture={endResize}
+                    />
+                    <span
+                      className="resizeHandle s"
+                      data-handle="s"
+                      title="拖动调整高度"
+                      onPointerDown={(e) => startResize('s', e)}
+                      onPointerMove={moveResize}
+                      onPointerUp={endResize}
+                      onLostPointerCapture={endResize}
+                    />
+                    <span
+                      className="resizeHandle se"
+                      data-handle="se"
+                      title="拖动调整宽高"
+                      onPointerDown={(e) => startResize('se', e)}
+                      onPointerMove={moveResize}
+                      onPointerUp={endResize}
+                      onLostPointerCapture={endResize}
+                    />
+                    {visual && bounds.width * zoom > 68 && (
+                      <span
+                        className={
+                          'sizeBadge' +
+                          ((bounds.top + bounds.height) * zoom + 23 > project.height * zoom
+                            ? ' inside'
+                            : '')
+                        }
+                      >
+                        {Math.round(bounds.width)} × {Math.round(bounds.height)}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {hovered &&
+                  hoverBounds &&
+                  hoverBounds.width > 0 &&
+                  hoverBounds.height > 0 &&
+                  inspecting &&
+                  ready && (
+                    <div className="hoverMark" style={hoverStyle}>
+                      <span className={hoverBounds.top * zoom < 22 ? 'below' : undefined}>
+                        {layerTitle(hovered)}
+                      </span>
+                    </div>
+                  )}
+              </div>
+            </div>
+
+            {canvas && (
+              <nav ref={trailElRef} className="trail" aria-label="图层路径">
+                <Layers />
+                {inspecting && trail.length > 0 && (!app || trusted) ? (
+                  trail.map((item) => (
+                    <Fragment key={item.id}>
+                      <ChevronRight />
+                      <button
+                        title={item.name}
+                        aria-current={item.id === selection ? 'true' : undefined}
+                        onPointerEnter={() => hover(item)}
+                        onPointerLeave={() => hover()}
+                        onClick={() => select(item)}
+                      >
+                        {layerTitle(item)}
+                      </button>
+                    </Fragment>
+                  ))
+                ) : (
+                  <span>{inspecting ? '选择图层以编辑属性' : '返回选取模式以编辑图层'}</span>
+                )}
+              </nav>
+            )}
+          </div>
+
+          {split && (
+            <div
+              className="handle"
+              role="separator"
+              tabIndex={0}
+              aria-label="调整分屏"
+              aria-orientation={vertical ? 'horizontal' : 'vertical'}
+              onPointerDown={grab}
+              onPointerMove={drag}
+              onPointerUp={() => setDragging(false)}
+              onPointerCancel={() => setDragging(false)}
+              onDoubleClick={() => setFraction(0.56)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+                  e.preventDefault()
+                  adjust(fraction - 0.05)
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+                  e.preventDefault()
+                  adjust(fraction + 0.05)
+                }
+              }}
+            >
+              <i />
+            </div>
+          )}
+
+          {!visual && (
+            <div className="codePane">
+              <div className="editBar">
+                <div className="fileTabs" ref={fileTabsRef}>
+                  {tabs.map((f) => (
+                    <button
+                      key={f.path}
+                      title={f.path}
+                      className={f.path === project.active ? 'current' : undefined}
+                      onClick={() => openFile(f.path)}
+                      onAuxClick={(e) => {
+                        if (e.button === 1) closeTab(f.path)
+                      }}
+                    >
+                      {isVue(f.path) || isReact(f.path) ? (
+                        <CodeXml className="vueIcon" />
+                      ) : isHtml(f.path) ? (
+                        <FileCode2 className="htmlIcon" />
+                      ) : (
+                        <FileType2 className="cssIcon" />
+                      )}
+                      {filename(f.path)}
+                      {f.text !== f.original && <i className="dot" />}
+                      {app && tabs.length > 1 && (
+                        <span
+                          className="closeTab"
+                          title="关闭标签"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            closeTab(f.path)
+                          }}
+                        />
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <button title="撤销代码修改" onClick={() => history()}>
+                  <Undo2 />
+                </button>
+                <button title="重做代码修改" onClick={() => history(true)}>
+                  <Redo2 />
+                </button>
+                <button title="下载当前文件" onClick={saveFile}>
+                  <Download />
+                </button>
+                {split ? (
+                  <button
+                    className="direction"
+                    title={vertical ? '左右分屏' : '上下分屏'}
+                    onClick={() => setVertical((v) => !v)}
+                  >
+                    {vertical ? <Columns2 /> : <Rows2 />}
+                  </button>
+                ) : (
+                  <button title="打开分屏" onClick={() => onMode('split')}>
+                    <Rows2 />
+                  </button>
+                )}
+              </div>
+              {!app && !isHtml(active.path) && !frame.used.has(active.path) && (
+                <div className="unused">
+                  当前页面未引用此样式表
+                  <button onClick={addLink}>关联到 {filename(project.entry)}</button>
+                </div>
+              )}
+              <Suspense fallback={<div className="sourceHost" />}>
+                <SourceEditor
+                  ref={editorRef}
+                  file={active}
+                  onEdit={editCode}
+                  onPosition={setPosition}
+                />
+              </Suspense>
+            </div>
+          )}
+        </div>
+
+        {right && canvas && (
+          <aside className="property">
+            <div className="railTabs">
+              <span className="chosen">
+                <ScanLine />
+                设计属性
+              </span>
+              <button onClick={() => onMode('code')}>
+                <CodeXml />
+                代码
+              </button>
+            </div>
+            {app && !inspecting && !problem ? (
+              <div className="vueMessage">
+                <MousePointer2 />
+                <strong>交互预览中</strong>
+                <p>可以操作页面、跳转路由。返回选取后，点击页面图层即可编辑。</p>
+                <button className="outline" onClick={() => setInspecting(true)}>
+                  继续编辑图层
+                </button>
+              </div>
+            ) : layer && fields && bounds && !problem ? (
+              <div className="propertyScroll">
+                {componentTrail.length > 0 && (
+                  <div className="ownerNav">
+                    <nav aria-label="组件路径">
+                      {componentTrail.map((row, i) => (
+                        <Fragment key={row.id}>
+                          {i > 0 ? <ChevronRight /> : <Component />}
+                          <button
+                            title={row.path}
+                            aria-current={owner?.id === row.id ? 'true' : 'false'}
+                            onClick={() => select(row.layer, true, row.id)}
+                            onPointerEnter={() => hover(row.layer)}
+                            onPointerLeave={() => hover()}
+                          >
+                            {row.title}
+                            {row.number ? <small> #{row.number}</small> : null}
+                          </button>
+                        </Fragment>
+                      ))}
+                      {owner && (
+                        <button
+                          className="focusComponent"
+                          title="聚焦组件图层"
+                          onClick={focusComponent}
+                        >
+                          <Focus />
+                        </button>
+                      )}
+                    </nav>
+                    {instances.length > 1 && (
+                      <div className="instanceNav">
+                        同模板实例
+                        <button title="上一个实例" onClick={() => stepInstance(-1)}>
+                          <ChevronLeft />
+                        </button>
+                        <span>
+                          {instance + 1} / {instances.length}
+                        </span>
+                        <button title="下一个实例" onClick={() => stepInstance(1)}>
+                          <ChevronRight />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                <StyleInspector
+                  layer={layer}
+                  visual={visual}
+                  tailwind={tailwind}
+                  fields={fields}
+                  entry={layer.path ?? project.entry}
+                  size={bounds}
+                  ready={ready && !building}
+                  onHistory={history}
+                  onChange={changeStyle}
+                  onScopeChange={(s) => {
+                    activeScopeRef.current = s
+                    setActiveScope(s)
+                    measure()
+                  }}
+                  onText={changeText}
+                  onLocate={locate}
+                  onPreview={previewStyle}
+                  onCancel={cancelPreview}
+                />
+              </div>
+            ) : (
+              <p className="muted">
+                {app && !trusted
+                  ? '项目源码已就绪。启用预览后，即可选中组件中的元素编辑属性。'
+                  : '在网页画布中选择元素查看尺寸与样式。'}
+              </p>
+            )}
+            <div className="bottomControl">
+              <input
+                ref={syncInputRef}
+                type="file"
+                accept=".zip"
+                hidden
+                onChange={loadSyncFiles}
+              />
+              <button
+                className="outline"
+                title="导入同事或 AI 更新后的新版工程 ZIP 并合并冲突"
+                onClick={() => syncInputRef.current?.click()}
+              >
+                <RotateCcw />
+                同步新版
+              </button>
+              <button className="outline" onClick={() => setAiOpen(true)}>
+                <Sparkles />
+                AI 协同
+              </button>
+              <button className="outline" onClick={showChanges}>
+                <FileDiff />
+                {visual ? '查看修改' : '查看代码变更'} ({changed})
+              </button>
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {menu && (
+        <div
+          className="pickMenu"
+          role="menu"
+          aria-label="选择图层"
+          ref={panelRef}
+          onKeyDown={menuKey}
+          style={{ left: menu.x + 'px', top: menu.y + 'px' }}
+        >
+          <strong>选择图层</strong>
+          {menu.items.map((item) => (
+            <button
+              key={item.id}
+              role="menuitem"
+              onClick={() => choose(item)}
+              onFocus={() => hover(item)}
+              onPointerEnter={() => hover(item)}
+            >
+              {item.id === selection ? <Check /> : <Layers />}
+              <span>{layerTitle(item)}</span>
+              <small>{item.tag}</small>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="statusbar">
+        {frame.missing.length > 0 && (
+          <button
+            className="warning"
+            title={frame.missing.join('\n')}
+            onClick={() => onNotice(frame.missing.slice(0, 3).join('、') + ' 未加载')}
+          >
+            <TriangleAlert />
+            {frame.missing.length} 个资源未加载
+          </button>
+        )}
+        {(!frame.missing.length || saved.startsWith('未保存')) && (
+          <span>
+            {saved.startsWith('网页') && <Check />}
+            {saved}
+          </span>
+        )}
+        <span className="entry">{app ? project.active : project.entry}</span>
+        {!visual && (
+          <>
+            <span>{position}</span>
+            <span>{language(active.path)}</span>
+          </>
+        )}
+        <button onClick={showChanges}>
+          <FileDiff />
+          {changed} 项变更
+        </button>
+      </div>
+
+      {running && (
+        <dialog className="runner" ref={modalRef} onClose={() => setRunning(false)}>
+          <div>
+            <button onClick={() => modalRef.current?.close()}>
+              <ArrowLeft />
+              返回工作台
+            </button>
+            <strong>{project.entry}</strong>
+            <small>{framework || 'HTML + CSS'}</small>
+          </div>
+          {app && compiled ? (
+            <iframe
+              title={'运行 ' + framework + ' 工程'}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              srcDoc={compiled.run}
+            />
+          ) : (
+            <iframe
+              title="运行网页"
+              sandbox=""
+              referrerPolicy="no-referrer"
+              srcDoc={frame.srcdoc}
+            />
+          )}
+        </dialog>
+      )}
+
+      <ChangesDialog
+        open={changesOpen}
+        summary={summary}
+        changed={changed}
+        canResetActive={active.original !== active.text}
+        changes={changes}
+        conflicts={selective.conflicts}
+        excludedEdits={excludedEdits}
+        onClose={() => setChangesOpen(false)}
+        onToggleSummary={() => setSummary((v) => !v)}
+        onResetActive={resetActive}
+        onToggleEdit={toggleEdit}
+        onShowFile={showFile}
+        onCopySummary={copySummary}
+        onExportPatch={exportPatch}
+        onExportZip={onExport}
+      />
+
+      <AiHandoffDialog
+        open={aiOpen}
+        targetLabel={layer ? (layer.path ?? project.entry) + ' · L' + layer.line : project.entry}
+        trailText={componentTrail.map((r) => r.title).join(' → ')}
+        viewport={project.width + '×' + project.height}
+        aiGoal={aiGoal}
+        checks={checks}
+        newCheckText={newCheckText}
+        aiPrompt={aiPrompt}
+        onClose={() => setAiOpen(false)}
+        onGoalChange={setAiGoal}
+        onToggleCheck={(id) =>
+          setChecks((prev) => prev.map((c) => (c.id === id ? { ...c, done: !c.done } : c)))
+        }
+        onNewCheckTextChange={setNewCheckText}
+        onAddCheck={addCheck}
+        onCopyPrompt={() => void copyAiPrompt()}
+      />
+
+      <SyncDialog
+        syncState={syncState}
+        onClose={() => setSyncState(undefined)}
+        onChoose={(id, choice) =>
+          setSyncState((prev) =>
+            prev ? { ...prev, choices: { ...prev.choices, [id]: choice } } : prev
+          )
+        }
+        onConfirm={confirmSync}
+      />
+    </div>
+  )
+})

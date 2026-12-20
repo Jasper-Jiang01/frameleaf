@@ -293,7 +293,7 @@
     0 2px 12px rgba(15, 23, 42, 0.08),
     0 0 0 1px rgba(15, 23, 42, 0.06);
 }
-iframe {
+.studio iframe {
   display: block;
   transform-origin: top left;
   border: 0;
