@@ -1196,7 +1196,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
           <button @click="emit('open', 'example')"><SquareArrowOutUpRight />响应式示例</button>
           <button class="vueExample" @click="emit('open', 'vue')"><CodeXml />Vue 示例</button>
           <button class="vueExample" @click="emit('open', 'react')"><CodeXml />React</button>
-          <button title="新建网页" @click="emit('open', 'blank')"><FilePlus2 /></button>
+          <button title="新建网页" @click="emit('open', 'blank')"><FilePlus2 />新建网页</button>
         </div>
       </aside>
       <div

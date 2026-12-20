@@ -227,8 +227,9 @@ defineExpose({ reveal, focusComponent, find: () => search.value?.focus() })
               : '暂无可编辑图层'
       }}
     </p>
-    <div
-      v-for="(row, i) in rows"
+    <div :key="componentMode ? 'components' : 'layers'" class="outlineInner">
+      <div
+        v-for="(row, i) in rows"
       v-memo="[
         row,
         i,
@@ -286,6 +287,7 @@ defineExpose({ reveal, focusComponent, find: () => search.value?.focus() })
         filename(row.layer.path)
       }}</small>
     </div>
+    </div>
   </div>
 </template>
 <style scoped>
@@ -305,9 +307,19 @@ defineExpose({ reveal, focusComponent, find: () => search.value?.focus() })
   margin-bottom: 6px;
 }
 .treeHead button {
-  padding: 0 4px;
+  padding: 0 6px;
   gap: 3px;
   font-weight: 550;
+  transition:
+    background 0.16s var(--ease-ui),
+    color 0.16s var(--ease-ui),
+    transform 0.12s var(--ease-ui);
+}
+.treeHead button:active {
+  transform: scale(0.97);
+}
+.outlineInner {
+  animation: flTabEnter 0.16s var(--ease-ui) both;
 }
 .treeHead strong {
   padding-left: 5px;
@@ -322,16 +334,23 @@ defineExpose({ reveal, focusComponent, find: () => search.value?.focus() })
 .layerSearch {
   padding: 0 8px;
   background: var(--wash);
-  border-radius: 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   color: #787e91;
 }
+.layerSearch:hover {
+  border-color: var(--line-strong);
+}
 .layerSearch:focus-within {
-  box-shadow: 0 0 0 1px var(--purple);
+  border-color: var(--purple);
+  background: white;
+  box-shadow: 0 0 0 2px rgba(99, 91, 255, 0.14);
 }
 .layerSearch input {
-  height: 32px;
+  height: 28px;
   flex: 1;
   outline: 0;
+  font-size: 11.5px;
   color: var(--ink);
 }
 .layerSearch button {
@@ -352,12 +371,12 @@ defineExpose({ reveal, focusComponent, find: () => search.value?.focus() })
 }
 .treeRow {
   position: relative;
-  height: 32px;
+  height: 28px;
   border-radius: 6px;
   padding-right: 6px;
   cursor: pointer;
-  color: #4d5163;
-  font-size: 12.5px;
+  color: #3f4354;
+  font-size: 12px;
 }
 .treeRow:hover,
 .linked {

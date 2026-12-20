@@ -26,11 +26,13 @@
   position: relative;
 }
 .navigator {
-  width: clamp(218px, 17vw, 270px);
+  width: clamp(220px, 16.5vw, 248px);
+  background: var(--surface);
   border-right: 1px solid var(--line);
 }
 .property {
-  width: clamp(284px, 21.5vw, 336px);
+  width: clamp(260px, 19.5vw, 284px);
+  background: var(--surface);
   border-left: 1px solid var(--line);
 }
 .railTabs,
@@ -52,33 +54,67 @@
 }
 .railTabs {
   flex: none;
-  height: 49px;
+  height: 38px;
   border-bottom: 1px solid var(--line);
-  padding: 0 13px;
+  padding: 0 10px;
   justify-content: space-between;
   font-weight: 550;
+  font-size: 12px;
 }
 .railTabs button,
 .railTabs span {
+  position: relative;
   display: inline-flex;
   align-items: center;
   height: 100%;
   border-radius: 0;
-  padding: 0 5px;
-  border-bottom: 2px solid transparent;
-  color: #777c90;
-  gap: 6px;
+  padding: 0 4px;
+  color: #6e7387;
+  gap: 5px;
+  transition: color 0.18s var(--ease-ui);
+}
+.railTabs button::after,
+.railTabs span::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--purple);
+  transform: scaleX(0);
+  opacity: 0;
+  transition:
+    transform 0.2s var(--ease-ui),
+    opacity 0.16s var(--ease-ui);
 }
 .railTabs .chosen {
   color: var(--purple);
-  border-color: var(--purple);
+}
+.railTabs .chosen::after {
+  transform: scaleX(1);
+  opacity: 1;
+}
+.navigator > .fileTools,
+.navigator > .findFile,
+.navigator > .treeList {
+  animation: flTabEnter 0.18s var(--ease-ui) both;
+}
+.propertyScroll,
+.vueMessage {
+  animation: flTabEnter 0.18s var(--ease-ui) both;
+}
+.browserPane,
+.codePane {
+  animation: flPaneFade 0.16s var(--ease-ui) both;
 }
 .fileTools {
-  height: 46px;
+  height: 36px;
   flex: none;
-  padding: 0 12px 0 17px;
-  color: #767b90;
-  font-size: 12px;
+  padding: 0 10px 0 14px;
+  color: #6e7387;
+  font-size: 11.5px;
 }
 .fileTools strong,
 .changeTitle strong {
@@ -98,10 +134,11 @@
 .treeRow {
   justify-content: flex-start;
   width: 100%;
-  height: 34px;
-  color: #4d5163;
-  gap: 9px;
-  font-size: 12.5px;
+  height: 28px;
+  color: #3f4354;
+  gap: 7px;
+  font-size: 12px;
+  border-radius: 6px;
 }
 .treeRow span,
 .entry,
@@ -170,17 +207,17 @@
 }
 .browserPane {
   flex: 0 0 var(--fraction);
-  background: #f1f2f6;
+  background: var(--canvas);
 }
 .devices {
-  height: 49px;
+  height: 38px;
   flex: none;
-  gap: 7px;
-  padding: 0 10px;
-  background: white;
+  gap: 5px;
+  padding: 0 8px;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
-  color: #686c80;
-  font-size: 12px;
+  color: #5f6478;
+  font-size: 11.5px;
   container-type: inline-size;
 }
 .deviceSet {
@@ -188,7 +225,9 @@
   margin: 0 auto;
 }
 .devices button {
-  gap: 6px;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 6px;
 }
 .devices button[aria-pressed='true'] {
   color: var(--purple);
@@ -196,16 +235,19 @@
 }
 .dimensions {
   font-variant-numeric: tabular-nums;
-  color: #898d9c;
+  color: #7e8397;
   background: var(--wash);
-  border-radius: 7px;
+  border: 1px solid #eceef4;
+  border-radius: 6px;
   padding: 0 3px;
+  height: 26px;
 }
 .dimensions input {
-  width: 43px;
-  color: #505469;
+  width: 40px;
+  color: #3c4054;
   text-align: center;
-  padding: 6px 0;
+  padding: 3px 0;
+  font-size: 11.5px;
   appearance: textfield;
 }
 .dimensions input::-webkit-inner-spin-button,
@@ -234,10 +276,10 @@
   position: relative;
   display: grid;
   overflow: auto;
-  padding: 16px 20px;
+  padding: 18px 20px;
   background:
-    radial-gradient(#dce0e9 0.8px, transparent 0.9px) 0 0/16px 16px,
-    #f2f3f7;
+    radial-gradient(#d5d9e3 0.85px, transparent 0.9px) 0 0 / 16px 16px,
+    var(--canvas);
 }
 .livePaper {
   grid-area: 1 / 1;
@@ -248,8 +290,8 @@
   overflow: hidden;
   background: white;
   box-shadow:
-    0 2px 10px #27214712,
-    0 0 0 1px #2721470c;
+    0 2px 12px rgba(15, 23, 42, 0.08),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
 }
 iframe {
   display: block;
@@ -260,8 +302,8 @@ iframe {
 .mark {
   pointer-events: none;
   position: absolute;
-  box-shadow: inset 0 0 0 1.5px #7657f9;
-  background: #7052f808;
+  box-shadow: inset 0 0 0 1.5px var(--purple);
+  background: #635bff08;
 }
 .handle {
   display: grid;
@@ -324,17 +366,37 @@ iframe {
   margin-right: 6px;
 }
 .fileTabs button {
+  position: relative;
   padding: 0 14px;
   flex: none;
   border-radius: 0;
   height: 100%;
   font-size: 12px;
-  border-top: 2px solid transparent;
+  transition:
+    color 0.16s var(--ease-ui),
+    background 0.16s var(--ease-ui);
+}
+.fileTabs button::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: #8c7bff;
+  transform: scaleX(0);
+  opacity: 0;
+  transition:
+    transform 0.18s var(--ease-ui),
+    opacity 0.16s var(--ease-ui);
 }
 .fileTabs button.current {
   color: white;
-  border-color: #9980ff;
   background: #20212c;
+}
+.fileTabs button.current::before {
+  transform: scaleX(1);
+  opacity: 1;
 }
 .sourceHost {
   overflow: hidden;
@@ -366,12 +428,13 @@ iframe {
 }
 .statusbar {
   flex: none;
-  height: 33px;
-  gap: 22px;
+  height: 28px;
+  gap: 16px;
+  background: var(--surface);
   border-top: 1px solid var(--line);
-  font-size: 11.5px;
-  color: #71758a;
-  padding: 0 15px;
+  font-size: 11px;
+  color: #6e7387;
+  padding: 0 12px;
   white-space: nowrap;
 }
 .statusbar span {
@@ -455,35 +518,57 @@ iframe {
   background: #732e4a;
   color: #ffb2c1;
 }
-@media (max-width: 1080px) {
+@media (max-width: 1160px) {
+  .navigator {
+    width: 220px;
+  }
   .property {
     position: absolute;
     right: 0;
-    top: 49px;
+    top: 38px;
     bottom: 0;
-    box-shadow: -6px 8px 24px #12162e17;
+    width: 268px;
+    z-index: 12;
+    box-shadow: var(--shadow-md);
   }
 }
-@media (max-width: 800px) {
+@media (max-width: 899px) {
   .navigator {
     position: absolute;
     left: 0;
-    top: 49px;
+    top: 38px;
     bottom: 0;
-    box-shadow: 6px 8px 24px #12162e17;
+    width: min(260px, 82vw);
+    z-index: 13;
+    box-shadow: var(--shadow-md);
+  }
+  .property {
+    width: min(300px, 88vw);
   }
   .statusbar {
     gap: 8px;
-    padding: 0 5px;
+    padding: 0 6px;
   }
   .statusbar span:nth-child(3),
   .statusbar span:nth-child(4) {
     display: none;
   }
-}
-@media (max-width: 800px) {
   .direction {
     display: none;
+  }
+}
+@media (max-width: 640px) {
+  .property {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 0;
+    width: 100%;
+    max-height: 58dvh;
+    border-left: 0;
+    border-top: 1px solid var(--line-strong);
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -8px 28px rgba(15, 23, 42, 0.14);
   }
 }
 .vueIcon,
@@ -500,26 +585,48 @@ iframe {
   text-overflow: ellipsis;
 }
 .quick {
-  padding: 10px 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: #fafbfd;
 }
 .quick button {
-  font-size: 11.5px;
-  gap: 4px;
-  padding: 0 5px;
+  font-size: 11px;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 7px;
+  justify-content: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: #4b5064;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quick button:hover {
+  border-color: var(--line-strong);
+  background: #f5f6fa;
+  color: var(--ink);
+}
+.quick button svg {
+  width: 13px;
+  height: 13px;
 }
 .vueBar,
 .vueBar strong {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 .vueBar {
   flex: none;
-  height: 38px;
-  padding: 0 12px;
-  background: white;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
+  height: 32px;
+  padding: 0 10px;
+  background: #fafbfd;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
 }
 .vueBar strong,
 .vueBar strong svg {
@@ -680,15 +787,15 @@ iframe {
   padding-left: 6px;
 }
 .trail {
-  gap: 3px;
+  gap: 2px;
   flex: none;
-  height: 38px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 10px;
   border-top: 1px solid var(--line);
-  background: white;
+  background: var(--surface);
   overflow: auto;
-  color: #676d80;
-  font-size: 12px;
+  color: #6e7387;
+  font-size: 11.5px;
 }
 .trail svg {
   width: 14px;
@@ -752,12 +859,14 @@ iframe {
   position: absolute;
   background: var(--purple);
   border-radius: 4px;
-  padding: 3px 6px;
+  padding: 2px 6px;
   font-size: 10.5px;
   line-height: 13px;
   font-weight: 550;
+  font-variant-numeric: tabular-nums;
   color: white;
   white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
 }
 .sizeBadge {
   top: calc(100% + 4px);
@@ -927,8 +1036,9 @@ iframe {
   pointer-events: auto;
   position: absolute;
   background: #ffffff;
-  border: 1.5px solid #7657f9;
+  border: 1.5px solid var(--purple);
   border-radius: 2px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
   z-index: 2;
 }
 .resizeHandle.e {
@@ -988,11 +1098,30 @@ iframe {
 
 .bottomControl {
   display: flex;
-  gap: 6px;
+  gap: 5px;
+  padding: 8px 10px;
+  background: #fafbfd;
 }
 .bottomControl button {
   flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 5px;
+  gap: 3px;
+  font-size: 11px;
   justify-content: center;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: #3c4054;
+}
+.bottomControl button:hover {
+  border-color: #c5cbd9;
+  background: #f5f6fa;
+}
+.bottomControl button svg {
+  width: 12px;
+  height: 12px;
 }
 .aiMeta {
   margin: 0;

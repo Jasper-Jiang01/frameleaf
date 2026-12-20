@@ -381,28 +381,47 @@ h4 small {
   white-space: nowrap;
 }
 .scopes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 7px 0;
-  padding: 3px;
+  padding: 2px;
   gap: 2px;
-  background: #f3f4f8;
-  border-radius: 8px;
+  background: #f2f3f7;
+  border: 1px solid #e7e9f0;
+  border-radius: 7px;
+}
+.scopes:has(> :nth-child(4)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .scopes button {
   gap: 4px;
-  min-height: 26px;
-  flex: 1;
-  padding: 0 4px;
-  font-size: 11.5px;
-  color: #64697f;
+  min-height: 24px;
+  min-width: 0;
+  padding: 0 5px;
+  font-size: 11px;
+  color: #5e6378;
+  border-radius: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    background 0.18s var(--ease-ui),
+    color 0.18s var(--ease-ui),
+    box-shadow 0.18s var(--ease-ui),
+    transform 0.12s var(--ease-ui);
+}
+.scopes button:active {
+  transform: scale(0.97);
 }
 .scopes button[aria-pressed='true'] {
   background: white;
   color: var(--purple);
-  box-shadow: 0 1px 3px #21214a16;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
   font-weight: 600;
 }
 .scopes svg {
-  width: 13px;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
 }
 .context {
   font-size: 11px;
@@ -415,35 +434,52 @@ h4 small {
   line-height: 1.6;
   color: #976221;
   margin-top: 4px;
+  animation: flTabEnter 0.16s var(--ease-ui) both;
 }
 [role='alert'] {
   color: #c02f4a;
 }
 section {
-  padding: 14px;
+  padding: 12px;
+  border-bottom: 1px solid #eff0f5;
+}
+section:last-child {
+  border-bottom: 0;
 }
 h4 {
-  margin-bottom: 10px;
-  font-size: 12px;
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #2c3042;
 }
 .fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 .control,
 .content input {
   background: #f5f6f9;
-  height: 33px;
-  border-radius: 7px;
-  padding: 0 8px;
-  gap: 6px;
+  border: 1px solid transparent;
+  height: 28px;
+  border-radius: 6px;
+  padding: 0 7px;
+  gap: 5px;
+  transition:
+    border-color 0.12s ease,
+    background 0.12s ease,
+    box-shadow 0.12s ease;
+}
+.control:hover,
+.content input:hover {
+  border-color: #d6dae6;
+  background: #f8f9fc;
 }
 .control span,
 .content label {
   flex-shrink: 0;
-  color: #6c7288;
-  font-size: 11.5px;
+  color: #757a8f;
+  font-size: 11px;
 }
 input,
 select {
@@ -451,15 +487,29 @@ select {
   width: 100%;
   padding: 0;
   outline: 0;
-  color: #2b2e40;
-  font-size: 12px;
+  color: #1f2230;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
+}
+select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  padding-right: 16px;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23757a8f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0 center;
+  background-size: 12px 12px;
 }
 .content input {
   flex: 1;
 }
-.control:focus-within {
-  box-shadow: 0 0 0 1.5px #8066eb;
+.control:focus-within,
+.content input:focus {
+  border-color: var(--purple);
+  box-shadow: 0 0 0 2px rgba(99, 91, 255, 0.14);
   background: white;
 }
 .control.wide {
@@ -481,27 +531,30 @@ input[type='color']::-webkit-color-swatch {
 }
 .boxModel {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(60px, 1fr));
+  gap: 5px;
   padding: 8px 12px;
-  border-bottom: 1px solid #eceef4;
-  background: #fafbfe;
+  border-bottom: 1px solid var(--line);
+  background: #fafbfd;
 }
 .boxModel button {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
-  padding: 5px 7px;
-  border: 1px solid #e4e7f0;
+  gap: 1px;
+  min-height: 36px;
+  padding: 4px 7px;
+  border: 1px solid #e6e8f0;
   border-radius: 6px;
   background: #ffffff;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   overflow: hidden;
 }
 .boxModel button:hover {
-  border-color: #8f77ff;
+  border-color: var(--purple);
+  background: #fafaff;
 }
 .boxModel button small {
   color: #7d8398;
