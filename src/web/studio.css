@@ -242,6 +242,7 @@
 .livePaper {
   grid-area: 1 / 1;
   position: relative;
+  z-index: 2;
   margin: auto;
   flex: none;
   overflow: hidden;
@@ -547,6 +548,9 @@ iframe {
 }
 .vueTrust,
 .vueProblem {
+  grid-area: 1 / 1;
+  position: relative;
+  z-index: 4;
   margin: auto;
   text-align: center;
   font-size: 13px;
@@ -583,16 +587,13 @@ iframe {
 .runtimeBox {
   grid-area: 1 / 1;
   position: relative;
+  z-index: 1;
   margin: auto;
-  visibility: hidden;
   overflow: hidden;
-  pointer-events: none;
   flex: none;
 }
 .runtimeBox.interactive {
-  visibility: visible;
-  pointer-events: auto;
-  z-index: 2;
+  z-index: 3;
   box-shadow:
     0 2px 10px #27214712,
     0 0 0 1px #2721470c;

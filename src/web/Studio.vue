@@ -1301,6 +1301,7 @@ const outline = computed(() => (bounds.value ? rectStyle(bounds.value) : undefin
             </div>
             <div
               v-if="app && compiled"
+              v-show="!problem"
               :class="['runtimeBox', { interactive: !inspecting && !problem }]"
               :style="scaleBox"
             >
