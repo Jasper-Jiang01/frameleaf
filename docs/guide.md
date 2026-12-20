@@ -137,7 +137,7 @@ Playwright starts a local production preview on port 5387. On macOS or Linux wit
 
 ## Roadmap
 
-v0.5.1 adds searchable layer trees, canvas picking and Vue instance navigation to the standalone visual workspace. Further v0.5 work will explore React support. Future priorities include precise layout controls, responsive checks, component states and reviewing changes across iterations.
+v1.0.2 includes standalone visual editing for HTML/CSS, Vue 3, React 19, and Tailwind CSS, pre-run project diagnostics, local dev bridge PoC, canvas resize handles with single-step undo, shared-instance highlights and isolation guards, per-item `git apply` patch delivery, structured AI context handoff, and cluster-based three-way project sync.
 
 [Issues](https://github.com/Jasper-Jiang01/frameleaf/issues) and pull requests are welcome. Include a minimal reproduction, browser version, viewport dimensions and expected rendering when reporting a visual issue. Remove private content from examples and screenshots.
 

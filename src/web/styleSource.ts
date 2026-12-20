@@ -310,16 +310,23 @@ export function stylePatch(
 // Update or insert multiple declarations inside an HTML/Vue inline `style="..."` string
 // using PostCSS so existing declarations are replaced in-place with zero duplicates.
 function mergeInlineCss(origCss: string, updates: [Property, string][]): string {
-  const ast = postcss.parse(origCss, { from: undefined })
+  let ast: ReturnType<typeof postcss.parse>
+  try {
+    ast = postcss.parse(origCss, { from: undefined })
+  } catch {
+    throw Error('行内样式语法不完整，请先在源码中修正')
+  }
   for (const [prop, val] of updates) {
-    let found = false
+    const matches: postcss.Declaration[] = []
     ast.walkDecls((decl) => {
-      if (decl.prop.toLowerCase() === prop) {
-        decl.value = val
-        found = true
-      }
+      if (decl.prop.toLowerCase() === prop) matches.push(decl)
     })
-    if (!found) ast.append({ prop, value: val })
+    if (matches.length) {
+      for (let i = 0; i < matches.length - 1; i++) matches[i].remove()
+      matches[matches.length - 1].value = val
+    } else {
+      ast.append({ prop, value: val })
+    }
   }
   return ast.toString()
 }

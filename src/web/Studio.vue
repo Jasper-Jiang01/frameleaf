@@ -317,6 +317,17 @@ async function confirmSync() {
   if (!syncState.value) return
   const { incoming, plan, choices } = syncState.value
   applyProjectSync(project, incoming, choices)
+  const validPaths = new Set(project.sources.map((f) => f.path))
+  for (const path of [...opened.value]) {
+    if (!validPaths.has(path)) opened.value.delete(path)
+  }
+  if (!validPaths.has(project.entry) && project.sources.length) {
+    project.entry = project.sources[0].path
+  }
+  if (!validPaths.has(project.active) && project.sources.length) {
+    project.active = validPaths.has(project.entry) ? project.entry : project.sources[0].path
+  }
+  if (project.active) opened.value.add(project.active)
   past.length = 0
   future.length = 0
   excludedEdits.value = new Set()

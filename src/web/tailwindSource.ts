@@ -234,6 +234,9 @@ export function hasTailwind(project: Project): boolean {
   return false
 }
 
+const twColorFamily =
+  /^(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950)(?:\/\d+)?$/
+
 // Match whether a base (non-variant) Tailwind token controls a given CSS property.
 function matchesProperty(token: string, prop: Property): boolean {
   if (token.includes(':')) return false
@@ -241,9 +244,9 @@ function matchesProperty(token: string, prop: Property): boolean {
     case 'border-radius':
       return Object.hasOwn(radiusScale, token) || /^rounded-\[.+\]$/.test(token)
     case 'padding':
-      return /^p-(?:\d+(?:\.5)?|px|\[.+\])$/.test(token)
+      return /^p[xytrbl]?-(?:\d+(?:\.5)?|px|\[.+\])$/.test(token)
     case 'margin':
-      return /^m-(?:\d+(?:\.5)?|px|auto|\[.+\])$/.test(token)
+      return /^m[xytrbl]?-(?:\d+(?:\.5)?|px|auto|\[.+\])$/.test(token)
     case 'gap':
       return /^gap-(?:\d+(?:\.5)?|px|\[.+\])$/.test(token)
     case 'width':
@@ -256,18 +259,25 @@ function matchesProperty(token: string, prop: Property): boolean {
       return Object.hasOwn(weightScale, token) || /^font-\[\d+\]$/.test(token)
     case 'text-align':
       return Object.hasOwn(textAlignMap, token)
-    case 'background-color':
+    case 'background-color': {
+      if (!token.startsWith('bg-')) return false
+      const rest = token.slice(3)
       return (
-        token.startsWith('bg-') &&
-        (Object.hasOwn(colorPalette, token.slice(3)) || /^bg-\[(?:#|rgb|hsl|oklch)/.test(token))
+        Object.hasOwn(colorPalette, rest) ||
+        twColorFamily.test(rest) ||
+        /^\[(?:#|rgb|hsl|oklch)/.test(rest)
       )
-    case 'color':
+    }
+    case 'color': {
+      if (!token.startsWith('text-') || Object.hasOwn(textSizeScale, token) || Object.hasOwn(textAlignMap, token))
+        return false
+      const rest = token.slice(5)
       return (
-        token.startsWith('text-') &&
-        !Object.hasOwn(textSizeScale, token) &&
-        !Object.hasOwn(textAlignMap, token) &&
-        (Object.hasOwn(colorPalette, token.slice(5)) || /^text-\[(?:#|rgb|hsl|oklch)/.test(token))
+        Object.hasOwn(colorPalette, rest) ||
+        twColorFamily.test(rest) ||
+        /^\[(?:#|rgb|hsl|oklch)/.test(rest)
       )
+    }
     case 'opacity':
       return /^opacity-(?:\d+|\[.+\])$/.test(token)
     case 'display':

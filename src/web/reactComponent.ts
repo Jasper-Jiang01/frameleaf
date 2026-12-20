@@ -203,14 +203,16 @@ export function patchJsxStyleAttr(rawAttr: string, updates: [string, string][]):
   }
 
   let result = rawAttr
+  let delta = 0
   for (const e of edits.sort((a, b) => b.from - a.from)) {
     result = result.slice(0, e.from) + e.insert + result.slice(e.to)
+    delta += e.insert.length - (e.to - e.from)
   }
 
   if (toAppend.length) {
-    // Re-locate inner closing brace after in-place value replacements.
-    const innerClose = result.lastIndexOf('}', result.lastIndexOf('}') - 1)
-    if (innerClose < 0) return undefined
+    // Use exact scanned closeBrace adjusted by in-place edit deltas (never fooled by `}` inside strings/comments).
+    const innerClose = offset + scanned.closeBrace + delta
+    if (innerClose < 0 || result[innerClose] !== '}') return undefined
     const beforeClose = result.slice(0, innerClose)
     const trimmed = beforeClose.trimEnd()
     const hasMembers = scanned.members.length > 0

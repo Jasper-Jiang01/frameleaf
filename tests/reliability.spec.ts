@@ -415,3 +415,125 @@ test('review-v1.0.1 P1-1 & P1-4: cross-file SE drag updates both a.css & b.css w
   await expect(btn).toHaveCSS('width', '90px')
   await expect(btn).toHaveCSS('height', '40px')
 })
+
+test('audit: HTML inline double SE drag deduplicates declarations, and live asset sync updates canvas naturalWidth without reopening', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const svg100 = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#12634e"/></svg>'
+  const svg200 = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><rect width="200" height="50" fill="#087e72"/></svg>'
+  const html =
+    '<!doctype html><html><body><img src="logo.svg"><button style="width:90px;height:40px;color:navy">Go</button></body></html>'
+
+  const v1Zip = Buffer.from(
+    zipSync({
+      'index.html': strToU8(html),
+      'old.css': strToU8('.unused { color: red; }\n'),
+      'logo.svg': strToU8(svg100)
+    })
+  )
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'site-v1.zip', mimeType: 'application/zip', buffer: v1Zip })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  // Verify initial logo.svg naturalWidth is 100.
+  await expect
+    .poll(() => paper(page).locator('img').evaluate((e) => (e as HTMLImageElement).naturalWidth))
+    .toBe(100)
+
+  // Drag HTML inline-styled button SE corner twice and verify zero duplicate width/height declarations.
+  const btn = paper(page).locator('button')
+  await btn.click()
+  const handle = page.locator('[data-handle="se"]')
+  for (let pass = 0; pass < 2; pass++) {
+    const box = (await handle.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2 + 12, { steps: 4 })
+    await page.mouse.up()
+  }
+
+  // Open old.css tab so it is active, then sync v2 ZIP that DELETES old.css AND updates logo.svg to width 200!
+  await page.locator('.fileTabs').getByText('old.css').click()
+  const v2Zip = Buffer.from(
+    zipSync({
+      'index.html': strToU8(html),
+      'logo.svg': strToU8(svg200)
+    })
+  )
+  await page
+    .locator('.bottomControl input[type=file]')
+    .setInputFiles({ name: 'site-v2.zip', mimeType: 'application/zip', buffer: v2Zip })
+  const syncDialog = page.getByRole('dialog', { name: '同步新版工程' })
+  await expect(syncDialog).toBeVisible()
+  await expect(syncDialog).toContainText('删除 1 个')
+  await syncDialog.getByText('确认合并到最新基线').click()
+
+  // Studio must NOT crash when active file old.css was deleted, AND canvas image must update to naturalWidth 200!
+  await expect
+    .poll(() => paper(page).locator('img').evaluate((e) => (e as HTMLImageElement).naturalWidth))
+    .toBe(200)
+
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载网页 ZIP').click()
+  const outFiles = unzipSync(await readFile(await (await dl).path()))
+  expect(outFiles['old.css']).toBeUndefined()
+  const outHtml = strFromU8(outFiles['index.html'])
+  const styleAttr = outHtml.match(/style="([^"]+)"/)?.[1] ?? ''
+  expect(styleAttr.match(/\bwidth\s*:/g)).toHaveLength(1)
+  expect(styleAttr.match(/\bheight\s*:/g)).toHaveLength(1)
+  expect(styleAttr).toContain('color')
+})
+
+test('audit: Tailwind replaces full color families (bg-sky-500) and directional padding (px-4 py-3) cleanly', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+
+  const src = `export default function App() {
+  return <button className="px-4 py-3 rounded-lg bg-sky-500 text-slate-900">Action</button>
+}
+`
+  const archive = Buffer.from(
+    zipSync({
+      'package.json': strToU8(
+        JSON.stringify({ name: 'tw-audit', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } })
+      ),
+      'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
+      'src/index.css': strToU8('@import "tailwindcss";\n'),
+      'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\nimport './index.css'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
+      'src/App.tsx': strToU8(src)
+    })
+  )
+
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'tw-audit.zip', mimeType: 'application/zip', buffer: archive })
+  await page.locator('.modebar').getByText('分屏').click()
+  await page.getByText('信任并预览').click()
+
+  const button = paper(page).locator('button')
+  await button.click()
+  await field(page, 'background-color').fill('#087e72')
+  await field(page, 'background-color').press('Enter')
+  await expect(button).toHaveCSS('background-color', 'rgb(8, 126, 114)')
+  await field(page, 'padding').fill('24')
+  await field(page, 'padding').press('Enter')
+  await expect(button).toHaveCSS('padding', '24px')
+
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载 React 工程 ZIP').click()
+  const out = strFromU8(unzipSync(await readFile(await (await dl).path()))['src/App.tsx'])
+  expect(out).not.toContain('bg-sky-500')
+  expect(out).toContain('bg-[#087e72]')
+  expect(out).not.toContain('px-4')
+  expect(out).not.toContain('py-3')
+  expect(out).toContain('p-6')
+})

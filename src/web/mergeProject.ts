@@ -290,6 +290,10 @@ export function applyProjectSync(
       return choices[`${f.path}:deleted`] === 'draft'
     })
   }
+  if (isFullArchive(incoming)) {
+    const incomingAssetSet = new Set(incoming.assets.map((a) => a.path))
+    current.assets = current.assets.filter((a) => incomingAssetSet.has(a.path))
+  }
   const assetMap = new Map(current.assets.map((a, idx) => [a.path, idx]))
   for (const asset of incoming.assets) {
     const existingIdx = assetMap.get(asset.path)
