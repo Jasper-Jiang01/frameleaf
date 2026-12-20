@@ -1,0 +1,178 @@
+import { test, expect, type Page } from '@playwright/test'
+import { unzipSync, strFromU8 } from 'fflate'
+import { readFile } from 'node:fs/promises'
+const mode = (page: Page, name: string) =>
+  page.locator('.modebar').getByRole('button', { name, exact: true })
+const live = (page: Page) => page.frameLocator('.livePaper iframe')
+const upload = (page: Page) => page.locator('input[type=file]').first()
+const file = (name: string, text: string) => ({
+  name,
+  mimeType: name.endsWith('css') ? 'text/css' : 'text/html',
+  buffer: Buffer.from(text)
+})
+async function type(page: Page, text: string) {
+  const cm = page.locator('.cm-content')
+  await cm.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.insertText(text)
+}
+test.beforeEach(async ({ page }) => {
+  page.on('dialog', (dialog) => dialog.accept())
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+})
+test('design conversion, selection, live editing, compare and independent draft', async ({
+  page
+}) => {
+  await mode(page, '分屏').click()
+  await expect(live(page).getByText('Distant Peaks')).toBeVisible()
+  expect(
+    await live(page)
+      .locator('img')
+      .nth(2)
+      .evaluate((img) => (img as HTMLImageElement).naturalWidth)
+  ).toBeGreaterThan(0)
+  await live(page).getByText('Distant Peaks').click()
+  await expect(page.locator('.elementName')).toContainText('distant-peaks')
+  await expect(page.locator('.cm-activeLine').first()).toContainText('Distant Peaks')
+  await type(page, '<main><h1>Frameleaf test</h1></main>')
+  await expect(live(page).getByText('Frameleaf test')).toBeVisible()
+  await mode(page, '对比').click()
+  await expect(page.frameLocator('.reviewStage iframe').getByText('Frameleaf test')).toBeVisible()
+  await page.getByRole('button', { name: '差异', exact: true }).click()
+  await expect(page.locator('.heat canvas')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await mode(page, '设计').click()
+  await expect(page.getByText('Music Player', { exact: true })).toBeVisible()
+  await mode(page, '代码').click()
+  await expect(page.locator('.cm-content')).toContainText('Frameleaf test')
+  await expect(page.getByText('网页已保存到本地')).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await mode(page, '分屏').click()
+  await expect(live(page).getByText('Frameleaf test')).toBeVisible()
+})
+test('import HTML and CSS, edit, undo, review change, export ZIP, restore', async ({ page }) => {
+  await upload(page).setInputFiles([
+    file('index.html', '<link rel="stylesheet" href="./main.css"><button>送出</button>'),
+    file('main.css', 'button { color: blue }')
+  ])
+  const button = live(page).getByText('送出')
+  await expect(button).toHaveCSS('color', 'rgb(0, 0, 255)')
+  await page.locator('.fileTabs').getByText('main.css').click()
+  await type(page, 'button { color: red; border-radius: 12px; }')
+  await expect(button).toHaveCSS('color', 'rgb(255, 0, 0)')
+  await page.getByTitle('撤销代码修改').click()
+  await expect(button).toHaveCSS('color', 'rgb(0, 0, 255)')
+  await page.getByTitle('重做代码修改').click()
+  await expect(button).toHaveCSS('border-radius', '12px')
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载网页 ZIP').click()
+  const zip = unzipSync(await readFile(await (await dl).path()))
+  expect(strFromU8(zip['main.css'])).toContain('color: red')
+  expect(strFromU8(zip['index.html'])).not.toContain('data-fl-node')
+  await page.getByText('1 项变更').click()
+  await expect(page.locator('.added')).toContainText('color: red')
+  await page.getByText('恢复当前文件').click()
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(button).toHaveCSS('color', 'rgb(0, 0, 255)')
+})
+test('responsive sample, drag and keyboard resize, independent run', async ({ page }) => {
+  await mode(page, '分屏').click()
+  await page.getByText('响应式示例').click()
+  await expect(live(page).locator('.player')).toHaveCSS('flex-direction', 'row')
+  const separator = page.getByRole('separator', { name: '调整分屏' })
+  const box = (await separator.boundingBox())!
+  await page.mouse.move(box.x + 16, box.y + 4)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 16, box.y - 90, { steps: 4 })
+  await page.mouse.up()
+  expect(Number(await separator.getAttribute('aria-valuenow'))).toBeLessThan(54)
+  await page.getByTitle('左右分屏').click()
+  await separator.press('ArrowRight')
+  await page.getByTitle('Mobile', { exact: true }).click()
+  await expect(live(page).locator('.player')).toHaveCSS('flex-direction', 'column')
+  await page.getByTitle('运行网页').click()
+  await expect(page.frameLocator('.runner iframe').locator('.player')).toHaveCSS(
+    'flex-direction',
+    'row'
+  )
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.runner')).toHaveCount(0)
+})
+test('local folder preserves relative CSS, artwork, nested pages and blocks active preview content', async ({
+  page
+}, info) => {
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const dir = info.outputPath('site')
+  await mkdir(dir + '/styles', { recursive: true })
+  await writeFile(
+    dir + '/index.html',
+    '<link rel="stylesheet" href="./styles/s.css"><main>Local</main><script>document.body.remove()</script><img src="https://outside.invalid/test.png">'
+  )
+  await writeFile(dir + '/styles/s.css', 'main{background-image:url(../logo.svg)}')
+  await writeFile(
+    dir + '/logo.svg',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"><rect width="5" height="5" fill="blue"/></svg>'
+  )
+  await writeFile(dir + '/other.html', '<h1>Other page</h1>')
+  const external: string[] = []
+  page.on('request', (req) => {
+    if (req.url().includes('outside.invalid')) external.push(req.url())
+  })
+  await mode(page, '分屏').click()
+  await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  await expect(live(page).getByText('Local')).toHaveCSS('background-image', /data:image\/svg/)
+  await expect(live(page).locator('script')).toHaveCount(0)
+  await expect(page.locator('.statusbar')).toContainText('资源未加载')
+  expect(external).toEqual([])
+  await page.locator('.fileTabs').getByText('other.html').click()
+  await expect(live(page).getByText('Other page')).toBeVisible()
+})
+test('CSS-only import, stylesheet attachment and restored tab histories', async ({ page }) => {
+  await upload(page).setInputFiles(file('theme.css', '.submit{color:purple}'))
+  await expect(live(page).getByText('提交')).toHaveCSS('color', 'rgb(128, 0, 128)')
+  await type(page, 'button{color:darkgreen}')
+  await page.locator('.fileTabs').getByText('index.html').click()
+  await type(page, '<button>new</button>')
+  await expect(live(page).getByText('new')).toBeVisible()
+  await page.locator('.fileTabs').getByText('theme.css').click()
+  await page.getByText('关联到 index.html').click()
+  await expect(live(page).getByText('new')).toHaveCSS('color', 'rgb(0, 100, 0)')
+  await page.locator('.fileTabs').getByText('index.html').click()
+  await expect(page.locator('.cm-content')).toContainText('theme.css')
+})
+
+test('narrow screens keep mode controls and code workspace accessible', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 })
+  await mode(page, '分屏').click()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  await expect(page.locator('.livePaper')).toBeVisible()
+  await expect
+    .poll(() => page.locator('.mainHead').evaluate((el) => el.scrollWidth <= el.clientWidth))
+    .toBe(true)
+  await page.getByTitle('切换文件栏').click()
+  await expect(page.locator('.navigator')).toBeVisible()
+  await page.locator('.quick').getByTitle('新建网页').click()
+  await expect(live(page).locator('button')).toHaveText('提交')
+  await mode(page, '代码').click()
+  await expect(page.locator('.browserPane')).not.toBeVisible()
+  await mode(page, '设计').click()
+  await expect(page.locator('.surface')).toBeVisible()
+})
+
+test('resizing a desktop split to phone width closes overlapping panels', async ({ page }) => {
+  await mode(page, '分屏').click()
+  await page.getByTitle('左右分屏').click()
+  await page.setViewportSize({ width: 390, height: 780 })
+  await expect(page.locator('.navigator')).toHaveCount(0)
+  await expect(page.locator('.property')).toHaveCount(0)
+  await expect(page.getByRole('separator', { name: '调整分屏' })).toHaveAttribute(
+    'aria-orientation',
+    'horizontal'
+  )
+  await page.getByTitle('切换文件栏').click()
+  await page.getByTitle('切换属性栏').click()
+  await expect(page.locator('.navigator')).toHaveCount(0)
+  await expect(page.locator('.property')).toHaveCount(1)
+})

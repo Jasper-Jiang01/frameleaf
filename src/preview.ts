@@ -20,7 +20,7 @@ export function designPixels(ed: Editor, id: string) {
   return new ImageData(new Uint8ClampedArray(image.data), image.width, image.height)
 }
 
-function dataUrl(bytes: Uint8Array, type: string) {
+export function dataUrl(bytes: Uint8Array, type: string) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result))

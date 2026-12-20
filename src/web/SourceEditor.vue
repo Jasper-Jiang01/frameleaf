@@ -1,0 +1,84 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { basicSetup } from 'codemirror'
+import { EditorState } from '@codemirror/state'
+import { EditorView, keymap } from '@codemirror/view'
+import { indentWithTab, undo, redo } from '@codemirror/commands'
+import { html } from '@codemirror/lang-html'
+import { css } from '@codemirror/lang-css'
+import { oneDark } from '@codemirror/theme-one-dark'
+import { isHtml, type Source } from './project'
+
+const props = defineProps<{ file: Source }>()
+const emit = defineEmits<{ edit: [value: string]; position: [value: string] }>()
+const host = ref<HTMLElement>()
+const states = new Map<string, EditorState>()
+let view: EditorView
+function position() {
+  const { selection, doc } = view.state
+  const line = doc.lineAt(selection.main.head)
+  emit('position', `行 ${line.number} · 列 ${selection.main.head - line.from + 1}`)
+}
+function state(file: Source) {
+  return EditorState.create({
+    doc: file.text,
+    extensions: [
+      basicSetup,
+      oneDark,
+      isHtml(file.path) ? html() : css(),
+      keymap.of([indentWithTab]),
+      EditorView.contentAttributes.of({ 'aria-label': '源码编辑器', spellcheck: 'false' }),
+      EditorView.theme({
+        '&': { height: '100%', fontSize: '13px', background: '#20212c' },
+        '.cm-scroller': {
+          fontFamily: '"SFMono-Regular", Menlo, Consolas, monospace',
+          lineHeight: '1.7'
+        },
+        '.cm-gutters': {
+          background: '#20212c',
+          color: '#797d92',
+          border: 'none',
+          paddingRight: '12px'
+        },
+        '.cm-content': { padding: '12px 0 60px' },
+        '.cm-lineNumbers .cm-gutterElement': { minWidth: '42px' }
+      }),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) emit('edit', update.state.doc.toString())
+        if (update.selectionSet || update.docChanged) position()
+      })
+    ]
+  })
+}
+onMounted(() => {
+  view = new EditorView({ parent: host.value, state: state(props.file) })
+  position()
+})
+watch(
+  () => props.file,
+  (file, old) => {
+    states.set(old.path, view.state)
+    view.setState(states.get(file.path) ?? state(file))
+    position()
+  }
+)
+onUnmounted(() => view?.destroy())
+function locate(from: number, to: number) {
+  if (to > view.state.doc.length) return
+  view.dispatch({
+    selection: { anchor: from, head: to },
+    effects: EditorView.scrollIntoView(from, { y: 'center' })
+  })
+}
+function reset() {
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: props.file.original } })
+}
+defineExpose({
+  locate,
+  reset,
+  invalidate: (path: string) => states.delete(path),
+  back: () => undo(view),
+  forward: () => redo(view)
+})
+</script>
+<template><div class="sourceHost" ref="host" @keydown.stop /></template>

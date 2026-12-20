@@ -27,6 +27,7 @@ import {
 import PixelCanvas from './PixelCanvas.vue'
 import { download } from './files'
 
+const props = defineProps<{ pageHtml: string; sideBySide: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const ed = useEditor()
 const selected = [...ed.state.selectedIds]
@@ -44,7 +45,7 @@ const tabs = [
   ['split', '滑动', SquareSplitHorizontal],
   ['diff', '差异', ScanEye]
 ] as const
-const mode = ref<(typeof tabs)[number][0]>('preview')
+const mode = ref<(typeof tabs)[number][0]>(props.sideBySide ? 'side' : 'preview')
 const dialog = ref<HTMLDialogElement>()
 const stage = ref<HTMLDivElement>()
 const fileInput = ref<HTMLInputElement>()
@@ -91,7 +92,7 @@ function inspect(e: PointerEvent) {
     after: pixelHex(target.value, x, y)
   }
 }
-const result = computed(() => shot.value?.name || 'HTML 预览')
+const result = computed(() => shot.value?.name || (props.pageHtml ? '网页草稿' : 'HTML 预览'))
 const width = computed(() => design.value?.width ?? 1)
 const height = computed(() => design.value?.height ?? 1)
 const scale = computed(() => {
@@ -133,7 +134,7 @@ watch(
     }
     try {
       design.value = designPixels(ed, id)
-      const source = await htmlDocument(ed, id)
+      const source = props.pageHtml || (await htmlDocument(ed, id))
       if (key === generation) html.value = source
     } catch (e) {
       if (key !== generation) return
@@ -208,7 +209,9 @@ onUnmounted(() => {
   >
     <div class="reviewBar">
       <div class="group">
-        <button title="返回设计 (Esc)" @click="dialog?.close()"><ArrowLeft />返回设计</button>
+        <button title="返回设计 (Esc)" @click="dialog?.close()">
+          <ArrowLeft />{{ props.pageHtml ? '返回工作台' : '返回设计' }}
+        </button>
         <i />
         <div class="picker" v-if="choices.length">
           <select aria-label="预览图层" v-model="current">

@@ -6,7 +6,7 @@ import { Copy, Download } from '@lucide/vue'
 import { zipSync, strToU8 } from 'fflate'
 import { download } from './files'
 const ed = useEditor()
-const emit = defineEmits<{ notice: [message: string] }>()
+const emit = defineEmits<{ edit: []; notice: [message: string] }>()
 const modes = ['html', 'react', 'vue'] as const
 const mode = ref<CodeFramework>('html')
 const files = shallowRef<CodeFile[]>([])
@@ -83,6 +83,9 @@ function save() {
         <button title="复制代码" @click="copy"><Copy /></button>
       </div>
       <pre>{{ source }}</pre>
+      <button v-if="mode === 'html'" class="outline" @click="emit('edit')">
+        在分屏中编辑 HTML / CSS
+      </button>
       <button class="primary" @click="save"><Download />下载源码 ZIP</button>
       <small>含样式和资源的{{ mode === 'html' ? '页面片段' : '组件源码' }}，需接入项目使用。</small>
     </template>

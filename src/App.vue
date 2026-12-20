@@ -1,11 +1,24 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import {
+  defineAsyncComponent,
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+  watch
+} from 'vue'
 import { createDefaultEditorState, createEditor } from '@open-pencil/core'
 import { SceneGraph, type SceneNode } from '@open-pencil/scene-graph'
 import { provideEditor } from '@open-pencil/vue'
 import { CanvasRoot, CanvasSurface } from '@open-pencil/vue/canvas'
 import {
   Play,
+  Rows2,
+  ScanEye,
+  Folder,
+  Boxes,
   Undo2,
   Redo2,
   Download,
@@ -42,8 +55,11 @@ import { sample, rgb } from './sample'
 import { download, localDraft, parse, serialize } from './files'
 import Inspector from './Inspector.vue'
 import Review from './Review.vue'
+import { useProject } from './web/useProject'
+import { isCode } from './web/project'
 import CodePanel from './CodePanel.vue'
 
+const Studio = defineAsyncComponent(() => import('./web/Studio.vue'))
 const graph = new SceneGraph()
 const state = reactive(createDefaultEditorState(graph.getPages()[0]!.id))
 const ed = createEditor({ graph, state })
@@ -59,10 +75,45 @@ const tools = [
 const input = ref<HTMLInputElement>()
 const assetInput = ref<HTMLInputElement>()
 
+const { mode, web, open, project, saved, loading, changed, urls, version, exportWeb } = useProject(
+  ed,
+  notify
+)
+const studio = ref<InstanceType<typeof Studio>>()
+const resourceTab = ref(false)
 const reviewing = ref(false)
+const reviewHtml = ref('')
+const reviewSide = ref(false)
+function review(html = '', side = true) {
+  reviewHtml.value = html
+  reviewSide.value = side
+  reviewing.value = true
+}
+async function filesPanel() {
+  await open('split')
+  await nextTick()
+  if (web.value) studio.value?.showFiles('files')
+}
+function importFiles(files?: FileList | null) {
+  dragging.value = false
+  if (!files?.length) return
+  const list = Array.from(files)
+  if (list.some((f) => isCode(f.name))) void open('split', list)
+  else if (list.length > 1) notify('请一次导入一个设计文件，或同时选择 HTML、CSS 和图片')
+  else {
+    mode.value = 'design'
+    void load(list[0])
+  }
+}
 const code = ref(false)
 const left = ref(window.innerWidth > 860)
 const right = ref(window.innerWidth > 700)
+const compact = matchMedia('(max-width: 700px)')
+function compactChanged() {
+  left.value = !compact.matches
+  right.value = !compact.matches
+}
+compact.addEventListener('change', compactChanged)
 const search = ref(false)
 const query = ref('')
 const folded = ref(new Set<string>())
@@ -110,6 +161,10 @@ function icon(n: SceneNode) {
       } as Record<string, typeof Frame>
     )[n.type] ?? Square
   )
+}
+function focusLayer(id: string) {
+  ed.select([id])
+  ed.zoomToSelection()
 }
 function toggleSearch() {
   search.value = !search.value
@@ -265,7 +320,7 @@ async function load(file?: File) {
 }
 function choose(e: Event) {
   const el = e.target as HTMLInputElement
-  void load(el.files?.[0])
+  importFiles(el.files)
   el.value = ''
 }
 async function save() {
@@ -289,6 +344,7 @@ async function changePage(e: Event) {
 }
 function key(e: KeyboardEvent) {
   if (
+    web.value ||
     reviewing.value ||
     busy.value ||
     state.editingTextId ||
@@ -323,7 +379,8 @@ function key(e: KeyboardEvent) {
   e.preventDefault()
 }
 function beforeLeave(e: BeforeUnloadEvent) {
-  if (status.value.startsWith('保存中') || status.value.startsWith('未保存')) e.preventDefault()
+  if ([status.value, saved.value].some((t) => t.startsWith('保存中') || t.startsWith('未保存')))
+    e.preventDefault()
 }
 onMounted(() => {
   window.addEventListener('keydown', key)
@@ -334,6 +391,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', beforeLeave)
   clearTimeout(saveTimer)
   clearTimeout(notifyTimer)
+  compact.removeEventListener('change', compactChanged)
   ed.dispose()
 })
 </script>
@@ -342,13 +400,14 @@ onUnmounted(() => {
   <main
     @dragover.prevent="dragging = true"
     @dragleave.self="dragging = false"
-    @drop.prevent="load($event.dataTransfer?.files[0])"
+    @drop.prevent="importFiles($event.dataTransfer?.files)"
   >
     <input
       ref="input"
       hidden
       type="file"
-      accept=".fig,.pen,.sketch,.svg,.png,.jpg,.jpeg,.webp"
+      multiple
+      accept=".fig,.pen,.sketch,.svg,.png,.jpg,.jpeg,.webp,.html,.htm,.css,.woff,.woff2,.avif,.gif"
       @change="choose"
     />
     <input
@@ -358,92 +417,120 @@ onUnmounted(() => {
       accept=".svg,.png,.jpg,.jpeg,.webp"
       @change="choose"
     />
-    <header>
+    <header class="mainHead">
       <div class="brand"><img src="/leaf.svg" alt="" /><strong>Frameleaf</strong></div>
-      <div class="history">
-        <button title="新建设计" @click="blank"><FilePlus2 /></button>
-        <button title="撤销 ⌘Z" :disabled="!undo.back" @click="ed.undoAction()"><Undo2 /></button>
-        <button title="重做 ⇧⌘Z" :disabled="!undo.forward" @click="ed.redoAction()">
-          <Redo2 />
-        </button>
-      </div>
-      <div class="title">
+      <div class="projectLabel">
         <input
+          v-if="!web"
           aria-label="文件名"
           :value="title"
           @change="rename"
           @keydown.enter="($event.target as HTMLInputElement).blur()"
         />
+        <span v-else>{{ project?.entry }}</span>
+      </div>
+      <div class="modebar">
+        <button :aria-pressed="mode === 'design'" @click="open('design')"><PenTool />设计</button>
+        <button :aria-pressed="mode === 'code'" @click="open('code')"><CodeXml />代码</button>
+        <button :aria-pressed="mode === 'split'" @click="open('split')"><Rows2 />分屏</button>
+        <button title="设计与网页对比" @click="web ? studio?.compare() : review()">
+          <ScanEye />对比
+        </button>
       </div>
       <div class="fileActions">
-        <button
-          class="reviewButton"
-          title="预览与对比"
-          :disabled="!!busy || !!fatal"
-          @click="reviewing = true"
-        >
-          <Play /><span>预览与对比</span>
-        </button>
-        <button class="outline" title="导入 FIG、PEN、Sketch、SVG 或图片" @click="input?.click()">
+        <button class="outline" title="导入设计稿、HTML、CSS 或图片" @click="input?.click()">
           <FolderOpen /><span>导入文件</span>
         </button>
-        <button class="primary" title="下载 .fig 设计文件" @click="save">
+        <button v-if="web" class="outline" title="下载网页 ZIP" @click="exportWeb">
+          <Download /><span>下载网页</span>
+        </button>
+        <button v-else class="outline" title="下载 .fig 设计文件" @click="save">
           <Download /><span>下载设计</span>
+        </button>
+        <button
+          class="primary"
+          :title="web ? '运行网页' : '预览与对比'"
+          @click="web ? studio?.run() : review('', false)"
+        >
+          <Play /><span>运行</span>
         </button>
       </div>
     </header>
-    <div class="workspace">
+    <div class="workspace" v-show="!web">
       <aside v-if="left" class="left">
-        <div class="panelTitle">
-          <Layers />图层<button title="搜索图层" @click="toggleSearch">
-            <Search />
+        <div class="tabs designNav">
+          <button :class="{ on: !resourceTab }" @click="resourceTab = false"><Layers />图层</button>
+          <button @click="filesPanel"><Folder />文件</button>
+          <button :class="{ on: resourceTab }" @click="resourceTab = true"><Boxes />资源</button>
+        </div>
+        <div v-if="resourceTab" class="designResources">
+          <button class="outline" @click="assetInput?.click()"><Picture />插入图片或 SVG</button>
+          <button
+            class="layerName"
+            v-for="{ node: n } in rows.filter((r) => r.node.fills.some((f) => f.type === 'IMAGE'))"
+            :key="n.id"
+            @click="focusLayer(n.id)"
+          >
+            <Picture /><span>{{ n.name }}</span>
           </button>
         </div>
-        <div class="page">
-          <PanelsTopLeft /><select
-            aria-label="页面"
-            :value="state.currentPageId"
-            @change="changePage"
-          >
-            <option v-for="p in pages" :key="p.id" :value="p.id">{{ p.name }}</option></select
-          ><ChevronDown />
-        </div>
-        <input v-if="search" class="search" v-model="query" placeholder="搜索图层" />
-        <nav>
-          <div
-            class="layer"
-            v-for="{ node: n, depth } in rows"
-            :key="n.id"
-            :class="{ selected: state.selectedIds.has(n.id), hiddenNode: !n.visible }"
-            :style="{ paddingLeft: 5 + depth * 16 + 'px' }"
-          >
-            <button
-              v-if="n.childIds.length"
-              :title="folded.has(n.id) ? '展开' : '收起'"
-              @click="toggle(n.id)"
+        <template v-else>
+          <div class="page">
+            <PanelsTopLeft /><select
+              aria-label="页面"
+              :value="state.currentPageId"
+              @change="changePage"
             >
-              <ChevronRight v-if="folded.has(n.id)" /><ChevronDown v-else /></button
-            ><i v-else />
-            <button
-              class="layerName"
-              @click="ed.select([n.id], $event.shiftKey)"
-              @dblclick="ed.zoomToSelection()"
-            >
-              <component :is="icon(n)" /><span>{{ n.name }}</span>
-            </button>
-            <LockKeyhole v-if="n.locked" />
-            <button
-              class="toggleEye"
-              title="显示或隐藏"
-              @click="ed.updateNodeWithUndo(n.id, { visible: !n.visible })"
-            >
-              <Eye v-if="n.visible" /><EyeOff v-else />
-            </button>
+              <option v-for="p in pages" :key="p.id" :value="p.id">{{ p.name }}</option></select
+            ><ChevronDown />
           </div>
-          <p v-if="!rows.length" class="muted">
-            {{ query ? '没有匹配的图层' : '当前页面还没有图层' }}
-          </p>
-        </nav>
+          <div class="designHistory">
+            <button title="新建设计" @click="blank"><FilePlus2 /></button>
+            <button title="撤销 ⌘Z" :disabled="!undo.back" @click="ed.undoAction()">
+              <Undo2 />
+            </button>
+            <button title="重做 ⇧⌘Z" :disabled="!undo.forward" @click="ed.redoAction()">
+              <Redo2 />
+            </button>
+            <button title="搜索图层" @click="toggleSearch"><Search /></button>
+          </div>
+          <input v-if="search" class="search" v-model="query" placeholder="搜索图层" />
+          <nav>
+            <div
+              class="layer"
+              v-for="{ node: n, depth } in rows"
+              :key="n.id"
+              :class="{ selected: state.selectedIds.has(n.id), hiddenNode: !n.visible }"
+              :style="{ paddingLeft: 5 + depth * 16 + 'px' }"
+            >
+              <button
+                v-if="n.childIds.length"
+                :title="folded.has(n.id) ? '展开' : '收起'"
+                @click="toggle(n.id)"
+              >
+                <ChevronRight v-if="folded.has(n.id)" /><ChevronDown v-else /></button
+              ><i v-else />
+              <button
+                class="layerName"
+                @click="ed.select([n.id], $event.shiftKey)"
+                @dblclick="ed.zoomToSelection()"
+              >
+                <component :is="icon(n)" /><span>{{ n.name }}</span>
+              </button>
+              <LockKeyhole v-if="n.locked" />
+              <button
+                class="toggleEye"
+                title="显示或隐藏"
+                @click="ed.updateNodeWithUndo(n.id, { visible: !n.visible })"
+              >
+                <Eye v-if="n.visible" /><EyeOff v-else />
+              </button>
+            </div>
+            <p v-if="!rows.length" class="muted">
+              {{ query ? '没有匹配的图层' : '当前页面还没有图层' }}
+            </p>
+          </nav>
+        </template>
         <footer>
           <Check v-if="status === '已保存到本地'" />{{ status
           }}<button title="键盘快捷键" @click="help = true"><Keyboard /></button>
@@ -481,18 +568,43 @@ onUnmounted(() => {
       </div>
       <aside v-if="right" class="right" :class="{ coding: code }">
         <div class="tabs">
-          <button :class="{ on: !code }" @click="code = false"><PenTool />设计</button>
-          <button :class="{ on: code }" @click="code = true"><CodeXml />代码</button>
+          <button :class="{ on: !code }" @click="code = false"><PenTool />设计属性</button>
+          <button :class="{ on: code }" @click="code = true"><CodeXml />生成代码</button>
         </div>
-        <CodePanel v-if="code" @notice="notify" /><Inspector v-else />
+        <CodePanel v-if="code" @edit="open('split', 'generate')" @notice="notify" /><Inspector
+          v-else
+        />
       </aside>
     </div>
-    <Review v-if="reviewing" @close="reviewing = false" />
+    <Suspense v-if="project"
+      ><Studio
+        v-show="web"
+        :key="version"
+        ref="studio"
+        :mode="mode"
+        :project="project"
+        :saved="saved"
+        :changed="changed"
+        :urls="urls"
+        @open="open('split', $event)"
+        @mode="open($event)"
+        @compare="review($event)"
+        @notice="notify"
+      /><template #fallback><div class="overlay">正在加载编辑器…</div></template></Suspense
+    >
+    <Review
+      v-if="reviewing"
+      :page-html="reviewHtml"
+      :side-by-side="reviewSide"
+      @close="reviewing = false"
+    />
     <div class="toast" v-if="notice" role="status">{{ notice }}</div>
     <div class="overlay drop" v-if="dragging" @dragleave="dragging = false">
-      松开以导入设计或图片
+      松开以导入设计或网页文件
     </div>
-    <div class="overlay" v-if="busy || fatal">{{ fatal || busy }}</div>
+    <div class="overlay" v-if="busy || fatal || loading">
+      {{ fatal || busy || '正在准备网页…' }}
+    </div>
     <div class="overlay" v-if="help" @click.self="help = false">
       <div class="help">
         <h4>

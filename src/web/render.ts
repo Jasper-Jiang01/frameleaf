@@ -1,0 +1,161 @@
+import {
+  parse,
+  parseFragment,
+  serialize,
+  defaultTreeAdapter as tree,
+  type DefaultTreeAdapterMap
+} from 'parse5'
+import type { Project } from './project'
+import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
+
+type ElementNode = DefaultTreeAdapterMap['element']
+export interface Layer {
+  id: string
+  depth: number
+  name: string
+  tag: string
+  from: number
+  to: number
+  line: number
+}
+const policy =
+  "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'"
+const blocked =
+  /^(script|iframe|frame|frameset|object|embed|base|meta|foreignobject|template|animate.*|set|noscript|portal|noembed|applet)$/i
+
+// Parse outside the live DOM, then resolve local URLs without making network requests.
+// The preview iframe never gets allow-scripts. Original files stay intact for export.
+export function buildPage(project: Project, urls: Map<string, string>) {
+  const path = project.entry
+  const sources = new Map(project.sources.map((f) => [f.path, f.text]))
+  const html = sources.get(path) ?? ''
+  const doc = parse(html, { sourceCodeLocationInfo: true })
+  const layers: Layer[] = []
+  const missing = new Set<string>()
+  const used = new Set<string>()
+  function resolve(raw: string, base: string) {
+    if (!raw || raw.startsWith('#') || /^data:/i.test(raw)) return raw
+    try {
+      const url = new URL(
+        raw,
+        'https://local.invalid/' + base.split('/').map(encodeURIComponent).join('/')
+      )
+      if (url.origin === 'https://local.invalid') {
+        const name = decodeURIComponent(url.pathname.slice(1))
+        if (sources.has(name) || urls.has(name)) return name
+      }
+    } catch {
+      /* Report unresolved references in the status bar. */
+    }
+    missing.add(raw)
+    return ''
+  }
+  function asset(raw: string, base: string) {
+    const key = resolve(raw, base)
+    return urls.get(key) ?? (key.match(/^(data:|#)/i) ? key : '')
+  }
+  let imports = 0
+  function css(text: string, base: string, parents: string[] = []): string {
+    return text
+      .replace(/@import\s+(?:url\(\s*)?["']?([^"'\s;)]+)["']?\s*\)?\s*;/gi, (_, ref: string) => {
+        const name = resolve(ref, base)
+        if (
+          !sources.has(name) ||
+          parents.includes(name) ||
+          parents.length > 12 ||
+          ++imports > 300 ||
+          !/\.css$/i.test(name)
+        )
+          return ''
+        used.add(name)
+        return css(sources.get(name)!, name, [...parents, name])
+      })
+      .replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (_, quote, ref: string) => {
+        const result = asset(ref.trim(), base)
+        return result ? 'url("' + result.replaceAll('"', '%22') + '")' : 'none'
+      })
+      .replace(/<\/style/gi, '<\\/style')
+  }
+  function visit(parent: DefaultTreeAdapterMap['parentNode'], depth: number, inBody = false) {
+    for (const child of [...parent.childNodes]) {
+      if (!('tagName' in child)) continue
+      const node: ElementNode = child
+      const tag = node.tagName.toLowerCase()
+      const attr = (name: string) => node.attrs.find((a) => a.name === name)?.value ?? ''
+      if (blocked.test(tag)) {
+        tree.detachNode(node)
+        continue
+      }
+      if (tag === 'link') {
+        if (!/\bstylesheet\b/i.test(attr('rel'))) {
+          tree.detachNode(node)
+          continue
+        }
+        const file = resolve(attr('href'), path)
+        if (!/\.css$/i.test(file) || !sources.has(file)) {
+          tree.detachNode(node)
+          continue
+        }
+        used.add(file)
+        node.tagName = node.nodeName = 'style'
+        node.attrs = node.attrs.filter((a) => a.name === 'media')
+        tree.insertText(node, css(sources.get(file)!, file, [file]))
+        continue
+      }
+      if (tag === 'style') {
+        for (const c of node.childNodes) if ('value' in c) c.value = css(c.value, path)
+        continue
+      }
+      node.attrs = node.attrs.filter(
+        (a) =>
+          !/^on|^(data-fl-node|srcset|action|formaction|target|ping|autofocus|is|srcdoc|nonce)$/i.test(
+            a.name
+          )
+      )
+      for (const a of node.attrs) {
+        if (
+          a.name === 'src' ||
+          a.name === 'poster' ||
+          a.name === 'background' ||
+          a.name === 'href'
+        ) {
+          a.value = tag === 'a' && !a.value.startsWith('#') ? '' : asset(a.value, path)
+        }
+        if (a.name === 'style') a.value = css(a.value, path)
+      }
+      node.attrs = node.attrs.filter(
+        (a) => !['src', 'href', 'poster'].includes(a.name) || !!a.value
+      )
+      const loc = node.sourceCodeLocation?.startTag
+      const visible = inBody && !!loc && tag !== 'title'
+      if (visible) {
+        const id = String(layers.length)
+        const name = attr('id')
+          ? '#' + attr('id')
+          : attr('class')
+            ? '.' + attr('class').trim().split(/\s+/)[0]
+            : tag
+        layers.push({
+          id,
+          depth,
+          name,
+          tag,
+          from: loc.startOffset,
+          to: loc.endOffset,
+          line: loc.startLine
+        })
+        node.attrs.push({ name: 'data-fl-node', value: id })
+      }
+      visit(node, depth + (visible ? 1 : 0), inBody || tag === 'body')
+    }
+  }
+  visit(doc, 0)
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>@font-face{font-family:Inter;src:url("${inter}");font-weight:100 900}</style>`
+  const root = doc.childNodes.find((c) => 'tagName' in c && c.tagName === 'html') as ElementNode
+  const header = root.childNodes.find((c) => 'tagName' in c && c.tagName === 'head') as ElementNode
+  const meta = parseFragment(header, head, {})
+  for (const tag of meta.childNodes) tag.parentNode = header
+  header.childNodes.unshift(...meta.childNodes)
+  const srcdoc = '<!doctype html>' + serialize(doc).replace(/^<!doctype html>/i, '')
+  return { srcdoc, layers, missing: [...missing], used }
+}

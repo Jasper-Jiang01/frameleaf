@@ -29,7 +29,11 @@ export function download(name: string, data: Uint8Array) {
 }
 
 export function localDraft(next?: Draft) {
-  return new Promise<Draft | undefined>((resolve, reject) => {
+  return storedDraft<Draft>('latest', next)
+}
+
+export function storedDraft<T>(key: string, next?: T) {
+  return new Promise<T | undefined>((resolve, reject) => {
     const open = indexedDB.open('frameleaf', 1)
     open.onupgradeneeded = () => open.result.createObjectStore('drafts')
     open.onerror = () => reject(open.error)
@@ -37,7 +41,7 @@ export function localDraft(next?: Draft) {
       const db = open.result
       const tx = db.transaction('drafts', next ? 'readwrite' : 'readonly')
       const store = tx.objectStore('drafts')
-      const request = next ? store.put(next, 'latest') : store.get('latest')
+      const request = next ? store.put(next, key) : store.get(key)
       tx.oncomplete = () => {
         db.close()
         resolve(next ?? request.result)

@@ -81,11 +81,9 @@ svg {
 header,
 .brand,
 .fileActions,
-.history,
 .row,
 h4,
 footer,
-.panelTitle,
 .tabs,
 .layer,
 .page,
@@ -112,31 +110,7 @@ header {
 .brand img {
   width: 29px;
 }
-.history {
-  gap: 4px;
-  border-left: 1px solid var(--line);
-  padding-left: 14px;
-}
-.history svg {
-  width: 18px;
-  height: 18px;
-}
-.title {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 24%;
-}
-.title input {
-  width: 100%;
-  font-size: 14px;
-  font-weight: 600;
-  text-align: center;
-  padding: 7px;
-  border-radius: 6px;
-  text-overflow: ellipsis;
-}
-.title input:hover,
+.projectLabel input:hover,
 .name:hover {
   background: var(--wash);
 }
@@ -178,7 +152,6 @@ aside {
   width: clamp(212px, 17.4vw, 276px);
   border-right: 1px solid var(--line);
 }
-.panelTitle,
 .tabs {
   height: 51px;
   flex: none;
@@ -187,7 +160,6 @@ aside {
   gap: 9px;
   padding: 0 16px;
 }
-.panelTitle button,
 footer button,
 h4 button {
   margin-left: auto;
@@ -626,9 +598,6 @@ kbd {
     gap: 10px;
     padding: 0 12px;
   }
-  .history {
-    padding-left: 7px;
-  }
 }
 @media (max-width: 860px) {
   .left {
@@ -665,22 +634,8 @@ kbd {
   .left ~ .stage .panels {
     left: 17px;
   }
-  .history {
-    gap: 0;
-  }
-  .history button {
-    padding: 4px;
-  }
   .fileActions button {
     padding: 0 9px;
-  }
-  .title {
-    width: calc(100% - 262px);
-    left: 55%;
-  }
-  .title input {
-    font-size: 12px;
-    padding: 4px;
   }
   .panels {
     left: 10px;
@@ -689,42 +644,128 @@ kbd {
     right: 10px;
   }
 }
-.reviewButton {
-  background: var(--tint);
-  color: #593bcf;
+.mainHead {
+  height: 62px;
+  gap: 16px;
+}
+.projectLabel {
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
+  max-width: 17vw;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 550;
-  min-height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
 }
-.reviewButton:hover {
-  background: #e3dcff;
+.projectLabel input {
+  padding: 6px;
+  width: 100%;
+  border-radius: 6px;
+  text-overflow: ellipsis;
 }
-.reviewButton svg {
+
+.modebar {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px;
+  gap: 3px;
+  border-radius: 11px;
+  background: var(--wash);
+}
+.modebar button {
+  padding: 0 15px;
+  color: #666b7d;
+  font-weight: 500;
+  min-height: 32px;
+}
+.modebar button[aria-pressed='true'] {
+  color: var(--purple);
+  background: #fff;
+  box-shadow: 0 1px 5px #241b481a;
+  font-weight: 600;
+}
+.fileActions .primary svg {
   fill: currentColor;
   width: 14px;
 }
-@media (max-width: 1120px) {
-  .title {
-    width: 19%;
-    left: 44%;
+.designNav {
+  gap: 4px;
+  justify-content: space-between;
+  padding: 0 12px;
+}
+.designHistory {
+  display: flex;
+  padding: 0 12px 9px;
+  gap: 5px;
+  color: #676d80;
+}
+.designHistory button:last-child {
+  margin-left: auto;
+}
+.designResources {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+}
+.designResources button {
+  flex: none;
+}
+@media (max-width: 1150px) {
+  .fileActions .outline span {
+    display: none;
   }
-  .reviewButton span {
+  .projectLabel {
+    max-width: 14vw;
+  }
+  .modebar button {
+    padding: 0 9px;
+  }
+}
+@media (max-width: 940px) {
+  .mainHead .brand strong {
+    display: none;
+  }
+  .mainHead .fileActions button {
+    padding: 0 8px;
+  }
+  .modebar button svg {
     display: none;
   }
 }
-@media (max-width: 860px) {
-  .title {
-    left: 50%;
-    width: 27%;
+@media (max-width: 650px) {
+  .projectLabel {
+    display: none;
   }
-}
-@media (max-width: 700px) {
-  .title {
-    width: calc(100% - 320px);
-    left: 49%;
-  }
-  .fileActions {
+  .mainHead {
+    padding: 0 7px;
     gap: 4px;
+  }
+  .mainHead .modebar {
+    position: static;
+    transform: none;
+    gap: 0;
+    margin: auto;
+  }
+  .modebar button {
+    font-size: 12px;
+    padding: 0 6px;
+  }
+  .mainHead .fileActions {
+    margin: 0;
+    gap: 3px;
+  }
+  .mainHead .fileActions button {
+    padding: 0 6px;
+  }
+  .mainHead .brand img {
+    width: 23px;
   }
 }

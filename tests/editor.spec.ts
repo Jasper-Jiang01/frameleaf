@@ -45,7 +45,7 @@ test('draw and generate HTML, React, Vue archives', async ({ page }) => {
   await page.mouse.move(650, 355, { steps: 5 })
   await page.mouse.up()
   await expect(page.getByLabel('width', { exact: true })).toHaveValue('210')
-  await page.getByText('代码', { exact: true }).click()
+  await page.getByText('生成代码', { exact: true }).click()
   for (const [key, ext] of [
     ['HTML', '.html'],
     ['React', '.tsx'],
@@ -127,7 +127,7 @@ test('open minimal pen and Sketch archives and insert a bitmap', async ({ page }
 })
 
 test('live code follows selection and contains sample artwork', async ({ page }) => {
-  await page.getByText('代码', { exact: true }).click()
+  await page.getByText('生成代码', { exact: true }).click()
   await expect(page.locator('pre')).toContainText('Distant Peaks')
   const download = page.waitForEvent('download')
   await page.getByText('下载源码 ZIP').click()
