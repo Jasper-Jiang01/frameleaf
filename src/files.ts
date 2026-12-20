@@ -1,0 +1,51 @@
+import { figFormat, penFormat, sketchFormat } from '@open-pencil/core/io'
+import type { SceneGraph } from '@open-pencil/scene-graph'
+
+export interface Draft {
+  title: string
+  bytes: Uint8Array
+}
+
+export async function parse(name: string, data: Uint8Array) {
+  const format = [figFormat, penFormat, sketchFormat].find((f) => f.matchesFile?.(name))
+  if (!format?.readDocument) throw Error('无法识别文件格式')
+  const { graph } = await format.readDocument({ name, data })
+  if (!graph.getPages().length || graph.documentKind !== 'design') throw Error('需要设计文档')
+  return graph
+}
+
+export async function serialize(graph: SceneGraph, title: string): Promise<Draft> {
+  const { data } = await figFormat.writeDocument!(graph, { documentName: title })
+  if (typeof data === 'string') throw Error('设计文件编码错误')
+  return { title, bytes: data }
+}
+
+export function download(name: string, data: Uint8Array) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([new Uint8Array(data)]))
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+}
+
+export function localDraft(next?: Draft) {
+  return new Promise<Draft | undefined>((resolve, reject) => {
+    const open = indexedDB.open('frameleaf', 1)
+    open.onupgradeneeded = () => open.result.createObjectStore('drafts')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('drafts', next ? 'readwrite' : 'readonly')
+      const store = tx.objectStore('drafts')
+      const request = next ? store.put(next, 'latest') : store.get('latest')
+      tx.oncomplete = () => {
+        db.close()
+        resolve(next ?? request.result)
+      }
+      tx.onabort = () => {
+        db.close()
+        reject(tx.error)
+      }
+    }
+  })
+}
