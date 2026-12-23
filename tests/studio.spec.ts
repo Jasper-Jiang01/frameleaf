@@ -163,7 +163,7 @@ test('narrow screens keep mode controls and code workspace accessible', async ({
   await page.getByTitle('切换文件栏').click()
   await expect(page.locator('.navigator')).toBeVisible()
   await page.locator('.quick').getByTitle('新建网页').click()
-  await expect(live(page).locator('button')).toHaveText('提交')
+  await expect(live(page).locator('body')).toBeEmpty()
   await mode(page, '代码').click()
   await expect(page.locator('.browserPane')).not.toBeVisible()
   await mode(page, '设计稿').click()

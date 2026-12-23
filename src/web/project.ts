@@ -70,33 +70,8 @@ function create(sources: Source[], assets: Asset[] = [], width = 1280, height = 
 }
 export function blankProject() {
   return create([
-    source('index.html', documentText('  <button class="submit">提交</button>', ['style.css'])),
-    source(
-      'style.css',
-      `body {
-  margin: 0;
-  display: grid;
-  min-height: 100vh;
-  place-items: center;
-  background: #f5f5fa;
-}
-
-.submit {
-  width: 120px;
-  height: 40px;
-  border: none;
-  border-radius: 16px;
-  background: #6849e8;
-  color: white;
-  font-size: 15px;
-  cursor: pointer;
-}
-
-.submit:hover {
-  background: #5135ce;
-}
-`
-    )
+    source('index.html', documentText('', ['style.css'])),
+    source('style.css', 'body {\n  margin: 0;\n}\n')
   ])
 }
 export async function fromDesign(ed: Editor) {
