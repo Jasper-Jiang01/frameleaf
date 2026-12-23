@@ -216,4 +216,4 @@ npm test
 
 欢迎提交 [Issue](https://github.com/Jasper-Jiang01/frameleaf/issues) 或 Pull Request。报告还原问题时，请附上浏览器版本、视口尺寸、最小可复现文件和预期截图，先移除敏感内容。修改导入、导出或编辑行为时，建议一起补上对应的浏览器用例。
 
-[MIT License](../LICENSE) © Frameleaf contributors。第三方依赖与字体遵循各自的许可证。
+[AGPL-3.0 License](../LICENSE) · [品牌与商标声明](../TRADEMARKS.md) © Frameleaf contributors。第三方依赖与字体遵循各自的许可证。

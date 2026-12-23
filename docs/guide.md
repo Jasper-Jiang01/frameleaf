@@ -141,4 +141,4 @@ v1.0.2 includes standalone visual editing for HTML/CSS, Vue 3, React 19, and Tai
 
 [Issues](https://github.com/Jasper-Jiang01/frameleaf/issues) and pull requests are welcome. Include a minimal reproduction, browser version, viewport dimensions and expected rendering when reporting a visual issue. Remove private content from examples and screenshots.
 
-[MIT License](../LICENSE) © Frameleaf contributors. Third-party libraries and fonts retain their own licenses.
+[AGPL-3.0 License](../LICENSE) · [Trademarks](../TRADEMARKS.md) © Frameleaf contributors. Third-party libraries and fonts retain their own licenses.

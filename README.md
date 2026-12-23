@@ -3,7 +3,7 @@
   <h1>Frameleaf</h1>
   <p><strong>Edit a working page visually. Hand off the source files.</strong></p>
   <p>English · <a href="README.zh-CN.md">简体中文</a></p>
-  <p><a href="https://jasper-jiang01.github.io/frameleaf/?lang=en&demo=aurora"><strong>Try Live Demo</strong></a> · <a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">MIT license</a></p>
+  <p><a href="https://jasper-jiang01.github.io/frameleaf/?lang=en&demo=aurora"><strong>Try Live Demo</strong></a> · <a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">AGPL-3.0 License</a></p>
 </div>
 
 Frameleaf is an open-source visual workspace for existing **React 19, Vue 3, and HTML/CSS (including Tailwind CSS)** projects. Open a local folder, select an element on the running page, resize directly on the canvas, and adjust text, spacing, color or layout. Export selective `git apply` patches, three-way merge updated projects, or download a full ZIP. It runs locally in your browser without an account or API key.
@@ -123,4 +123,11 @@ Built with React 19, TypeScript, Vite, a CanvasKit-powered vector canvas, Vue 3 
 
 If an edit affects the wrong element, [report it](https://github.com/Jasper-Jiang01/frameleaf/issues) with a small Vue or HTML/CSS example, your browser version, viewport width and the result you expected. Remove private data first.
 
-[MIT License](LICENSE) © Frameleaf contributors
+## License & Commercial Use
+
+Frameleaf is dual-licensed:
+- **Open Source**: Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE). If you modify Frameleaf or host a modified version as a network service (SaaS), you must make the complete corresponding source code available under AGPL-3.0.
+- **Commercial License**: If you wish to use or embed Frameleaf in closed-source or proprietary commercial products without AGPL-3.0 copyleft obligations, please contact the maintainer via [GitHub](https://github.com/Jasper-Jiang01/frameleaf) for a commercial license.
+- **Trademarks**: The Frameleaf name and logo are protected under [TRADEMARKS.md](TRADEMARKS.md).
+
+© Frameleaf contributors

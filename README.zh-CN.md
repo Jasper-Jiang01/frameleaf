@@ -3,7 +3,7 @@
   <h1>Frameleaf</h1>
   <p><strong>让设计师直接修改真实网页，开发者可以逐行检查变更。</strong></p>
   <p><a href="README.md">English</a> · 简体中文</p>
-  <p><a href="https://jasper-jiang01.github.io/frameleaf/?demo=aurora"><strong>在线体验 Live Demo</strong></a> · <a href="#本地运行">本地运行</a> · <a href="#编辑-vue-工程">Vue 工程</a> · <a href="#试着改一个按钮">跟做示例</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="LICENSE">MIT 许可</a></p>
+  <p><a href="https://jasper-jiang01.github.io/frameleaf/?demo=aurora"><strong>在线体验 Live Demo</strong></a> · <a href="#本地运行">本地运行</a> · <a href="#编辑-vue-工程">Vue 工程</a> · <a href="#试着改一个按钮">跟做示例</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="LICENSE">AGPL-3.0 许可</a></p>
 </div>
 
 Frameleaf 是一个在浏览器本地运行的开源可视化工作台。打开已有的 **React 19、Vue 3 或 HTML/CSS（含 Tailwind CSS）** 项目，在画布上点选按钮、文字或容器，直接拖拽尺寸、调整圆角、颜色、间距与布局。修改保存在项目草稿里，支持逐项勾选导出 `git apply` 补丁、三方合并新版工程或导出完整 ZIP。无需账号或 API Key。
@@ -126,4 +126,11 @@ Frameleaf 宿主工作台基于 React 19、TypeScript 与 Vite 构建，内置 C
 
 如果一次编辑改到了其他元素，欢迎[提交 Issue](https://github.com/Jasper-Jiang01/frameleaf/issues)。请附上能复现问题的最小 Vue 或 HTML/CSS 示例、浏览器版本、视口宽度和预期效果，记得先移除敏感信息。
 
-[MIT License](LICENSE) © Frameleaf contributors
+## 开源协议与商业授权
+
+Frameleaf 采用 **AGPL-3.0 + 商业双许可** 模式：
+- **开源使用（AGPL-3.0）**：遵循 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)。个人、开源社区与团队可免费使用和修改；若对修改后的版本进行分发或部署为在线服务（SaaS），须同样以 AGPL-3.0 开源全部修改源码。
+- **商业授权**：如需在闭源或专有商业产品中集成、二次开发或托管 Frameleaf（免除 AGPL-3.0 传染开源义务），请通过 [GitHub](https://github.com/Jasper-Jiang01/frameleaf) 联系项目维护者获取商业授权。
+- **品牌与商标**：Frameleaf 名称与 Logo 受 [TRADEMARKS.md](TRADEMARKS.md) 保护，衍生项目请更换名称与图标。
+
+© Frameleaf contributors
