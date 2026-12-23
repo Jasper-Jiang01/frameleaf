@@ -3,7 +3,7 @@
   <h1>Frameleaf</h1>
   <p><strong>让设计师直接修改真实网页，开发者可以逐行检查变更。</strong></p>
   <p><a href="README.md">English</a> · 简体中文</p>
-  <p><a href="https://jasper-jiang01.github.io/frameleaf/"><strong>在线体验 Live Demo</strong></a> · <a href="#本地运行">本地运行</a> · <a href="#编辑-vue-工程">Vue 工程</a> · <a href="#试着改一个按钮">跟做示例</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="LICENSE">AGPL-3.0 许可</a></p>
+  <p><a href="https://jasper-jiang01.github.io/frameleaf/?demo=aurora"><strong>在线体验 Live Demo</strong></a> · <a href="#本地运行">本地运行</a> · <a href="#编辑-vue-工程">Vue 工程</a> · <a href="#试着改一个按钮">跟做示例</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="LICENSE">AGPL-3.0 许可</a></p>
 </div>
 
 Frameleaf 是一个在浏览器本地运行的开源可视化工作台。打开已有的 **React 19、Vue 3 或 HTML/CSS（含 Tailwind CSS）** 项目，在画布上点选按钮、文字或容器，直接拖拽尺寸、调整圆角、颜色、间距与布局。修改保存在项目草稿里，支持逐项勾选导出 `git apply` 补丁、三方合并新版工程或导出完整 ZIP。无需账号或 API Key。
