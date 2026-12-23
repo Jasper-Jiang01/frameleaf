@@ -1,11 +1,12 @@
-// Frameleaf Local Dev Bridge (PoC)
-// Exposes a strictly loopback-only HTTP bridge for real local frontend projects
-// so Frameleaf can inspect files and apply verified minimal patches without
-// overwriting concurrent edits made by Codex or teammates.
+// Frameleaf Local Dev Bridge
+// Exposes a strictly loopback-only HTTP bridge & dev-server proxy for real local
+// frontend projects so Frameleaf renders the target project's native Dev Server
+// (100% faithful private UI libs, Tailwind v4, plugins, APIs) and applies
+// verified minimal diffs directly to disk with instant HMR.
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { basename, relative, resolve, sep } from 'node:path'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, relative, resolve, sep } from 'node:path'
 
 const args = process.argv.slice(2)
 const dirArg = args.find((a) => !a.startsWith('--'))
@@ -16,7 +17,16 @@ if (!dirArg) {
 const portFlag = args.indexOf('--port')
 const urlFlag = args.indexOf('--url')
 const port = portFlag >= 0 ? Number(args[portFlag + 1]) : Number(process.env.PORT || 5390)
-const targetUrl = urlFlag >= 0 ? args[urlFlag + 1] : ''
+const rawTargetUrl = urlFlag >= 0 ? args[urlFlag + 1] : ''
+let targetOrigin = ''
+if (rawTargetUrl) {
+  const parsed = new URL(rawTargetUrl)
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) {
+    console.error('出于安全限制，--url 仅支持本机回环地址（localhost / 127.0.0.1）')
+    process.exit(1)
+  }
+  targetOrigin = parsed.origin
+}
 const root = resolve(dirArg)
 const token = process.env.FRAMELEAF_BRIDGE_TOKEN || randomBytes(16).toString('hex')
 
@@ -55,7 +65,7 @@ function readJson(req) {
     let raw = ''
     req.on('data', (chunk) => {
       raw += chunk
-      if (raw.length > 2 * 1024 * 1024) rejectBody(Error('Body too large'))
+      if (raw.length > 10 * 1024 * 1024) rejectBody(Error('Body too large'))
     })
     req.on('end', () => {
       try {
@@ -79,6 +89,135 @@ function corsHeaders(origin) {
   }
 }
 
+// Lightweight overlay injected into proxied local dev HTML for visual picking & live style preview.
+const overlayScript = `(() => {
+  if (window.__flBridgeOverlay) return
+  window.__flBridgeOverlay = true
+  let mode = 'pick'
+  let selectedEl = null
+  let hoveredEl = null
+  const hoverBox = document.createElement('div')
+  const selectBox = document.createElement('div')
+  for (const [el, color, dashed] of [[hoverBox, '#14b8a6', true], [selectBox, '#7c3aed', false]]) {
+    el.setAttribute('data-fl-overlay', '1')
+    Object.assign(el.style, {
+      position: 'fixed', pointerEvents: 'none', zIndex: '2147483646',
+      border: (dashed ? '1.5px dashed ' : '2px solid ') + color,
+      borderRadius: '3px', display: 'none', boxSizing: 'border-box'
+    })
+    document.documentElement.appendChild(el)
+  }
+  function paint(box, el) {
+    if (!el || !el.isConnected || mode !== 'pick') { box.style.display = 'none'; return }
+    const r = el.getBoundingClientRect()
+    if (!r.width && !r.height) { box.style.display = 'none'; return }
+    Object.assign(box.style, {
+      display: 'block', left: r.left + 'px', top: r.top + 'px',
+      width: r.width + 'px', height: r.height + 'px'
+    })
+  }
+  function componentOf(el) {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      const fk = Object.keys(cur).find(k => k.startsWith('__reactFiber$'))
+      if (fk) {
+        let f = cur[fk]
+        while (f) {
+          if (typeof f.type === 'function' && f.type.name) return f.type.name
+          f = f.return
+        }
+      }
+      if (cur.__vueParentComponent?.type?.__name) return cur.__vueParentComponent.type.__name
+    }
+    return ''
+  }
+  function describe(el) {
+    const r = el.getBoundingClientRect()
+    const cs = getComputedStyle(el)
+    const directText = [...el.childNodes].every(n => n.nodeType === 3) ? (el.textContent || '').trim() : ''
+    return {
+      tag: el.tagName.toLowerCase(),
+      id: el.id || '',
+      className: typeof el.className === 'string' ? el.className : '',
+      text: directText,
+      component: componentOf(el),
+      bounds: { left: r.left, top: r.top, width: r.width, height: r.height },
+      styles: {
+        width: cs.width, height: cs.height, padding: cs.padding, margin: cs.margin,
+        borderRadius: cs.borderRadius, backgroundColor: cs.backgroundColor, color: cs.color,
+        fontSize: cs.fontSize, fontWeight: cs.fontWeight, display: cs.display, gap: cs.gap
+      }
+    }
+  }
+  document.addEventListener('pointermove', (e) => {
+    if (mode !== 'pick') return
+    const target = e.target instanceof Element && !e.target.hasAttribute('data-fl-overlay') ? e.target : null
+    hoveredEl = target
+    paint(hoverBox, target)
+  }, true)
+  document.addEventListener('click', (e) => {
+    if (mode !== 'pick') return
+    const target = e.target instanceof Element && !e.target.hasAttribute('data-fl-overlay') ? e.target : null
+    if (!target) return
+    e.preventDefault()
+    e.stopPropagation()
+    selectedEl = target
+    paint(selectBox, target)
+    window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(target), route: location.pathname + location.search }, '*')
+  }, true)
+  window.addEventListener('scroll', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) }, true)
+  window.addEventListener('resize', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) })
+  window.addEventListener('message', (e) => {
+    const d = e.data
+    if (!d || !d.flBridge) return
+    if (d.type === 'mode') {
+      mode = d.mode === 'interact' ? 'interact' : 'pick'
+      if (mode !== 'pick') { hoverBox.style.display = 'none'; selectBox.style.display = 'none' }
+      else paint(selectBox, selectedEl)
+    } else if (d.type === 'previewStyle' && selectedEl && d.prop) {
+      selectedEl.style.setProperty(d.prop, d.value, 'important')
+      paint(selectBox, selectedEl)
+      window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(selectedEl), route: location.pathname + location.search }, '*')
+    }
+  })
+  window.parent.postMessage({ flBridge: true, type: 'ready', route: location.pathname + location.search }, '*')
+})();`
+
+async function proxyDevServer(req, res, url) {
+  const upstreamUrl = new URL(url.pathname + url.search, targetOrigin)
+  const headers = { ...req.headers, host: upstreamUrl.host }
+  delete headers['accept-encoding']
+  const upstream = await fetch(upstreamUrl, {
+    method: req.method,
+    headers,
+    redirect: 'manual'
+  })
+  const outHeaders = {}
+  upstream.headers.forEach((v, k) => {
+    const low = k.toLowerCase()
+    if (
+      low === 'x-frame-options' ||
+      low === 'content-security-policy' ||
+      low === 'content-encoding' ||
+      low === 'content-length' ||
+      low === 'transfer-encoding'
+    )
+      return
+    outHeaders[k] = v
+  })
+  const ct = upstream.headers.get('content-type') || ''
+  if (ct.includes('text/html')) {
+    let html = await upstream.text()
+    const inject = `<script src="/__frameleaf_overlay.js"></script>`
+    html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, inject + '</head>') : inject + html
+    res.writeHead(upstream.status, { ...outHeaders, 'content-type': ct })
+    res.end(html)
+  } else {
+    const buf = Buffer.from(await upstream.arrayBuffer())
+    res.writeHead(upstream.status, outHeaders)
+    res.end(buf)
+  }
+}
+
 const server = createServer(async (req, res) => {
   const headers = corsHeaders(req.headers.origin)
   const send = (code, data) => {
@@ -92,19 +231,83 @@ const server = createServer(async (req, res) => {
   }
   const url = new URL(req.url || '/', 'http://127.0.0.1')
   try {
+    if (req.method === 'GET' && url.pathname === '/__frameleaf_overlay.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
+      res.end(overlayScript)
+      return
+    }
     if (req.method === 'GET' && url.pathname === '/health') {
       const files = await scanFiles(root)
       return send(200, {
         ok: true,
         project: basename(root),
         root,
-        targetUrl,
+        targetUrl: targetOrigin,
         filesCount: files.length
       })
     }
     if (req.method === 'GET' && url.pathname === '/files') {
       const files = await scanFiles(root)
       return send(200, { files })
+    }
+    if (req.method === 'GET' && url.pathname === '/bundle') {
+      if (req.headers['x-frameleaf-token'] !== token) {
+        return send(401, { error: 'Missing or invalid X-Frameleaf-Token' })
+      }
+      const list = await scanFiles(root)
+      const sources = []
+      for (const item of list) {
+        const full = safeTarget(item.path)
+        if (!full) continue
+        sources.push({ path: item.path, text: await readFile(full, 'utf8') })
+      }
+      return send(200, {
+        ok: true,
+        project: basename(root),
+        targetUrl: targetOrigin,
+        sources
+      })
+    }
+    if (req.method === 'POST' && url.pathname === '/write') {
+      if (req.headers['x-frameleaf-token'] !== token) {
+        return send(401, { error: 'Missing or invalid X-Frameleaf-Token' })
+      }
+      const { files } = await readJson(req)
+      if (!Array.isArray(files) || !files.length) {
+        return send(400, { error: 'Invalid files payload' })
+      }
+      const conflicts = []
+      const verified = []
+      for (const item of files) {
+        const full = safeTarget(item.path)
+        if (!full || typeof item.next !== 'string') {
+          return send(400, { error: 'Invalid file entry: ' + String(item?.path) })
+        }
+        if (!item.created) {
+          try {
+            const disk = await readFile(full, 'utf8')
+            if (typeof item.expected === 'string' && disk !== item.expected) {
+              conflicts.push(item.path)
+              continue
+            }
+          } catch {
+            conflicts.push(item.path)
+            continue
+          }
+        }
+        verified.push({ path: item.path, full, next: item.next })
+      }
+      if (conflicts.length) {
+        return send(409, {
+          error: 'Conflict: disk content no longer matches expected baseline',
+          conflicts
+        })
+      }
+      for (const item of verified) {
+        await mkdir(dirname(item.full), { recursive: true })
+        await writeFile(item.full, item.next, 'utf8')
+      }
+      return send(200, { ok: true, written: verified.map((v) => v.path) })
     }
     if (req.method === 'POST' && url.pathname === '/patch') {
       if (req.headers['x-frameleaf-token'] !== token) {
@@ -127,6 +330,9 @@ const server = createServer(async (req, res) => {
       await writeFile(full, next, 'utf8')
       return send(200, { ok: true, path, bytesWritten: Buffer.byteLength(next, 'utf8') })
     }
+    if (targetOrigin) {
+      return await proxyDevServer(req, res, url)
+    }
     return send(404, { error: 'Not found' })
   } catch (err) {
     return send(500, { error: err instanceof Error ? err.message : String(err) })
@@ -139,6 +345,7 @@ server.listen(port, '127.0.0.1', () => {
       ready: true,
       url: `http://127.0.0.1:${port}`,
       project: basename(root),
+      targetUrl: targetOrigin,
       token
     })
   )

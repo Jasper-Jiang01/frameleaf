@@ -92,6 +92,7 @@ import {
   supportsLocalDir,
   type FsDirectoryHandle
 } from '../../web/localDir'
+import { applyChangesToBridge, type BridgePickedElement } from '../../web/bridgeClient'
 import { buildAiPrompt, type CheckItem } from '../../web/aiHandoff'
 import { applyProjectSync, planProjectSync } from '../../web/mergeProject'
 import { buildPage, type Layer, type VueSnapshot } from '../../web/render'
@@ -164,7 +165,9 @@ export const Studio = forwardRef<
   },
   ref
 ) {
-  const app = project.vue ?? project.react
+  const bridge = project.bridge
+  const liveBridge = Boolean(bridge?.targetUrl)
+  const app = liveBridge ? undefined : (project.vue ?? project.react)
   const framework = project.vue ? 'Vue 3' : project.react ? 'React' : ''
   const visual = mode === 'visual'
   const split = mode === 'split'
@@ -258,6 +261,7 @@ export const Studio = forwardRef<
   const centerRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const bridgeFrameRef = useRef<HTMLIFrameElement>(null)
   const modalRef = useRef<HTMLDialogElement>(null)
   const runtimeRef = useRef<HTMLIFrameElement>(null)
   const trailElRef = useRef<HTMLElement>(null)
@@ -289,6 +293,8 @@ export const Studio = forwardRef<
   const [compiled, setCompiled] = useState<VueBuild>()
   const [deps, setDeps] = useState<PreviewDeps>(() => new Map())
   const [route, setRoute] = useState('/')
+  const [bridgePicked, setBridgePicked] = useState<BridgePickedElement>()
+  const [bridgeMatchedFile, setBridgeMatchedFile] = useState('')
 
   const [changesOpen, setChangesOpen] = useState(false)
   const [summary, setSummary] = useState(false)
@@ -1302,12 +1308,73 @@ export const Studio = forwardRef<
     void copy(createDeliverySummary(project, past, excludedEdits))
   }
 
+  useEffect(() => {
+    if (!liveBridge || !bridge) return
+    const expectedOrigin = new URL(bridge.url).origin
+    const onMsg = (e: MessageEvent) => {
+      if (e.origin !== expectedOrigin || !e.data?.flBridge) return
+      if (typeof e.data.route === 'string') setRoute(e.data.route)
+      if (e.data.type === 'ready') {
+        bridgeFrameRef.current?.contentWindow?.postMessage(
+          { flBridge: true, type: 'mode', mode: inspectingRef.current ? 'pick' : 'interact' },
+          expectedOrigin
+        )
+      } else if (e.data.type === 'picked' && e.data.element) {
+        const el = e.data.element as BridgePickedElement
+        setBridgePicked(el)
+        const classes = el.className.split(/\s+/).filter((c) => c.length > 2)
+        const matched =
+          (el.component &&
+            project.sources.find((f) =>
+              new RegExp(`(^|/)${el.component}\\.(tsx|jsx|vue)$`, 'i').test(f.path)
+            )) ||
+          (el.text &&
+            el.text.length >= 2 &&
+            project.sources.find((f) => /\.(tsx|jsx|vue|html?)$/i.test(f.path) && f.text.includes(el.text))) ||
+          (classes[0] &&
+            project.sources.find((f) => /\.(css|tsx|jsx|vue|html?)$/i.test(f.path) && f.text.includes(classes[0])))
+        if (matched) {
+          setBridgeMatchedFile(matched.path)
+          project.active = matched.path
+          setOpened((prev) => new Set(prev).add(matched.path))
+        }
+      }
+    }
+    window.addEventListener('message', onMsg)
+    return () => window.removeEventListener('message', onMsg)
+  }, [bridge, liveBridge, project])
+
+  useEffect(() => {
+    if (!liveBridge || !bridge) return
+    const expectedOrigin = new URL(bridge.url).origin
+    bridgeFrameRef.current?.contentWindow?.postMessage(
+      { flBridge: true, type: 'mode', mode: inspecting ? 'pick' : 'interact' },
+      expectedOrigin
+    )
+  }, [bridge, inspecting, liveBridge])
+
   async function applyToLocal() {
     if (selective.conflicts.length) {
       onNotice(selective.conflicts[0])
       return
     }
     try {
+      if (bridge) {
+        const res = await applyChangesToBridge(bridge, project, selective.texts)
+        if (!res.ok) {
+          onNotice(res.error || '通过本地桥接写回失败')
+          return
+        }
+        if (excludedEdits.size === 0) {
+          past.length = 0
+          future.length = 0
+        }
+        setExcludedEdits(new Set())
+        setChangesOpen(false)
+        bump()
+        onNotice(`已通过本地桥接写回 ${res.written.length} 个源码文件`)
+        return
+      }
       let targetDir = dirHandle
       if (!targetDir) {
         targetDir = await pickLocalDir('readwrite')
@@ -1487,7 +1554,23 @@ export const Studio = forwardRef<
                     <FolderOpen />
                   </button>
                 </div>
-                {app && (
+                {liveBridge && bridge && (
+              <div className="vueBar">
+                <strong>
+                  <CodeXml /> Dev Server
+                </strong>
+                <span title={bridge.targetUrl}>{bridge.targetUrl} · {route}</span>
+                <button
+                  aria-pressed={!inspecting}
+                  onClick={() => setInspecting((v) => !v)}
+                >
+                  <MousePointer2 />
+                  {inspecting ? '交互预览' : '返回选取'}
+                </button>
+              </div>
+            )}
+
+            {app && (
                   <label className="findFile">
                     <Search />
                     <input
@@ -1677,6 +1760,22 @@ export const Studio = forwardRef<
               </button>
             </div>
 
+            {liveBridge && bridge && (
+              <div className="vueBar">
+                <strong>
+                  <CodeXml /> Dev Server
+                </strong>
+                <span title={bridge.targetUrl}>{bridge.targetUrl} · {route}</span>
+                <button
+                  aria-pressed={!inspecting}
+                  onClick={() => setInspecting((v) => !v)}
+                >
+                  <MousePointer2 />
+                  {inspecting ? '交互预览' : '返回选取'}
+                </button>
+              </div>
+            )}
+
             {app && (
               <div className="vueBar">
                 <strong>
@@ -1782,82 +1881,94 @@ export const Studio = forwardRef<
                 </div>
               )}
 
-              <div
-                className="livePaper"
-                style={{
-                  ...scaleBox,
-                  display: !app || (trusted && inspecting && !problem) ? undefined : 'none'
-                }}
-              >
-                <iframe
-                  className={app && !ready ? 'waiting' : undefined}
-                  ref={iframeRef}
-                  title="实时网页画布"
-                  sandbox="allow-same-origin"
-                  referrerPolicy="no-referrer"
-                  srcDoc={frame.srcdoc}
-                  style={webStyle}
-                  onLoad={loaded}
-                />
-                {(inspecting && ready ? peerBounds : []).map((peer, idx) => (
-                  <div className="peerMark" key={idx} style={rectStyle(peer)} />
-                ))}
-                {bounds && inspecting && ready && bounds.width > 0 && bounds.height > 0 && (
-                  <div className="mark" style={outline}>
-                    <span
-                      className="resizeHandle e"
-                      data-handle="e"
-                      title="拖动调整宽度"
-                      onPointerDown={(e) => startResize('e', e)}
-                      onPointerMove={moveResize}
-                      onPointerUp={endResize}
-                      onLostPointerCapture={endResize}
-                    />
-                    <span
-                      className="resizeHandle s"
-                      data-handle="s"
-                      title="拖动调整高度"
-                      onPointerDown={(e) => startResize('s', e)}
-                      onPointerMove={moveResize}
-                      onPointerUp={endResize}
-                      onLostPointerCapture={endResize}
-                    />
-                    <span
-                      className="resizeHandle se"
-                      data-handle="se"
-                      title="拖动调整宽高"
-                      onPointerDown={(e) => startResize('se', e)}
-                      onPointerMove={moveResize}
-                      onPointerUp={endResize}
-                      onLostPointerCapture={endResize}
-                    />
-                    {visual && bounds.width * zoom > 68 && (
+              {liveBridge && bridge ? (
+                <div className="livePaper" style={scaleBox}>
+                  <iframe
+                    ref={bridgeFrameRef}
+                    className="bridgeFrame"
+                    title="本地 Dev Server 实时画布"
+                    src={bridge.url + '/'}
+                    style={webStyle}
+                  />
+                </div>
+              ) : (
+                <div
+                  className="livePaper"
+                  style={{
+                    ...scaleBox,
+                    display: !app || (trusted && inspecting && !problem) ? undefined : 'none'
+                  }}
+                >
+                  <iframe
+                    className={app && !ready ? 'waiting' : undefined}
+                    ref={iframeRef}
+                    title="实时网页画布"
+                    sandbox="allow-same-origin"
+                    referrerPolicy="no-referrer"
+                    srcDoc={frame.srcdoc}
+                    style={webStyle}
+                    onLoad={loaded}
+                  />
+                  {(inspecting && ready ? peerBounds : []).map((peer, idx) => (
+                    <div className="peerMark" key={idx} style={rectStyle(peer)} />
+                  ))}
+                  {bounds && inspecting && ready && bounds.width > 0 && bounds.height > 0 && (
+                    <div className="mark" style={outline}>
                       <span
-                        className={
-                          'sizeBadge' +
-                          ((bounds.top + bounds.height) * zoom + 23 > project.height * zoom
-                            ? ' inside'
-                            : '')
-                        }
-                      >
-                        {Math.round(bounds.width)} × {Math.round(bounds.height)}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {hovered &&
-                  hoverBounds &&
-                  hoverBounds.width > 0 &&
-                  hoverBounds.height > 0 &&
-                  inspecting &&
-                  ready && (
-                    <div className="hoverMark" style={hoverStyle}>
-                      <span className={hoverBounds.top * zoom < 22 ? 'below' : undefined}>
-                        {layerTitle(hovered)}
-                      </span>
+                        className="resizeHandle e"
+                        data-handle="e"
+                        title="拖动调整宽度"
+                        onPointerDown={(e) => startResize('e', e)}
+                        onPointerMove={moveResize}
+                        onPointerUp={endResize}
+                        onLostPointerCapture={endResize}
+                      />
+                      <span
+                        className="resizeHandle s"
+                        data-handle="s"
+                        title="拖动调整高度"
+                        onPointerDown={(e) => startResize('s', e)}
+                        onPointerMove={moveResize}
+                        onPointerUp={endResize}
+                        onLostPointerCapture={endResize}
+                      />
+                      <span
+                        className="resizeHandle se"
+                        data-handle="se"
+                        title="拖动调整宽高"
+                        onPointerDown={(e) => startResize('se', e)}
+                        onPointerMove={moveResize}
+                        onPointerUp={endResize}
+                        onLostPointerCapture={endResize}
+                      />
+                      {visual && bounds.width * zoom > 68 && (
+                        <span
+                          className={
+                            'sizeBadge' +
+                            ((bounds.top + bounds.height) * zoom + 23 > project.height * zoom
+                              ? ' inside'
+                              : '')
+                          }
+                        >
+                          {Math.round(bounds.width)} × {Math.round(bounds.height)}
+                        </span>
+                      )}
                     </div>
                   )}
-              </div>
+                  {hovered &&
+                    hoverBounds &&
+                    hoverBounds.width > 0 &&
+                    hoverBounds.height > 0 &&
+                    inspecting &&
+                    ready && (
+                      <div className="hoverMark" style={hoverStyle}>
+                        <span className={hoverBounds.top * zoom < 22 ? 'below' : undefined}>
+                          {layerTitle(hovered)}
+                        </span>
+                      </div>
+                    )}
+                </div>
+              )}
             </div>
 
             {canvas && (
@@ -2000,7 +2111,76 @@ export const Studio = forwardRef<
                 代码
               </button>
             </div>
-            {app && !inspecting && !problem ? (
+            {liveBridge && bridge ? (
+              !inspecting ? (
+                <div className="vueMessage">
+                  <MousePointer2 />
+                  <strong>本地 Dev Server 交互预览中</strong>
+                  <p>当前页面由你的本地开发服 100% 真实渲染。点「返回选取」即可在画布点选元素。</p>
+                  <button className="outline" onClick={() => setInspecting(true)}>
+                    返回选取
+                  </button>
+                </div>
+              ) : bridgePicked ? (
+                <div className="propertyScroll" style={{ padding: 12, display: 'grid', gap: 10 }}>
+                  <div>
+                    <strong>
+                      {bridgePicked.component ? `${bridgePicked.component} · ` : ''}
+                      &lt;{bridgePicked.tag}&gt;
+                    </strong>
+                    {bridgePicked.className && (
+                      <p style={{ fontSize: 11, color: '#6b7280', margin: '4px 0 0', wordBreak: 'break-all' }}>
+                        .{bridgePicked.className.split(/\s+/).filter(Boolean).join('.')}
+                      </p>
+                    )}
+                    <p style={{ fontSize: 11, color: '#6b7280', margin: '4px 0 0' }}>
+                      {Math.round(bridgePicked.bounds.width)} × {Math.round(bridgePicked.bounds.height)} px
+                    </p>
+                  </div>
+                  {bridgeMatchedFile && (
+                    <button className="outline" onClick={() => showFile(bridgeMatchedFile)}>
+                      定位源码：{bridgeMatchedFile}
+                    </button>
+                  )}
+                  {(
+                    [
+                      ['border-radius', '圆角', bridgePicked.styles.borderRadius],
+                      ['padding', '内边距', bridgePicked.styles.padding],
+                      ['gap', '间距', bridgePicked.styles.gap],
+                      ['font-size', '字号', bridgePicked.styles.fontSize],
+                      ['color', '文字色', bridgePicked.styles.color],
+                      ['background-color', '背景色', bridgePicked.styles.backgroundColor]
+                    ] as const
+                  ).map(([prop, label, val]) => (
+                    <label key={prop} style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                      <span>{label}</span>
+                      <input
+                        key={prop + ':' + val}
+                        defaultValue={val}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const next = (e.target as HTMLInputElement).value.trim()
+                            bridgeFrameRef.current?.contentWindow?.postMessage(
+                              { flBridge: true, type: 'previewStyle', prop, value: next },
+                              new URL(bridge.url).origin
+                            )
+                          }
+                        }}
+                      />
+                    </label>
+                  ))}
+                  <p style={{ fontSize: 11, color: '#6b7280', margin: 0 }}>
+                    回车实时预览样式；切「分屏」修改源码后点「应用到本地源码」即可落盘并触发 HMR。
+                  </p>
+                </div>
+              ) : (
+                <div className="vueMessage">
+                  <MousePointer2 />
+                  <strong>已连接本地 Dev Server</strong>
+                  <p>在左侧实时画布上点击任意元素，即可查看组件、计算样式并定位对应源码。</p>
+                </div>
+              )
+            ) : app && !inspecting && !problem ? (
               <div className="vueMessage">
                 <MousePointer2 />
                 <strong>交互预览中</strong>
@@ -2212,8 +2392,8 @@ export const Studio = forwardRef<
         onCopySummary={copySummary}
         onExportPatch={exportPatch}
         onExportZip={onExport}
-        canApplyLocal={supportsLocalDir() || !!dirHandle}
-        hasLocalDir={!!dirHandle}
+        canApplyLocal={supportsLocalDir() || !!dirHandle || !!bridge}
+        hasLocalDir={!!dirHandle || !!bridge}
         onApplyLocal={() => void applyToLocal()}
       />
 

@@ -18,6 +18,7 @@ export interface Asset {
 export interface Project {
   vue?: { main: string; root: string; component: string }
   react?: { main: string; root: string; component: string }
+  bridge?: { url: string; token: string; targetUrl: string }
   sources: Source[]
   assets: Asset[]
   entry: string

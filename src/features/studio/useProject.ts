@@ -10,6 +10,7 @@ import {
   type Project
 } from '../../web/project'
 import type { FsDirectoryHandle } from '../../web/localDir'
+import { connectBridge } from '../../web/bridgeClient'
 
 export type Mode = 'design' | 'visual' | 'code' | 'split'
 export interface Recent {
@@ -20,7 +21,15 @@ export interface Recent {
   react?: boolean
   changed: number
 }
-export type ProjectAction = File[] | 'generate' | 'blank' | 'example' | 'vue' | 'react' | Recent
+export type ProjectAction =
+  | File[]
+  | 'generate'
+  | 'blank'
+  | 'example'
+  | 'vue'
+  | 'react'
+  | { bridge: { url: string; token: string } }
+  | Recent
 
 const savedLabel = '网页已保存到本地'
 const indexKey = 'web-index'
@@ -198,6 +207,10 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
           name =
             target[0].webkitRelativePath?.split('/')[0] ||
             (target.length === 1 ? target[0].name : result.entry)
+        } else if (typeof target === 'object' && 'bridge' in target) {
+          const connected = await connectBridge(target.bridge.url, target.bridge.token)
+          result = connected.project
+          name = connected.name + ' (Dev Server)'
         } else if (typeof target === 'object') {
           if (currentRef.current?.key === target.key) {
             setMode(next)

@@ -1,0 +1,98 @@
+import { test, expect } from '@playwright/test'
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+test('M2: connects to live local Dev Server via bridge, picks elements on canvas, and writes diff to disk', async ({
+  page
+}) => {
+  const work = await mkdtemp(join(tmpdir(), 'frameleaf-m2-bridge-'))
+  await mkdir(join(work, 'src'), { recursive: true })
+  const appPath = join(work, 'src/App.tsx')
+  await writeFile(
+    appPath,
+    'export default function App() {\n  return <button className="hero-btn">Buy now</button>\n}\n',
+    'utf8'
+  )
+
+  // Start a tiny local HTTP dev server serving the rendered app HTML.
+  const devServer = createServer((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(
+      '<!doctype html><html><head><style>.hero-btn{padding:12px 20px;border-radius:12px;background:#12634e;color:#fff}</style></head><body><button class="hero-btn">Buy now</button></body></html>'
+    )
+  })
+  await new Promise<void>((ok) => devServer.listen(0, '127.0.0.1', () => ok()))
+  const devPort = (devServer.address() as { port: number }).port
+
+  // Start Frameleaf Local Dev Bridge pointing at our temp project + live dev server.
+  const bridgePort = 5397
+  const child = spawn(
+    process.execPath,
+    [
+      resolve('scripts/bridge.mjs'),
+      work,
+      '--port',
+      String(bridgePort),
+      '--url',
+      `http://127.0.0.1:${devPort}`
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  )
+
+  try {
+    const info = await new Promise<{ url: string; token: string }>((ok, fail) => {
+      let buf = ''
+      const timer = setTimeout(() => fail(Error('bridge startup timeout')), 8000)
+      child.stdout.on('data', (chunk) => {
+        buf += String(chunk)
+        const line = buf.split('\n')[0]
+        if (line.includes('"ready":true')) {
+          clearTimeout(timer)
+          ok(JSON.parse(line))
+        }
+      })
+      child.on('exit', (code) => {
+        clearTimeout(timer)
+        fail(Error('bridge exited early: ' + code))
+      })
+    })
+
+    await page.goto('/')
+    await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+
+    // Connect via Project Hub -> Local Dev Server.
+    await page.getByRole('button', { name: '项目中心' }).click()
+    await page.getByLabel('桥接地址').fill(info.url)
+    await page.getByLabel('桥接令牌').fill(info.token)
+    await page.getByRole('button', { name: '连接并实时渲染' }).click()
+
+    // Verify live Dev Server iframe renders the real button and picks it on click.
+    const liveFrame = page.frameLocator('iframe.bridgeFrame')
+    await expect(liveFrame.locator('button.hero-btn')).toHaveText('Buy now')
+    await liveFrame.locator('button.hero-btn').click()
+    await expect(page.locator('.property')).toContainText('<button>')
+    await expect(page.locator('.property')).toContainText('.hero-btn')
+    await expect(page.locator('.property')).toContainText('定位源码：src/App.tsx')
+
+    // Jump to split view, edit source, and apply diff directly to local disk via bridge /write.
+    await page.locator('.property').getByText('定位源码：src/App.tsx').click()
+    const cm = page.locator('.cm-content')
+    await cm.click()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.insertText(
+      'export default function App() {\n  return <button className="hero-btn">Purchase</button>\n}\n'
+    )
+    await page.locator('.statusbar').getByText('1 项变更').click()
+    await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
+    await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
+
+    expect(await readFile(appPath, 'utf8')).toContain('Purchase')
+  } finally {
+    child.kill('SIGTERM')
+    devServer.close()
+    await rm(work, { recursive: true, force: true })
+  }
+})

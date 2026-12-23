@@ -132,6 +132,8 @@ function AppShell({ ed }: { ed: Editor }) {
   const studioRef = useRef<StudioHandle>(null)
 
   const [hubOpen, setHubOpen] = useState(false)
+  const [bridgeUrl, setBridgeUrl] = useState('http://127.0.0.1:5390')
+  const [bridgeToken, setBridgeToken] = useState('')
   const [resourceTab, setResourceTab] = useState(false)
   const [reviewing, setReviewing] = useState(false)
   const [reviewHtml, setReviewHtml] = useState('')
@@ -705,6 +707,37 @@ function AppShell({ ed }: { ed: Editor }) {
             <button className="outline" onClick={() => pickProject(inputRef.current)}>
               <FolderOpen />
               打开文件或 ZIP
+            </button>
+          </div>
+          <h4>连接本地 Dev Server（100% 真实渲染）</h4>
+          <p>
+            适合含私有 UI 库、Tailwind v4 或自定义插件的真实工程：先在终端运行{' '}
+            <code>npm run bridge -- &lt;项目路径&gt; --url http://localhost:5174</code>
+          </p>
+          <div className="hubActions">
+            <input
+              aria-label="桥接地址"
+              value={bridgeUrl}
+              onChange={(e) => setBridgeUrl(e.target.value)}
+              placeholder="http://127.0.0.1:5390"
+              style={{ flex: 1, minWidth: 160 }}
+            />
+            <input
+              aria-label="桥接令牌"
+              value={bridgeToken}
+              onChange={(e) => setBridgeToken(e.target.value)}
+              placeholder="粘贴终端打印的 token"
+              style={{ flex: 1, minWidth: 160 }}
+            />
+            <button
+              className="primary"
+              disabled={!bridgeUrl.trim() || !bridgeToken.trim() || loading}
+              onClick={() => {
+                setHubOpen(false)
+                void open('visual', { bridge: { url: bridgeUrl, token: bridgeToken } })
+              }}
+            >
+              连接并实时渲染
             </button>
           </div>
           <h4>最近项目</h4>
