@@ -104,7 +104,16 @@ import {
   supportsLocalDir,
   type FsDirectoryHandle
 } from '../../web/localDir'
-import { applyChangesToBridge, patchBridgeCss, type BridgePickedElement } from '../../web/bridgeClient'
+import {
+  applyChangesToBridge,
+  patchBridgeCss,
+  patchBridgeInlineStyle,
+  patchBridgeTailwind,
+  patchBridgeText,
+  type BridgePickedElement,
+  type BridgeTreeNode
+} from '../../web/bridgeClient'
+import { tokensForProperty } from '../../web/designTokens'
 import { buildAiPrompt, type CheckItem } from '../../web/aiHandoff'
 import { applyProjectSync, planProjectSync } from '../../web/mergeProject'
 import { buildPage, type Layer, type VueSnapshot } from '../../web/render'
@@ -313,6 +322,9 @@ export const Studio = forwardRef<
   const [route, setRoute] = useState('/')
   const [bridgePicked, setBridgePicked] = useState<BridgePickedElement>()
   const [bridgeMatchedFile, setBridgeMatchedFile] = useState('')
+  const [bridgeFocusProp, setBridgeFocusProp] = useState<Property>('border-radius')
+  const [bridgeTree, setBridgeTree] = useState<BridgeTreeNode[]>([])
+  const [bridgeSelectedId, setBridgeSelectedId] = useState('')
 
   const [changesOpen, setChangesOpen] = useState(false)
   const [summary, setSummary] = useState(false)
@@ -1636,9 +1648,13 @@ export const Studio = forwardRef<
           { flBridge: true, type: 'mode', mode: inspectingRef.current ? 'pick' : 'interact' },
           expectedOrigin
         )
+      } else if (e.data.type === 'tree' && Array.isArray(e.data.nodes)) {
+        setBridgeTree(e.data.nodes as BridgeTreeNode[])
+        if (typeof e.data.selectedId === 'string') setBridgeSelectedId(e.data.selectedId)
       } else if (e.data.type === 'picked' && e.data.element) {
         const el = e.data.element as BridgePickedElement
         setBridgePicked(el)
+        if (typeof e.data.selectedId === 'string') setBridgeSelectedId(e.data.selectedId)
         const classes = el.className.split(/\s+/).filter((c) => c.length > 2)
         const matched =
           (el.component &&
@@ -1972,7 +1988,35 @@ export const Studio = forwardRef<
                 ))}
               </div>
             )}
-            <LayerTree
+            {liveBridge && bridge && side === 'layers' ? (
+              <div className="treeList" aria-label={t('实时 DOM 图层树', 'Live DOM layer tree')}>
+                {!bridgeTree.length && (
+                  <p className="muted">{t('等待本地 Dev Server 页面渲染…', 'Waiting for Dev Server DOM…')}</p>
+                )}
+                {bridgeTree.map((n) => (
+                  <button
+                    key={n.id}
+                    className={'treeRow' + (bridgeSelectedId === n.id ? ' selected' : '')}
+                    style={{ paddingLeft: 10 + n.depth * 14 }}
+                    title={n.component ? `${n.component} · <${n.tag}>` : `<${n.tag}>`}
+                    onClick={() => {
+                      setBridgeSelectedId(n.id)
+                      bridgeFrameRef.current?.contentWindow?.postMessage(
+                        { flBridge: true, type: 'selectById', id: n.id },
+                        new URL(bridge.url).origin
+                      )
+                    }}
+                  >
+                    <span>
+                      {n.tag}
+                      {n.cls ? '.' + n.cls : ''}
+                      {n.text ? ' · ' + n.text : ''}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <LayerTree
               ref={layerListRef}
               index={index}
               visual={visual}
@@ -1984,6 +2028,7 @@ export const Studio = forwardRef<
               onPick={(row: Row) => select(row.layer, true, row.path ? row.id : '', false)}
               onHover={hover}
             />
+            )}
             <div className="quick">
               <button onClick={() => onOpen('example')}>
                 <SquareArrowOutUpRight />
@@ -2117,11 +2162,20 @@ export const Studio = forwardRef<
                 </strong>
                 <span title={bridge.targetUrl}>{bridge.targetUrl} · {route}</span>
                 <button
+                  title={t('刷新本地 Dev Server 画布', 'Reload local Dev Server canvas')}
+                  onClick={() => {
+                    if (bridgeFrameRef.current) bridgeFrameRef.current.src = bridge.url + '/'
+                  }}
+                >
+                  <RotateCcw />
+                  {t('刷新', 'Reload')}
+                </button>
+                <button
                   aria-pressed={!inspecting}
                   onClick={() => setInspecting((v) => !v)}
                 >
                   <MousePointer2 />
-                  {inspecting ? '交互预览' : '返回选取'}
+                  {inspecting ? t('交互预览', 'Interact') : t('返回选取', 'Pick')}
                 </button>
               </div>
             )}
@@ -2594,17 +2648,128 @@ export const Studio = forwardRef<
                   </div>
                   {bridgeMatchedFile && (
                     <button className="outline" onClick={() => showFile(bridgeMatchedFile)}>
-                      定位源码：{bridgeMatchedFile}
+                      {t('定位源码：', 'Locate source: ')}
+                      {bridgeMatchedFile}
                     </button>
                   )}
+                  {bridgePicked.text && (
+                    <label style={{ display: 'grid', gap: 4, fontSize: 12 }}>
+                      <span>{t('文本内容', 'Text content')}</span>
+                      <input
+                        key={'bridge-text:' + bridgePicked.text}
+                        aria-label={t('文本内容', 'Text content')}
+                        defaultValue={bridgePicked.text}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const nextText = (e.target as HTMLInputElement).value
+                            const patched = patchBridgeText(
+                              project,
+                              bridgePicked,
+                              nextText,
+                              bridgeMatchedFile
+                            )
+                            if (!patched) {
+                              onNotice(
+                                t(
+                                  '未能唯一定位该静态文案（可能为动态绑定或重复文案），请在分屏源码中编辑',
+                                  'Could not uniquely locate this static text; edit in Split code view'
+                                )
+                              )
+                              return
+                            }
+                            const file = project.sources.find((f) => f.path === patched.path)
+                            if (file) {
+                              bridgeFrameRef.current?.contentWindow?.postMessage(
+                                { flBridge: true, type: 'previewText', text: nextText },
+                                new URL(bridge.url).origin
+                              )
+                              write(file, patched.next, {
+                                target: bridgePicked.component || '<' + bridgePicked.tag + '>',
+                                label: t('文本', 'Text'),
+                                before: patched.before,
+                                after: patched.after
+                              })
+                              setBridgeMatchedFile(file.path)
+                              onNotice(
+                                t(
+                                  '已更新文案草稿，可点「应用到本地源码」落盘',
+                                  'Text diff staged; click Apply to write to disk'
+                                )
+                              )
+                            }
+                          }
+                        }}
+                      />
+                    </label>
+                  )}
+                  {(() => {
+                    const matchedTokens = tokensForProperty(designTokens, bridgeFocusProp)
+                    if (!matchedTokens.length) return null
+                    return (
+                      <div className="tokenTray" aria-label={t('设计系统 Token', 'Design system tokens')}>
+                        <small>
+                          {t('项目 Token', 'Tokens')} · {propertyLabel(bridgeFocusProp)}
+                        </small>
+                        <div className="tokenPills">
+                          {matchedTokens.map((tok) => (
+                            <button
+                              key={tok.name}
+                              type="button"
+                              className="tokenPill"
+                              title={`${tok.ref} (${tok.value})`}
+                              onClick={() => {
+                                const patched = patchBridgeCss(
+                                  project,
+                                  bridgePicked,
+                                  bridgeFocusProp,
+                                  tok.ref
+                                )
+                                if (!patched) {
+                                  onNotice(
+                                    t(
+                                      '未能唯一定位独立 CSS 规则以写入 Token，请在分屏源码中编辑',
+                                      'Could not uniquely match a CSS rule for this token; edit in Split view'
+                                    )
+                                  )
+                                  return
+                                }
+                                const file = project.sources.find((f) => f.path === patched.path)
+                                if (file) {
+                                  bridgeFrameRef.current?.contentWindow?.postMessage(
+                                    {
+                                      flBridge: true,
+                                      type: 'previewStyle',
+                                      prop: bridgeFocusProp,
+                                      value: tok.ref
+                                    },
+                                    new URL(bridge.url).origin
+                                  )
+                                  write(file, patched.next, {
+                                    target: bridgePicked.component || '<' + bridgePicked.tag + '>',
+                                    label: propertyLabel(bridgeFocusProp),
+                                    before: patched.before,
+                                    after: tok.ref
+                                  })
+                                  setBridgeMatchedFile(file.path)
+                                }
+                              }}
+                            >
+                              {tok.isColor && <i style={{ background: tok.value }} />}
+                              <span>{tok.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  })()}
                   {(
                     [
-                      ['border-radius', '圆角', bridgePicked.styles.borderRadius],
-                      ['padding', '内边距', bridgePicked.styles.padding],
-                      ['gap', '间距', bridgePicked.styles.gap],
-                      ['font-size', '字号', bridgePicked.styles.fontSize],
-                      ['color', '文字色', bridgePicked.styles.color],
-                      ['background-color', '背景色', bridgePicked.styles.backgroundColor]
+                      ['border-radius', t('圆角', 'Radius'), bridgePicked.styles.borderRadius],
+                      ['padding', t('内边距', 'Padding'), bridgePicked.styles.padding],
+                      ['gap', t('间距', 'Gap'), bridgePicked.styles.gap],
+                      ['font-size', t('字号', 'Font size'), bridgePicked.styles.fontSize],
+                      ['color', t('文字色', 'Text color'), bridgePicked.styles.color],
+                      ['background-color', t('背景色', 'Background'), bridgePicked.styles.backgroundColor]
                     ] as const
                   ).map(([prop, label, val]) => (
                     <label key={prop} style={{ display: 'grid', gap: 4, fontSize: 12 }}>
@@ -2612,15 +2777,54 @@ export const Studio = forwardRef<
                       <input
                         key={prop + ':' + val}
                         defaultValue={val}
+                        onFocus={() => setBridgeFocusProp(prop)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             const next = (e.target as HTMLInputElement).value.trim()
-                            const patched = patchBridgeCss(project, bridgePicked, prop, next)
+                            const twPatched = patchBridgeTailwind(
+                              project,
+                              bridgePicked,
+                              prop,
+                              next,
+                              bridgeMatchedFile
+                            )
+                            if (twPatched) {
+                              const file = project.sources.find((f) => f.path === twPatched.path)
+                              if (file) {
+                                bridgeFrameRef.current?.contentWindow?.postMessage(
+                                  { flBridge: true, type: 'previewStyle', prop, value: next },
+                                  new URL(bridge.url).origin
+                                )
+                                write(file, twPatched.next, {
+                                  target: bridgePicked.component || '<' + bridgePicked.tag + '>',
+                                  label,
+                                  before: twPatched.before,
+                                  after: twPatched.after
+                                })
+                                setBridgeMatchedFile(file.path)
+                                onNotice(
+                                  t(
+                                    '已更新 Tailwind 类名草稿，可点「应用到本地源码」落盘',
+                                    'Tailwind class diff staged; click Apply to write to disk'
+                                  )
+                                )
+                                return
+                              }
+                            }
+                            const patched =
+                              patchBridgeCss(project, bridgePicked, prop, next) ??
+                              patchBridgeInlineStyle(
+                                project,
+                                bridgePicked,
+                                prop,
+                                next,
+                                bridgeMatchedFile
+                              )
                             if (!patched) {
                               onNotice(
                                 t(
-                                  '未能唯一定位该元素的独立 CSS 规则（可能存在同名/后代/条件规则），请在分屏源码中编辑',
-                                  'Could not uniquely match a direct CSS rule for this element; edit in Split code view'
+                                  '未能唯一定位该元素的独立 CSS 规则、静态 Tailwind 类名或 JSX 行内样式，请在分屏源码中编辑',
+                                  'Could not uniquely match a CSS rule, Tailwind class, or JSX inline style; edit in Split code view'
                                 )
                               )
                               return

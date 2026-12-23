@@ -96,6 +96,7 @@ const overlayScript = `(() => {
   let mode = 'pick'
   let selectedEl = null
   let hoveredEl = null
+  const nodeMap = new Map()
   const hoverBox = document.createElement('div')
   const selectBox = document.createElement('div')
   for (const [el, color, dashed] of [[hoverBox, '#14b8a6', true], [selectBox, '#7c3aed', false]]) {
@@ -148,6 +149,38 @@ const overlayScript = `(() => {
       }
     }
   }
+  function buildTree() {
+    nodeMap.clear()
+    const nodes = []
+    let seq = 0
+    const skipTags = new Set(['script', 'style', 'noscript', 'link', 'meta'])
+    function walk(el, depth) {
+      if (!el || depth > 8 || nodes.length >= 200) return
+      const tag = el.tagName.toLowerCase()
+      if (skipTags.has(tag) || el.hasAttribute('data-fl-overlay')) return
+      const id = 'b' + (++seq)
+      nodeMap.set(id, el)
+      const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join('.') : ''
+      const directText = [...el.childNodes].every(n => n.nodeType === 3) ? (el.textContent || '').trim().slice(0, 28) : ''
+      nodes.push({ id, tag, cls, text: directText, depth, component: componentOf(el) })
+      for (const child of el.children) walk(child, depth + 1)
+    }
+    if (document.body) {
+      for (const child of document.body.children) walk(child, 0)
+    }
+    return nodes
+  }
+  function selectedIdOf() {
+    for (const [id, el] of nodeMap) if (el === selectedEl) return id
+    return ''
+  }
+  let treeTimer = null
+  function sendTree() {
+    clearTimeout(treeTimer)
+    treeTimer = setTimeout(() => {
+      window.parent.postMessage({ flBridge: true, type: 'tree', nodes: buildTree(), selectedId: selectedIdOf(), route: location.pathname + location.search }, '*')
+    }, 60)
+  }
   document.addEventListener('pointermove', (e) => {
     if (mode !== 'pick') return
     const target = e.target instanceof Element && !e.target.hasAttribute('data-fl-overlay') ? e.target : null
@@ -156,13 +189,16 @@ const overlayScript = `(() => {
   }, true)
   document.addEventListener('click', (e) => {
     if (mode !== 'pick') return
-    const target = e.target instanceof Element && !e.target.hasAttribute('data-fl-overlay') ? e.target : null
+    let target = e.target instanceof Element && !e.target.hasAttribute('data-fl-overlay') ? e.target : null
     if (!target) return
+    if (e.altKey && target.parentElement && target.parentElement !== document.documentElement) {
+      target = target.parentElement
+    }
     e.preventDefault()
     e.stopPropagation()
     selectedEl = target
     paint(selectBox, target)
-    window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(target), route: location.pathname + location.search }, '*')
+    window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(target), selectedId: selectedIdOf(), route: location.pathname + location.search }, '*')
   }, true)
   window.addEventListener('scroll', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) }, true)
   window.addEventListener('resize', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) })
@@ -177,9 +213,25 @@ const overlayScript = `(() => {
       selectedEl.style.setProperty(d.prop, d.value, 'important')
       paint(selectBox, selectedEl)
       window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(selectedEl), route: location.pathname + location.search }, '*')
+    } else if (d.type === 'previewText' && selectedEl && typeof d.text === 'string') {
+      selectedEl.textContent = d.text
+      paint(selectBox, selectedEl)
+      window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(selectedEl), selectedId: selectedIdOf(), route: location.pathname + location.search }, '*')
+    } else if (d.type === 'selectById' && typeof d.id === 'string') {
+      const target = nodeMap.get(d.id)
+      if (target && target.isConnected) {
+        selectedEl = target
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        paint(selectBox, target)
+        window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(target), selectedId: d.id, route: location.pathname + location.search }, '*')
+      }
     }
   })
+  if (document.body) {
+    new MutationObserver(sendTree).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] })
+  }
   window.parent.postMessage({ flBridge: true, type: 'ready', route: location.pathname + location.search }, '*')
+  sendTree()
 })();`
 
 async function proxyDevServer(req, res, url) {

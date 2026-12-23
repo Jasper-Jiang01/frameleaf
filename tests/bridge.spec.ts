@@ -114,6 +114,176 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
   }
 })
 
+test('v1.1 Bridge: edits static Tailwind className and text directly from live Dev Server and writes minimal diff to disk', async ({
+  page
+}) => {
+  const work = await mkdtemp(join(tmpdir(), 'frameleaf-bridge-tw-'))
+  await mkdir(join(work, 'src'), { recursive: true })
+  await writeFile(
+    join(work, 'package.json'),
+    JSON.stringify({ name: 'tw-bridge', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } }),
+    'utf8'
+  )
+  const appPath = join(work, 'src/App.tsx')
+  await writeFile(
+    appPath,
+    'export default function App() {\n  return <button className="px-4 py-2 rounded-lg bg-sky-500">Launch</button>\n}\n',
+    'utf8'
+  )
+
+  const devServer = createServer((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(
+      '<!doctype html><html><body><button class="px-4 py-2 rounded-lg bg-sky-500">Launch</button></body></html>'
+    )
+  })
+  await new Promise<void>((ok) => devServer.listen(0, '127.0.0.1', () => ok()))
+  const devPort = (devServer.address() as { port: number }).port
+
+  const bridgePort = 5398
+  const child = spawn(
+    process.execPath,
+    [
+      resolve('scripts/bridge.mjs'),
+      work,
+      '--port',
+      String(bridgePort),
+      '--url',
+      `http://127.0.0.1:${devPort}`
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  )
+
+  try {
+    const info = await new Promise<{ url: string; token: string }>((ok, fail) => {
+      let buf = ''
+      const timer = setTimeout(() => fail(Error('bridge startup timeout')), 8000)
+      child.stdout.on('data', (chunk) => {
+        buf += String(chunk)
+        const line = buf.split('\n')[0]
+        if (line.includes('"ready":true')) {
+          clearTimeout(timer)
+          ok(JSON.parse(line))
+        }
+      })
+      child.on('exit', (code) => {
+        clearTimeout(timer)
+        fail(Error('bridge exited early: ' + code))
+      })
+    })
+
+    // Auto-connect via ?bridge=...&token=... (same flow used by `npx frameleaf` CLI).
+    await page.goto(
+      `/?bridge=${encodeURIComponent(info.url)}&token=${encodeURIComponent(info.token)}`
+    )
+    const liveFrame = page.frameLocator('iframe.bridgeFrame')
+    await expect(liveFrame.locator('button')).toHaveText('Launch', { timeout: 15000 })
+    await liveFrame.locator('button').click()
+
+    // 1) Edit border-radius -> replaces rounded-lg with rounded-3xl in className.
+    const radiusInput = page.locator('.property').getByLabel('圆角')
+    await radiusInput.fill('24px')
+    await radiusInput.press('Enter')
+
+    // 2) Edit text -> updates Launch -> Deploy now.
+    const textInput = page.locator('.property').getByLabel('文本内容')
+    await textInput.fill('Deploy now')
+    await textInput.press('Enter')
+    await expect(liveFrame.locator('button')).toHaveText('Deploy now')
+
+    // 3) Apply directly to local disk via bridge /write.
+    await page.locator('.property').getByRole('button', { name: /查看并应用到本地源码/ }).click()
+    await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
+    await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
+
+    const onDisk = await readFile(appPath, 'utf8')
+    expect(onDisk).toContain('className="px-4 py-2 rounded-3xl bg-sky-500"')
+    expect(onDisk).toContain('>Deploy now</button>')
+  } finally {
+    child.kill('SIGTERM')
+    devServer.close()
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('v1.1 Bridge: selects element via live DOM layer tree and patches JSX inline style={{ ... }} on disk', async ({
+  page
+}) => {
+  const work = await mkdtemp(join(tmpdir(), 'frameleaf-bridge-jsx-'))
+  await mkdir(join(work, 'src'), { recursive: true })
+  const appPath = join(work, 'src/App.tsx')
+  await writeFile(
+    appPath,
+    'export default function App() {\n  return <button className="pill" style={{ borderRadius: 12, padding: \'8px 16px\' }}>Upgrade</button>\n}\n',
+    'utf8'
+  )
+
+  const devServer = createServer((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(
+      '<!doctype html><html><body><button class="pill" style="border-radius:12px;padding:8px 16px">Upgrade</button></body></html>'
+    )
+  })
+  await new Promise<void>((ok) => devServer.listen(0, '127.0.0.1', () => ok()))
+  const devPort = (devServer.address() as { port: number }).port
+
+  const bridgePort = 5399
+  const child = spawn(
+    process.execPath,
+    [
+      resolve('scripts/bridge.mjs'),
+      work,
+      '--port',
+      String(bridgePort),
+      '--url',
+      `http://127.0.0.1:${devPort}`
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  )
+
+  try {
+    const info = await new Promise<{ url: string; token: string }>((ok, fail) => {
+      let buf = ''
+      const timer = setTimeout(() => fail(Error('bridge startup timeout')), 8000)
+      child.stdout.on('data', (chunk) => {
+        buf += String(chunk)
+        const line = buf.split('\n')[0]
+        if (line.includes('"ready":true')) {
+          clearTimeout(timer)
+          ok(JSON.parse(line))
+        }
+      })
+      child.on('exit', (code) => {
+        clearTimeout(timer)
+        fail(Error('bridge exited early: ' + code))
+      })
+    })
+
+    await page.goto(
+      `/?bridge=${encodeURIComponent(info.url)}&token=${encodeURIComponent(info.token)}`
+    )
+    const tree = page.getByLabel('实时 DOM 图层树')
+    await expect(tree).toContainText('button.pill · Upgrade', { timeout: 15000 })
+    await tree.getByText('button.pill · Upgrade').click()
+
+    const radiusInput = page.locator('.property').getByLabel('圆角')
+    await radiusInput.fill('24px')
+    await radiusInput.press('Enter')
+
+    await page.locator('.property').getByRole('button', { name: /查看并应用到本地源码/ }).click()
+    await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
+    await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
+
+    const onDisk = await readFile(appPath, 'utf8')
+    expect(onDisk).toContain('borderRadius: "24px"')
+    expect(onDisk).toContain("padding: '8px 16px'")
+  } finally {
+    child.kill('SIGTERM')
+    devServer.close()
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
 test('BUG-02: patchBridgeCssSources updates direct parent rule instead of descendant or pseudo-class rules', () => {
   const css = `.card .label { color: red }\n.card:hover { color: orange }\n.card::before { color: yellow }\n.card { color: blue }\n`
   const res = patchBridgeCssSources(

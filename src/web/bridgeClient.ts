@@ -1,4 +1,17 @@
 import { isReact, isVue, source, type Project } from './project'
+import type { Property } from './styleSource'
+import { hasTailwind, tailwindPatch, tailwindProperties } from './tailwindSource'
+import { patchJsxStyleAttr } from './reactComponent'
+import type { Layer } from './render'
+
+export interface BridgeTreeNode {
+  id: string
+  tag: string
+  cls: string
+  text: string
+  depth: number
+  component: string
+}
 import { patchBridgeCssSources } from './bridgeCss'
 
 export interface BridgeConfig {
@@ -115,4 +128,172 @@ export function patchBridgeCss(
   value: string
 ): { path: string; next: string; before: string } | undefined {
   return patchBridgeCssSources(project.sources, el, prop, value)
+}
+
+function candidateTemplateFiles(project: Project, preferredPath?: string) {
+  const list = project.sources.filter((f) => /\.(tsx|jsx|vue|html?)$/i.test(f.path))
+  if (!preferredPath) return list
+  return [
+    ...list.filter((f) => f.path === preferredPath),
+    ...list.filter((f) => f.path !== preferredPath)
+  ]
+}
+
+// Patch a static Tailwind `className="..."` / `class="..."` attribute in-place
+// for an element picked from a live Local Dev Server. Rejects ambiguous matches.
+export function patchBridgeTailwind(
+  project: Project,
+  el: Pick<BridgePickedElement, 'tag' | 'className' | 'text'>,
+  prop: Property,
+  value: string,
+  preferredPath?: string
+): { path: string; next: string; before: string; after: string } | undefined {
+  if (!hasTailwind(project) || !tailwindProperties.has(prop)) return undefined
+  const rawClass = el.className.trim().replace(/\s+/g, ' ')
+  if (!rawClass) return undefined
+  const wantedTokens = rawClass.split(' ')
+  const attrRe = /\b(className|class)\s*=\s*"([^"]+)"/g
+
+  const candidates: {
+    file: Project['sources'][number]
+    from: number
+    to: number
+    attr: 'class' | 'className'
+    val: string
+    score: number
+  }[] = []
+
+  for (const file of candidateTemplateFiles(project, preferredPath)) {
+    for (const m of file.text.matchAll(attrRe)) {
+      const attr = m[1] as 'class' | 'className'
+      const val = m[2]
+      const norm = val.trim().replace(/\s+/g, ' ')
+      const from = m.index!
+      const to = from + m[0].length
+      let score = 0
+      if (norm === rawClass) score = 100
+      else {
+        const toks = new Set(norm.split(' '))
+        if (wantedTokens.every((t) => toks.has(t))) score = 60
+      }
+      if (!score) continue
+      const nearby = file.text.slice(Math.max(0, from - 120), Math.min(file.text.length, to + 160))
+      if (new RegExp(`<${el.tag}\\b`, 'i').test(nearby)) score += 20
+      if (el.text && nearby.includes(el.text)) score += 20
+      if (file.path === preferredPath) score += 10
+      candidates.push({ file, from, to, attr, val, score })
+    }
+  }
+  if (!candidates.length) return undefined
+  candidates.sort((a, b) => b.score - a.score)
+  if (candidates.length > 1 && candidates[0].score === candidates[1].score) return undefined
+
+  const best = candidates[0]
+  const stubLayer = {
+    id: 'bridge',
+    path: best.file.path,
+    tag: el.tag,
+    name: el.tag,
+    depth: 0,
+    from: best.from,
+    to: best.to,
+    line: 1,
+    classAttr: { from: best.from, to: best.to, value: best.val, attr: best.attr }
+  } as Layer
+  const patch = tailwindPatch(project, stubLayer, prop, value)
+  if (!patch) return undefined
+  const next = best.file.text.slice(0, patch.from) + patch.insert + best.file.text.slice(patch.to)
+  if (next === best.file.text) return undefined
+  const nextVal = patch.insert.match(/"([^"]*)"/)?.[1] ?? best.val
+  return { path: best.file.path, next, before: best.val, after: nextVal }
+}
+
+// Patch a static text child of an element picked from a live Local Dev Server.
+// Rejects ambiguous matches when multiple identical elements share the same score.
+export function patchBridgeText(
+  project: Project,
+  el: Pick<BridgePickedElement, 'tag' | 'className' | 'text'>,
+  nextText: string,
+  preferredPath?: string
+): { path: string; next: string; before: string; after: string } | undefined {
+  const oldText = el.text.trim()
+  if (!oldText || oldText === nextText) return undefined
+  const escaped = oldText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`(>\\s*)(${escaped})(\\s*<\\/${el.tag}\\s*>)`, 'gi')
+
+  const candidates: {
+    file: Project['sources'][number]
+    start: number
+    end: number
+    score: number
+  }[] = []
+
+  for (const file of candidateTemplateFiles(project, preferredPath)) {
+    for (const m of file.text.matchAll(re)) {
+      const start = m.index! + m[1].length
+      const end = start + m[2].length
+      let score = 10
+      const beforeCtx = file.text.slice(Math.max(0, m.index! - 200), m.index!)
+      if (el.className && el.className.split(/\s+/).some((c) => c.length > 2 && beforeCtx.includes(c))) {
+        score += 30
+      }
+      if (file.path === preferredPath) score += 10
+      candidates.push({ file, start, end, score })
+    }
+  }
+  if (!candidates.length) return undefined
+  candidates.sort((a, b) => b.score - a.score)
+  if (candidates.length > 1 && candidates[0].score === candidates[1].score) return undefined
+
+  const best = candidates[0]
+  const next = best.file.text.slice(0, best.start) + nextText + best.file.text.slice(best.end)
+  return { path: best.file.path, next, before: oldText, after: nextText }
+}
+
+// Patch a static JSX `style={{ ... }}` attribute in-place for an element picked
+// from a live Local Dev Server. Rejects ambiguous matches.
+export function patchBridgeInlineStyle(
+  project: Project,
+  el: Pick<BridgePickedElement, 'tag' | 'className' | 'text'>,
+  prop: string,
+  value: string,
+  preferredPath?: string
+): { path: string; next: string; before: string; after: string } | undefined {
+  const jsxFiles = candidateTemplateFiles(project, preferredPath).filter((f) =>
+    /\.[cm]?[jt]sx$/i.test(f.path)
+  )
+  const styleRe = /\bstyle\s*=\s*\{\{[\s\S]*?\}\}/g
+  const candidates: {
+    file: Project['sources'][number]
+    from: number
+    to: number
+    raw: string
+    score: number
+  }[] = []
+
+  for (const file of jsxFiles) {
+    for (const m of file.text.matchAll(styleRe)) {
+      const from = m.index!
+      const to = from + m[0].length
+      const beforeTag = file.text.slice(Math.max(0, from - 160), from)
+      const afterTag = file.text.slice(to, Math.min(file.text.length, to + 160))
+      if (!new RegExp(`<${el.tag}\\b[^>]*$`, 'i').test(beforeTag)) continue
+      let score = 20
+      if (el.className && el.className.split(/\s+/).some((c) => c.length > 2 && (beforeTag + afterTag).includes(c))) {
+        score += 30
+      }
+      if (el.text && afterTag.includes(el.text)) score += 30
+      if (file.path === preferredPath) score += 10
+      candidates.push({ file, from, to, raw: m[0], score })
+    }
+  }
+  if (!candidates.length) return undefined
+  candidates.sort((a, b) => b.score - a.score)
+  if (candidates.length > 1 && candidates[0].score === candidates[1].score) return undefined
+
+  const best = candidates[0]
+  const patchedAttr = patchJsxStyleAttr(best.raw, [[prop, value]])
+  if (!patchedAttr || patchedAttr === best.raw) return undefined
+  const next = best.file.text.slice(0, best.from) + patchedAttr + best.file.text.slice(best.to)
+  return { path: best.file.path, next, before: best.raw, after: patchedAttr }
 }
