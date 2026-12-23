@@ -537,3 +537,211 @@ test('audit: Tailwind replaces full color families (bg-sky-500) and directional 
   expect(out).not.toContain('py-3')
   expect(out).toContain('p-6')
 })
+
+test('P0-sync-1: CSS-only partial sync does not synthesize index.html or delete sibling files and assets, and full sync lists deleted paths', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const html =
+    '<!doctype html><html><head><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="extra.css"></head><body><img src="logo.svg"><button class="cta">Go</button></body></html>'
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"></svg>'
+  const v1Zip = Buffer.from(
+    zipSync({
+      'index.html': strToU8(html),
+      'style.css': strToU8('.cta { color: navy; }\n'),
+      'extra.css': strToU8('.note { opacity: 0.8; }\n'),
+      'logo.svg': strToU8(svg)
+    })
+  )
+
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'site-v1.zip', mimeType: 'application/zip', buffer: v1Zip })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  // Sync a partial CSS-only ZIP (only style.css updated).
+  const partialCssZip = Buffer.from(
+    zipSync({
+      'style.css': strToU8('.cta { color: teal; }\n')
+    })
+  )
+  await page
+    .locator('.bottomControl input[type=file]')
+    .setInputFiles({ name: 'style-only.zip', mimeType: 'application/zip', buffer: partialCssZip })
+
+  const syncDialog = page.getByRole('dialog', { name: '同步新版工程' })
+  await expect(syncDialog).toBeVisible()
+  await expect(syncDialog).toContainText('删除 0 个')
+  await expect(syncDialog).toContainText('0 处冲突')
+  await syncDialog.getByText('确认合并到最新基线').click()
+  await expect(syncDialog).toBeHidden()
+
+  // Verify index.html, extra.css, and logo.svg all survived untouched, while style.css updated.
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载网页 ZIP').click()
+  const afterPartial = unzipSync(await readFile(await (await dl).path()))
+  expect(strFromU8(afterPartial['index.html'])).toBe(html)
+  expect(strFromU8(afterPartial['style.css'])).toBe('.cta { color: teal; }\n')
+  expect(strFromU8(afterPartial['extra.css'])).toBe('.note { opacity: 0.8; }\n')
+  expect(strFromU8(afterPartial['logo.svg'])).toBe(svg)
+
+  // Now sync a real full archive that deletes extra.css: SyncDialog must list extra.css before confirmation.
+  const fullV2Zip = Buffer.from(
+    zipSync({
+      'index.html': strToU8(html),
+      'style.css': strToU8('.cta { color: teal; }\n'),
+      'logo.svg': strToU8(svg)
+    })
+  )
+  await page
+    .locator('.bottomControl input[type=file]')
+    .setInputFiles({ name: 'site-v2.zip', mimeType: 'application/zip', buffer: fullV2Zip })
+  await expect(syncDialog).toBeVisible()
+  await expect(syncDialog).toContainText('删除 1 个')
+  await expect(syncDialog).toContainText('extra.css')
+  await syncDialog.getByText('取消').click()
+})
+
+test('P0-sync-2: keeping local draft on deleted-file conflict produces a git-applyable new-file patch', async () => {
+  const index = source('index.html', '<!doctype html><html><body><p>v1</p></body></html>\n')
+  const oldCss = source('old.css', '.old { color: red; }\n')
+  oldCss.text = '.old { color: blue; }\n'
+  const current: Project = {
+    sources: [index, oldCss],
+    assets: [],
+    entry: 'index.html',
+    active: 'index.html',
+    width: 800,
+    height: 600
+  }
+  const incoming: Project = {
+    sources: [source('index.html', '<!doctype html><html><body><p>v2</p></body></html>\n')],
+    assets: [],
+    entry: 'index.html',
+    active: 'index.html',
+    width: 800,
+    height: 600
+  }
+
+  const plan = planProjectSync(current, incoming)
+  expect(plan.conflicts.map((c) => c.id)).toEqual(['old.css:deleted'])
+
+  applyProjectSync(current, incoming, { 'old.css:deleted': 'draft' })
+  const kept = current.sources.find((f) => f.path === 'old.css')
+  expect(kept).toBeTruthy()
+  expect(kept!.created).toBe(true)
+  expect(kept!.original).toBe('')
+
+  const sel = buildSelectiveTexts(current, [], new Set())
+  const patch = createUnifiedPatch(current, sel.texts)
+  expect(patch).toContain('new file mode 100644')
+  expect(patch).toContain('--- /dev/null')
+  expect(patch).toContain('+++ b/old.css')
+
+  // Apply the generated patch onto a clean v2 copy where old.css does NOT exist.
+  const work = await mkdtemp(join(tmpdir(), 'frameleaf-deleted-draft-patch-'))
+  try {
+    await writeFile(join(work, 'index.html'), incoming.sources[0].text, 'utf8')
+    const patchPath = join(work, 'changes.patch')
+    await writeFile(patchPath, patch, 'utf8')
+    execFileSync('git', ['apply', '--check', patchPath], { cwd: work })
+    execFileSync('git', ['apply', patchPath], { cwd: work })
+    expect(await readFile(join(work, 'old.css'), 'utf8')).toBe('.old { color: blue; }\n')
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('P1-batch-1: cross-file batch undo is atomic on mismatch and capacity eviction never splits a batch', () => {
+  const a = source('a.css', 'button { width: 90px; }\n')
+  const b = source('b.css', 'button { height: 40px; }\n')
+  const project: Project = {
+    sources: [a, b],
+    assets: [],
+    entry: 'a.css',
+    active: 'a.css',
+    width: 800,
+    height: 600
+  }
+  const { past, future, write, step } = projectHistory(project)
+
+  // Write a 2-file batch: a.css first, b.css second (so b.css is popped first on undo).
+  write(a, 'button { width: 120px; }\n', undefined, 1)
+  write(b, 'button { height: 60px; }\n', undefined, 1)
+
+  // Corrupt a.css externally so the second file in the undo batch fails validation.
+  a.text = '/* external edit */'
+  expect(() => step(false)).toThrow('文件内容已变化')
+  // Atomicity: b.css must remain untouched and both entries must stay in past (nothing pushed to future).
+  expect(b.text).toBe('button { height: 60px; }\n')
+  expect(past).toHaveLength(2)
+  expect(future).toHaveLength(0)
+
+  // Restore a.css and verify normal undo + redo still work as a single batch.
+  a.text = 'button { width: 120px; }\n'
+  step(false)
+  expect(a.text).toBe('button { width: 90px; }\n')
+  expect(b.text).toBe('button { height: 40px; }\n')
+  step(true)
+  expect(a.text).toBe('button { width: 120px; }\n')
+  expect(b.text).toBe('button { height: 60px; }\n')
+
+  // Capacity eviction (> 200 entries) must evict the entire oldest batch instead of leaving half behind.
+  for (let i = 0; i < 199; i++) {
+    write(a, `button { width: ${121 + i}px; }\n`)
+  }
+  expect(past.length).toBeLessThanOrEqual(200)
+  expect(past.some((e) => e.batch === 1)).toBe(false)
+})
+
+test('P1-batch-2: toggling one file of a cross-file corner drag in ChangesDialog toggles the whole batch', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const html =
+    '<!doctype html><html><head><link rel="stylesheet" href="a.css"><link rel="stylesheet" href="b.css"></head><body><button>Go</button></body></html>'
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([
+      { name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) },
+      { name: 'a.css', mimeType: 'text/css', buffer: Buffer.from('button { width: 90px; }\n') },
+      { name: 'b.css', mimeType: 'text/css', buffer: Buffer.from('button { height: 40px; }\n') }
+    ])
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const btn = paper(page).locator('button')
+  await btn.click()
+  const handle = page.locator('[data-handle="se"]')
+  const box = (await handle.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 30, box.y + box.height / 2 + 20, { steps: 4 })
+  await page.mouse.up()
+
+  await page.locator('.statusbar').getByText('2 项变更').click()
+  const dialog = page.locator('.changeDialog')
+  await dialog.getByText('按项筛选').click()
+
+  const boxes = dialog.locator('.stepCheck input[type="checkbox"]')
+  await expect(boxes).toHaveCount(2)
+  await expect(boxes.nth(0)).toBeChecked()
+  await expect(boxes.nth(1)).toBeChecked()
+
+  // Unchecking the first entry must also uncheck its cross-file batch sibling.
+  await boxes.nth(0).uncheck()
+  await expect(boxes.nth(0)).not.toBeChecked()
+  await expect(boxes.nth(1)).not.toBeChecked()
+
+  // Re-checking restores both.
+  await boxes.nth(1).check()
+  await expect(boxes.nth(0)).toBeChecked()
+  await expect(boxes.nth(1)).toBeChecked()
+})

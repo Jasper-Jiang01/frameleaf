@@ -342,6 +342,7 @@ export const Studio = forwardRef<
   const generationRef = useRef(0)
   const timeoutRef = useRef<number | undefined>(undefined)
   const debounceRef = useRef<number | undefined>(undefined)
+  const batchSeqRef = useRef(0)
   const resizeStateRef = useRef<
     | {
         axis: 'e' | 's' | 'se'
@@ -1057,7 +1058,7 @@ export const Studio = forwardRef<
         onNotice('无法同时修改宽和高，已取消本次拖拽')
         return
       }
-      const batchId = updates.length > 1 ? Date.now() : undefined
+      const batchId = updates.length > 1 ? ++batchSeqRef.current : undefined
       for (let i = 0; i < updates.length; i++) {
         const u = updates[i]
         const file = project.sources.find((f) => f.path === u.path)
@@ -1251,15 +1252,28 @@ export const Studio = forwardRef<
   }
 
   function toggleEdit(idx: number) {
+    const targetBatch = past[idx]?.batch
     setExcludedEdits((prev) => {
       const next = new Set(prev)
-      if (next.has(idx)) next.delete(idx)
-      else next.add(idx)
+      const willExclude = !next.has(idx)
+      if (targetBatch) {
+        past.forEach((e, i) => {
+          if (e.batch === targetBatch) {
+            if (willExclude) next.add(i)
+            else next.delete(i)
+          }
+        })
+      } else {
+        if (willExclude) next.add(idx)
+        else next.delete(idx)
+      }
       return next
     })
   }
 
-  const selective = buildSelectiveTexts(project, past, excludedEdits)
+  const selective = changesOpen
+    ? buildSelectiveTexts(project, past, excludedEdits)
+    : { texts: new Map<string, string>(), conflicts: [] }
 
   function exportPatch() {
     if (selective.conflicts.length) {
@@ -1278,25 +1292,31 @@ export const Studio = forwardRef<
     void copy(createDeliverySummary(project, past, excludedEdits))
   }
 
-  const changes = project.sources
-    .filter((f) => f.text !== f.original)
-    .map((f) => ({
-      path: f.path,
-      parts: summary ? undefined : diffLines(f.original, f.text, { timeout: 100 }),
-      steps: summary
-        ? past.map((edit, idx) => ({ edit, index: idx })).filter(({ edit }) => edit.path === f.path)
-        : []
-    }))
+  const changes = changesOpen
+    ? project.sources
+        .filter((f) => f.text !== f.original)
+        .map((f) => ({
+          path: f.path,
+          parts: summary ? undefined : diffLines(f.original, f.text, { timeout: 100 }),
+          steps: summary
+            ? past
+                .map((edit, idx) => ({ edit, index: idx }))
+                .filter(({ edit }) => edit.path === f.path)
+            : []
+        }))
+    : []
 
-  const aiPrompt = buildAiPrompt({
-    project,
-    layer,
-    componentPath: componentTrail.map((r) => r.title),
-    fields,
-    route,
-    goal: aiGoal,
-    checks
-  })
+  const aiPrompt = aiOpen
+    ? buildAiPrompt({
+        project,
+        layer,
+        componentPath: componentTrail.map((r) => r.title),
+        fields,
+        route,
+        goal: aiGoal,
+        checks
+      })
+    : ''
 
   function addCheck() {
     const label = newCheckText.trim()
@@ -1315,7 +1335,7 @@ export const Studio = forwardRef<
     event.target.value = ''
     if (!files.length) return
     try {
-      const incoming = await importProject(files)
+      const incoming = await importProject(files, { synthesizeEntry: false })
       const plan = planProjectSync(project, incoming)
       const choices: Record<string, MergeChoice> = {}
       for (const c of plan.conflicts) choices[c.id] = 'incoming'

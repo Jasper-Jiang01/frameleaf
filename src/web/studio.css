@@ -1193,6 +1193,28 @@
   color: #14634a;
   font-size: 12px;
 }
+
+.syncDeleted {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff7f5;
+  border: 1px solid #f4cbc2;
+  color: #8f2d1f;
+  font-size: 12px;
+}
+
+.syncDeleted strong {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.syncDeleted ul {
+  margin: 0;
+  padding-left: 18px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+}
 .conflictCard {
   display: flex;
   flex-direction: column;

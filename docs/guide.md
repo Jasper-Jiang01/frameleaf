@@ -125,7 +125,7 @@ Pixels are composited over white and counted when any RGB channel differs by mor
 
 ## Development
 
-Frameleaf uses Vue 3, TypeScript, Vite, [OpenPencil](https://github.com/open-pencil/open-pencil), [CodeMirror](https://codemirror.net/), parse5 and PostCSS. Start with [the design shell](../src/App.vue), [web workspace](../src/web), [Vue compiler](../src/web/vueComponent.ts), [preview runtime](../src/web/vuePreview.ts), [visual inspector](../src/web/StyleInspector.vue), [CSS source mapping](../src/web/styleSource.ts), [comparison view](../src/Review.vue) or [browser tests](../tests).
+Frameleaf's host workbench is built with React 19, TypeScript and Vite, while retaining Vue 3 runtime preview support, the [OpenPencil](https://github.com/open-pencil/open-pencil) design canvas bridge, [CodeMirror](https://codemirror.net/), parse5 and PostCSS. Start with [the app shell](../src/App.tsx), [visual workbench](../src/features/studio/Studio.tsx), [React preview](../src/web/reactPreview.ts), [Vue compiler & preview](../src/web/vuePreview.ts), [visual inspector](../src/features/inspector/StyleInspector.tsx), [CSS source mapping](../src/web/styleSource.ts), [selective delivery & sync](../src/web/deliver.ts), [comparison view](../src/features/design/Review.tsx) or [browser tests](../tests).
 
 ```sh
 npm run build

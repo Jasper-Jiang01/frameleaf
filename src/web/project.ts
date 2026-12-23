@@ -125,7 +125,10 @@ export async function fromDesign(ed: Editor) {
   )
 }
 
-export async function importProject(input: File[]): Promise<Project> {
+export async function importProject(
+  input: File[],
+  options?: { synthesizeEntry?: boolean }
+): Promise<Project> {
   const items = await importTree(input)
   const vue = items.some((i) => isVue(i.path))
   const react = !vue && items.some((i) => isReact(i.path))
@@ -223,6 +226,16 @@ export async function importProject(input: File[]): Promise<Project> {
     }
   }
   const onlyCSS = !sources.some((f) => isHtml(f.path))
+  if (onlyCSS && options?.synthesizeEntry === false) {
+    return {
+      sources,
+      assets,
+      entry: sources[0].path,
+      active: sources[0].path,
+      width: 1280,
+      height: 800
+    }
+  }
   if (onlyCSS)
     sources.unshift(
       source(

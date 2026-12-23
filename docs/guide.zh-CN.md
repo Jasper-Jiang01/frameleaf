@@ -191,7 +191,7 @@ npm run vue:deps -- /path/to/my-project @lucide/vue
 
 ## 参与开发
 
-Frameleaf 使用 Vue 3、TypeScript 和 Vite 构建。设计画布由 [OpenPencil](https://github.com/open-pencil/open-pencil) 提供，源码编辑使用 [CodeMirror](https://codemirror.net/)，网页使用 parse5 解析，样式声明通过 PostCSS 定位。测试由 Playwright 驱动。
+Frameleaf 宿主工作台使用 React 19、TypeScript 和 Vite 构建，同时保留 Vue 3 项目运行时预览与 [OpenPencil](https://github.com/open-pencil/open-pencil) 设计画布桥接；源码编辑使用 [CodeMirror](https://codemirror.net/)，网页使用 parse5 解析，样式声明通过 PostCSS 定位。测试由 Playwright 驱动。
 
 ```sh
 npm run build
@@ -203,15 +203,16 @@ npm test
 
 | 想修改的模块 | 从这里读起 |
 | --- | --- |
-| 设计画布和代码生成 | [App.vue](../src/App.vue) · [Inspector.vue](../src/Inspector.vue) · [CodePanel.vue](../src/CodePanel.vue) |
-| 文件、草稿与网页导出 | [project.ts](../src/web/project.ts) · [useProject.ts](../src/web/useProject.ts) |
-| 图层与组件导航 | [LayerTree.vue](../src/web/LayerTree.vue) · [useCanvasPick.ts](../src/web/useCanvasPick.ts) · [测试](../tests/navigation.spec.ts) |
+| 应用入口、设计画布和代码生成 | [App.tsx](../src/App.tsx) · [OpenPencilBridge.tsx](../src/features/design/OpenPencilBridge.tsx) · [Inspector.tsx](../src/features/design/Inspector.tsx) · [CodePanel.tsx](../src/features/design/CodePanel.tsx) |
+| 文件、草稿与网页导出 | [project.ts](../src/web/project.ts) · [useProject.ts](../src/features/studio/useProject.ts) |
+| 图层与组件导航 | [LayerTree.tsx](../src/features/layers/LayerTree.tsx) · [useCanvasPick.ts](../src/features/studio/useCanvasPick.ts) · [测试](../tests/navigation.spec.ts) |
 | 项目历史与可视化工作台 | [history.ts](../src/web/history.ts) · [测试](../tests/visual.spec.ts) |
-| 分屏、源码定位与编辑器 | [Studio.vue](../src/web/Studio.vue) · [SourceEditor.vue](../src/web/SourceEditor.vue) · [render.ts](../src/web/render.ts) |
-| 可视化属性与 CSS 回写 | [StyleInspector.vue](../src/web/StyleInspector.vue) · [styleSource.ts](../src/web/styleSource.ts) · [测试](../tests/styles.spec.ts) |
-| Vue 编译与工程预览 | [vueComponent.ts](../src/web/vueComponent.ts) · [vuePreview.ts](../src/web/vuePreview.ts) · [测试](../tests/vue.spec.ts) |
-| 视觉对比 | [Review.vue](../src/Review.vue) · [preview.ts](../src/preview.ts) |
-| 示例与回归测试 | [Aurora](../examples/aurora) · [浏览器测试](../tests) |
+| 分屏、源码定位与编辑器 | [Studio.tsx](../src/features/studio/Studio.tsx) · [SourceEditor.tsx](../src/features/studio/SourceEditor.tsx) · [render.ts](../src/web/render.ts) |
+| 可视化属性与 CSS / Tailwind 回写 | [StyleInspector.tsx](../src/features/inspector/StyleInspector.tsx) · [styleSource.ts](../src/web/styleSource.ts) · [tailwindSource.ts](../src/web/tailwindSource.ts) · [测试](../tests/styles.spec.ts) |
+| React 与 Vue 编译及工程预览 | [reactComponent.ts](../src/web/reactComponent.ts) · [reactPreview.ts](../src/web/reactPreview.ts) · [vueComponent.ts](../src/web/vueComponent.ts) · [vuePreview.ts](../src/web/vuePreview.ts) |
+| 按项交付与三方同步 | [deliver.ts](../src/web/deliver.ts) · [mergeProject.ts](../src/web/mergeProject.ts) · [ChangesDialog.tsx](../src/features/delivery/ChangesDialog.tsx) · [SyncDialog.tsx](../src/features/sync/SyncDialog.tsx) |
+| 视觉对比 | [Review.tsx](../src/features/design/Review.tsx) · [preview.ts](../src/preview.ts) |
+| 示例与回归测试 | [Aurora](../examples/aurora) · [Vue Trails](../examples/vue-trails) · [React Notes](../examples/react-notes) · [浏览器测试](../tests) |
 
 欢迎提交 [Issue](https://github.com/Jasper-Jiang01/frameleaf/issues) 或 Pull Request。报告还原问题时，请附上浏览器版本、视口尺寸、最小可复现文件和预期截图，先移除敏感内容。修改导入、导出或编辑行为时，建议一起补上对应的浏览器用例。
 

@@ -30,6 +30,7 @@ export function SyncDialog({
   }, [syncState])
 
   if (!syncState) return null
+  const deletedFiles = syncState.plan.files.filter((f) => f.status === 'deleted')
 
   return (
     <dialog
@@ -52,6 +53,16 @@ export function SyncDialog({
           {syncState.plan.deletedCount} 个 · 自动保留非冲突修改 {syncState.plan.autoMergedCount}{' '}
           个 · <b>{syncState.plan.conflicts.length} 处冲突</b>
         </p>
+        {deletedFiles.length > 0 && (
+          <div className="syncDeleted" role="note">
+            <strong>以下文件在新版中不存在，确认后将从当前工作区移除：</strong>
+            <ul>
+              {deletedFiles.map((f) => (
+                <li key={f.path}>{f.path}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {!syncState.plan.conflicts.length && (
           <p className="syncClean">
             所有同事/AI 新增逻辑与你的视觉修改均无冲突，可直接安全合并到最新基线。

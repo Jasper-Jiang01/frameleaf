@@ -88,7 +88,7 @@ Open a project folder with **导入项目** (Import project), or pick a ZIP or a
 
 [Compare a design and its implementation](docs/guide.md#compare-and-review) · [Supported files and limits](docs/guide.md#bring-your-own-files)
 
-## What v1.0.1 supports
+## What v1.0.2 supports
 
 | Stack | Support level | Notes |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ Open a project folder with **导入项目** (Import project), or pick a ZIP or a
 
 ## Development
 
-Built with Vue, TypeScript, [OpenPencil](https://github.com/open-pencil/open-pencil) and [CodeMirror](https://codemirror.net/). See the [build and test instructions](docs/guide.md#development) and [roadmap](docs/guide.md#roadmap).
+Built with React 19, TypeScript, Vite, [OpenPencil](https://github.com/open-pencil/open-pencil) (bridged Vue/CanvasKit design canvas), Vue 3 runtime preview support, and [CodeMirror](https://codemirror.net/). See the [build and test instructions](docs/guide.md#development) and [roadmap](docs/guide.md#roadmap).
 
 If an edit affects the wrong element, [report it](https://github.com/Jasper-Jiang01/frameleaf/issues) with a small Vue or HTML/CSS example, your browser version, viewport width and the result you expected. Remove private data first.
 

@@ -23,7 +23,7 @@ npm run build
 # Format code
 npm run format
 
-# Full Playwright E2E suite (53+ tests)
+# Full Playwright E2E suite (57 tests)
 npm test
 
 # On macOS without bundled Chromium headless shell:
@@ -39,7 +39,9 @@ CHROME_CHANNEL=chrome npm test
 - `src/web/deliver.ts` — Selective `.patch` generation with coordinate-shift OT & delivery summary
 - `src/web/mergeProject.ts` — Line-level three-way merge & conflict resolution
 - `src/web/history.ts` — Batched cross-file undo/redo history
-- `src/web/Studio.vue` — Visual editing workbench
+- `src/App.tsx` — Application shell, mode switching, and project hub (React 19 + TypeScript)
+- `src/features/studio/Studio.tsx` — Visual editing workbench (React 19 + TypeScript)
+- `src/features/design/OpenPencilBridge.tsx` — OpenPencil Vue/CanvasKit design canvas bridge
 - `scripts/bridge.mjs` — Local filesystem dev bridge CLI (`npm run bridge`)
 
 ## Pull Request Guidelines

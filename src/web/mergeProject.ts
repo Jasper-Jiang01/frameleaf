@@ -287,7 +287,12 @@ export function applyProjectSync(
     current.sources = current.sources.filter((f) => {
       if (incomingSet.has(f.path) || f.created) return true
       if (f.text === f.original) return false
-      return choices[`${f.path}:deleted`] === 'draft'
+      if (choices[`${f.path}:deleted`] === 'draft') {
+        f.original = ''
+        f.created = true
+        return true
+      }
+      return false
     })
   }
   if (isFullArchive(incoming)) {

@@ -88,7 +88,7 @@ npm run dev
 
 [查看设计对比示例](docs/guide.zh-CN.md#想检查还原效果) · [支持的文件与导出限制](docs/guide.zh-CN.md#文件与导出)
 
-## v1.0 支持矩阵与核心能力
+## v1.0.2 支持矩阵与核心能力
 
 | 工程与样式组合 | 当前支持级别 | 说明 |
 | :--- | :--- | :--- |
@@ -107,7 +107,7 @@ npm run dev
 
 ## 参与开发
 
-Frameleaf 基于 Vue、TypeScript、[OpenPencil](https://github.com/open-pencil/open-pencil) 和 [CodeMirror](https://codemirror.net/) 构建。可以先看[构建与测试说明](docs/guide.zh-CN.md#参与开发)和[路线图](docs/guide.zh-CN.md#路线图)。
+Frameleaf 宿主工作台基于 React 19、TypeScript 与 Vite 构建，保留 Vue 3 项目运行时预览、[OpenPencil](https://github.com/open-pencil/open-pencil) 画布桥接和 [CodeMirror](https://codemirror.net/) 源码编辑。可以先看[构建与测试说明](docs/guide.zh-CN.md#参与开发)和[路线图](docs/guide.zh-CN.md#路线图)。
 
 如果一次编辑改到了其他元素，欢迎[提交 Issue](https://github.com/Jasper-Jiang01/frameleaf/issues)。请附上能复现问题的最小 Vue 或 HTML/CSS 示例、浏览器版本、视口宽度和预期效果，记得先移除敏感信息。
 
