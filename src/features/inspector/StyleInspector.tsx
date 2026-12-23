@@ -3,8 +3,10 @@ import { CodeXml, ArrowUpRight, Users, Focus, MousePointer2 } from 'lucide-react
 import type { Layer } from '../../web/render'
 import { isLocal, normalize, type Fields, type Property, type Scope } from '../../web/styleSource'
 import { tailwindProperties } from '../../web/tailwindSource'
-import { groups } from '../../web/inspectorGroups'
+import { tokensForProperty, type DesignTokens } from '../../web/designTokens'
+import { groups, propertyLabel } from '../../web/inspectorGroups'
 import { filename } from '../../web/project'
+import { useI18n } from '../../i18n'
 import './StyleInspector.css'
 
 const wideProps = new Set<Property>([
@@ -21,6 +23,7 @@ const wideProps = new Set<Property>([
 export function StyleInspector({
   visual,
   tailwind,
+  tokens,
   layer,
   fields,
   entry,
@@ -36,6 +39,7 @@ export function StyleInspector({
 }: {
   visual: boolean
   tailwind?: boolean
+  tokens?: DesignTokens
   layer: Layer
   fields: Fields
   entry: string
@@ -49,6 +53,7 @@ export function StyleInspector({
   onLocate: (name?: Property) => void
   onCancel: () => void
 }) {
+  const { locale, t } = useI18n()
   const [scope, setScope] = useState<Scope>('auto')
   const [focus, setFocus] = useState<Property>('width')
   const [warning, setWarning] = useState('')
@@ -83,9 +88,10 @@ export function StyleInspector({
     tailwindProperties.has(focus)
       ? filename(entry) + ' · Tailwind ' + layer.classAttr.attr
       : !b || b.inline !== undefined
-        ? filename(entry) + ' · 行内样式'
+        ? filename(entry) + t(' · 行内样式', ' · inline style')
         : filename(b.path) + ' · ' + b.selector
   const shared = Object.values(fields).some((f) => f.shared)
+  const matchingTokens = tokensForProperty(tokens, focus)
 
   function visible(prop: Property) {
     const display = fields.display.computed
@@ -150,9 +156,14 @@ export function StyleInspector({
     onCancel()
     if (isolatedBlocked) {
       setWarning(
-        '当前元素来自共享模板（本页共 ' +
-          layer.instances +
-          ' 个实例），无法仅修改单个实例，已停止写入。'
+        t(
+          '当前元素来自共享模板（本页共 ' +
+            layer.instances +
+            ' 个实例），无法仅修改单个实例，已停止写入。',
+          'This element comes from a shared template (' +
+            layer.instances +
+            ' instances on page). Single-instance isolation is not possible; write blocked.'
+        )
       )
       return
     }
@@ -171,9 +182,14 @@ export function StyleInspector({
     setTextDraft(undefined)
     if (isolatedBlocked) {
       setWarning(
-        '当前元素来自共享模板（本页共 ' +
-          layer.instances +
-          ' 个实例），无法仅修改单个实例，已停止写入。'
+        t(
+          '当前元素来自共享模板（本页共 ' +
+            layer.instances +
+            ' 个实例），无法仅修改单个实例，已停止写入。',
+          'This element comes from a shared template (' +
+            layer.instances +
+            ' instances on page). Single-instance isolation is not possible; write blocked.'
+        )
       )
       return
     }
@@ -207,8 +223,11 @@ export function StyleInspector({
           <strong title={layer.name}>
             {visual && layer.caption ? layer.caption : layer.name}
           </strong>
-          <button onClick={() => onLocate()} title={entry + ' · 第 ' + layer.line + ' 行'}>
-            {visual ? '定位源码' : layer.tag}
+          <button
+            onClick={() => onLocate()}
+            title={entry + t(' · 第 ' + layer.line + ' 行', ' · Line ' + layer.line)}
+          >
+            {visual ? t('定位源码', 'Source') : layer.tag}
             <ArrowUpRight />
           </button>
         </div>
@@ -219,51 +238,79 @@ export function StyleInspector({
         )}
         {(layer.instances ?? 0) > 1 && (
           <div className="hint">
-            本页有 {layer.instances} 个实例共用这段模板，改动将一起生效。
+            {t(
+              `本页有 ${layer.instances} 个实例共用这段模板，改动将一起生效。`,
+              `${layer.instances} instances on this page share this template; edits affect all of them.`
+            )}
           </div>
         )}
-        {layer.bound && <div className="hint">动态样式请在模板或脚本中修改。</div>}
-        <div className="scopes" aria-label="样式写入范围">
+        {layer.bound && (
+          <div className="hint">
+            {t(
+              '动态样式请在模板或脚本中修改。',
+              'Dynamic styles are read-only; edit them in the template or script.'
+            )}
+          </div>
+        )}
+        <div className="scopes" aria-label={t('样式写入范围', 'Style write scope')}>
           <button
             aria-pressed={scope === 'auto'}
             onClick={() => setScope('auto')}
-            title={layer.path ? '共享时写入当前模板' : '优先写入独立规则，共享时仅修改当前元素'}
+            title={
+              layer.path
+                ? t('共享时写入当前模板', 'Write to current template when shared')
+                : t(
+                    '优先写入独立规则，共享时仅修改当前元素',
+                    'Prefer unique rule; inline override when shared'
+                  )
+            }
           >
             <Focus />
-            自动
+            {t('自动', 'Auto')}
           </button>
           <button
             aria-pressed={scope === 'inline'}
             onClick={() => setScope('inline')}
-            title="写入当前元素的 style 属性"
+            title={t('写入当前元素的 style 属性', 'Write to the element style attribute')}
           >
             <MousePointer2 />
-            {layer.path ? (visual ? '当前模板' : '模板行内') : '仅此元素'}
+            {layer.path
+              ? visual
+                ? t('当前模板', 'Template')
+                : t('模板行内', 'Template inline')
+              : t('仅此元素', 'This element')}
           </button>
           <button
             aria-pressed={scope === 'rule'}
             onClick={() => setScope('rule')}
-            title="修改生效规则，可能影响多个元素"
+            title={t(
+              '修改生效规则，可能影响多个元素',
+              'Edit the matched CSS rule (may affect multiple elements)'
+            )}
           >
             <Users />
-            {visual ? '共享样式' : '原规则'}
+            {visual ? t('共享样式', 'Shared rule') : t('原规则', 'CSS rule')}
           </button>
           {(layer.instances ?? 0) > 1 && (
             <button
               aria-pressed={scope === 'isolate'}
               onClick={() => setScope('isolate')}
-              title="尝试仅修改这一个组件实例（若无法隔离将阻止写入）"
+              title={t(
+                '尝试仅修改这一个组件实例（若无法隔离将阻止写入）',
+                'Isolate this instance only (blocks write if un-isolatable)'
+              )}
             >
               <Focus />
-              仅此实例
+              {t('仅此实例', 'This instance')}
             </button>
           )}
         </div>
         {isolatedBlocked && (
           <div className="hint" role="alert">
-            无法仅修改共享模板中的单个实例（本页共 {layer.instances} 个）。如需单独样式，请在代码中通过
-            props 或独立样式区分；全部一起改请切回「{visual ? '当前模板' : '模板行内'}」或「
-            {visual ? '共享样式' : '原规则'}」。
+            {t(
+              `无法仅修改共享模板中的单个实例（本页共 ${layer.instances} 个）。如需单独样式，请在代码中通过 props 或独立样式区分；全部一起改请切回「${visual ? '当前模板' : '模板行内'}」或「${visual ? '共享样式' : '原规则'}」。`,
+              `Cannot isolate a single instance of a shared template (${layer.instances} on page). Use props or a dedicated class in code, or switch back to "${visual ? 'Template' : 'Template inline'}" / "${visual ? 'Shared rule' : 'CSS rule'}".`
+            )}
           </div>
         )}
         <div className="origin">
@@ -274,13 +321,22 @@ export function StyleInspector({
             <span>{location}</span>
             <ArrowUpRight />
           </button>
-          <small>{local ? '写入行内' : '写入规则'}</small>
+          <small>{local ? t('写入行内', 'Inline') : t('写入规则', 'Rule')}</small>
         </div>
         {field.block?.context && <div className="context">{field.block.context}</div>}
         {shared && scope !== 'inline' && (
           <div className="hint">
-            {scope === 'rule' ? '共享规则的改动会影响其他匹配元素。' : '共享样式默认写入行内。'}
-            {field.shared && field.matches ? <span> 本页匹配 {field.matches} 个。</span> : null}
+            {scope === 'rule'
+              ? t(
+                  '共享规则的改动会影响其他匹配元素。',
+                  'Editing a shared rule affects other matching elements.'
+                )
+              : t('共享样式默认写入行内。', 'Shared styles write inline by default.')}
+            {field.shared && field.matches ? (
+              <span>
+                {t(` 本页匹配 ${field.matches} 个。`, ` Matches ${field.matches} on page.`)}
+              </span>
+            ) : null}
           </div>
         )}
         {warning && <div role="alert">{warning}</div>}
@@ -289,9 +345,9 @@ export function StyleInspector({
       {layer.text && (
         <section className="content">
           <label>
-            文本内容
+            {t('文本内容', 'Text content')}
             <input
-              aria-label="文本内容"
+              aria-label={t('文本内容', 'Text content')}
               value={textDraft ?? layer.text.value}
               onChange={(e) => {
                 textDraftRef.current = e.target.value
@@ -307,33 +363,59 @@ export function StyleInspector({
         </section>
       )}
 
-      <div className="boxModel" aria-label="盒模型摘要">
-        <button type="button" title="外边距 margin" onClick={() => begin('margin')}>
+      <div className="boxModel" aria-label={t('盒模型摘要', 'Box model summary')}>
+        <button type="button" title={t('外边距 margin', 'Margin')} onClick={() => begin('margin')}>
           <small>M</small>
           <span>{fields.margin.css || '0'}</span>
         </button>
-        <button type="button" title="内边距 padding" onClick={() => begin('padding')}>
+        <button
+          type="button"
+          title={t('内边距 padding', 'Padding')}
+          onClick={() => begin('padding')}
+        >
           <small>P</small>
           <span>{fields.padding.css || '0'}</span>
         </button>
         {/flex|grid/.test(fields.display.computed) && (
-          <button type="button" title="间距 gap" onClick={() => begin('gap')}>
+          <button type="button" title={t('间距 gap', 'Gap')} onClick={() => begin('gap')}>
             <small>Gap</small>
             <span>{fields.gap.css || '0'}</span>
           </button>
         )}
-        <button type="button" title="当前渲染尺寸" onClick={() => begin('width')}>
-          <small>尺寸</small>
+        <button type="button" title={t('当前渲染尺寸', 'Rendered size')} onClick={() => begin('width')}>
+          <small>{t('尺寸', 'Size')}</small>
           <span>
             {Math.round(size.width)}×{Math.round(size.height)}
           </span>
         </button>
       </div>
 
+      {matchingTokens.length > 0 && (
+        <div className="tokenTray" aria-label={t('设计系统 Token', 'Design system tokens')}>
+          <small>
+            {t('项目 Token', 'Tokens')} · {propertyLabel(focus, locale)}
+          </small>
+          <div className="tokenPills">
+            {matchingTokens.map((tok) => (
+              <button
+                key={tok.name}
+                type="button"
+                className={'tokenPill' + (fields[focus].css === tok.ref ? ' active' : '')}
+                title={`${tok.ref} (${tok.value})`}
+                onClick={() => commit(focus, tok.ref)}
+              >
+                {tok.isColor && <i style={{ background: tok.value }} />}
+                <span>{tok.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {groups.map((group) => (
         <section key={group.title}>
           <h4>
-            {group.title}
+            {locale === 'en' ? group.enTitle : group.title}
             {group.title === '尺寸与外观' && (
               <small>
                 {Math.round(size.width)} × {Math.round(size.height)} px
@@ -341,17 +423,18 @@ export function StyleInspector({
             )}
           </h4>
           <div className="fields">
-            {group.items.map(([name, label, options]) =>
-              visible(name) ? (
+            {group.items.map(([name, , options]) => {
+              const displayLabel = propertyLabel(name, locale)
+              return visible(name) ? (
                 <div
                   key={name}
                   className={'control' + (wideProps.has(name) ? ' wide' : '')}
-                  title={name + ' · 计算值 ' + fields[name].computed}
+                  title={name + t(' · 计算值 ', ' · computed ') + fields[name].computed}
                 >
-                  <span>{label}</span>
+                  <span>{displayLabel}</span>
                   {options ? (
                     <select
-                      aria-label={label}
+                      aria-label={displayLabel}
                       value={fields[name].css}
                       onFocus={() => begin(name)}
                       onChange={(e) => commit(name, e.target.value)}
@@ -370,7 +453,7 @@ export function StyleInspector({
                       {(name === 'background-color' || name === 'color') && (
                         <input
                           type="color"
-                          aria-label={label + '取色'}
+                          aria-label={displayLabel + t('取色', ' color picker')}
                           value={draft?.name === name && draft.picker ? draft.value : swatch(name)}
                           onFocus={() => begin(name)}
                           onInput={(e) => edit(name, (e.target as HTMLInputElement).value, true)}
@@ -381,7 +464,7 @@ export function StyleInspector({
                         type="text"
                         autoComplete="off"
                         spellCheck={false}
-                        aria-label={label}
+                        aria-label={displayLabel}
                         data-property={name}
                         value={draft?.name === name ? draft.value : fields[name].css}
                         onFocus={() => begin(name)}
@@ -398,7 +481,7 @@ export function StyleInspector({
                   )}
                 </div>
               ) : null
-            )}
+            })}
           </div>
         </section>
       ))}

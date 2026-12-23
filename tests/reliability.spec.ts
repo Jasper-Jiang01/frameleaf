@@ -886,3 +886,54 @@ test('M1: applyChangesToLocalDir writes minimal diffs safely and blocks stale ex
   expect(disk.get('src/styles.css')).toBe('.btn { border-radius: 24px; }\n')
   expect(css.original).toBe('.btn { border-radius: 24px; }\n')
 })
+
+test('M3.1: StyleInspector surfaces project CSS design tokens and applies var(--token) cleanly', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const html =
+    '<!doctype html><html><head><link rel="stylesheet" href="tokens.css"></head><body><button class="cta">Save</button></body></html>'
+  const css = `:root {
+  --brand-primary: #087e72;
+  --radius-lg: 24px;
+}
+.cta {
+  border-radius: 8px;
+  background-color: #333333;
+}
+`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([
+      { name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) },
+      { name: 'tokens.css', mimeType: 'text/css', buffer: Buffer.from(css) }
+    ])
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const btn = paper(page).locator('button.cta')
+  await btn.click()
+
+  // Focus border-radius -> --radius-lg token pill appears and writes var(--radius-lg).
+  await field(page, 'border-radius').focus()
+  const radiusPill = page.getByLabel('设计系统 Token').getByRole('button', { name: '--radius-lg' })
+  await expect(radiusPill).toBeVisible()
+  await radiusPill.click()
+  await expect(btn).toHaveCSS('border-radius', '24px')
+
+  // Focus background-color -> --brand-primary token pill appears and writes var(--brand-primary).
+  await field(page, 'background-color').focus()
+  const colorPill = page.getByLabel('设计系统 Token').getByRole('button', { name: '--brand-primary' })
+  await expect(colorPill).toBeVisible()
+  await colorPill.click()
+  await expect(btn).toHaveCSS('background-color', 'rgb(8, 126, 114)')
+
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载网页 ZIP').click()
+  const outCss = strFromU8(unzipSync(await readFile(await (await dl).path()))['tokens.css'])
+  expect(outCss).toContain('border-radius: var(--radius-lg);')
+  expect(outCss).toContain('background-color: var(--brand-primary);')
+})

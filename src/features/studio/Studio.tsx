@@ -84,6 +84,7 @@ import {
   type Project
 } from '../../web/project'
 import { hasTailwind } from '../../web/tailwindSource'
+import { extractDesignTokens } from '../../web/designTokens'
 import { diagnoseProject } from '../../web/diagnose'
 import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../../web/deliver'
 import {
@@ -105,6 +106,7 @@ import type { SourceEditorHandle } from './SourceEditor'
 import { ChangesDialog } from '../delivery/ChangesDialog'
 import { AiHandoffDialog } from '../ai/AiHandoffDialog'
 import { SyncDialog, type MergeChoice, type SyncState } from '../sync/SyncDialog'
+import { useI18n } from '../../i18n'
 import '../../web/studio.css'
 
 const SourceEditor = lazy(() =>
@@ -165,6 +167,7 @@ export const Studio = forwardRef<
   },
   ref
 ) {
+  const { t } = useI18n()
   const bridge = project.bridge
   const liveBridge = Boolean(bridge?.targetUrl)
   const app = liveBridge ? undefined : (project.vue ?? project.react)
@@ -373,6 +376,7 @@ export const Studio = forwardRef<
   >(undefined)
 
   const tailwind = hasTailwind(project)
+  const designTokens = useMemo(() => extractDesignTokens(project), [project, changed])
   const report = useMemo(() => diagnoseProject(project, new Set(deps.keys())), [project, deps])
 
   const zoom = autoFit
@@ -1528,29 +1532,33 @@ export const Studio = forwardRef<
             <div className="railTabs">
               <button className={side === 'layers' ? 'chosen' : undefined} onClick={() => setSide('layers')}>
                 <Layers />
-                图层
+                {t('图层', 'Layers')}
               </button>
               <button className={side === 'files' ? 'chosen' : undefined} onClick={() => setSide('files')}>
                 <Folder />
-                文件
+                {t('文件', 'Files')}
               </button>
               <button className={side === 'assets' ? 'chosen' : undefined} onClick={() => setSide('assets')}>
                 <Boxes />
-                资源
+                {t('资源', 'Assets')}
               </button>
             </div>
             {side === 'files' && (
               <>
                 <div className="fileTools">
                   <strong>
-                    {project.vue ? 'Vue 工程' : project.react ? 'React 工程' : '网页文件'}
+                    {project.vue
+                      ? t('Vue 工程', 'Vue Project')
+                      : project.react
+                        ? t('React 工程', 'React Project')
+                        : t('网页文件', 'Web Files')}
                   </strong>
                   {!visual && (
-                    <button title="新建源码文件" onClick={createFile}>
+                    <button title={t('新建源码文件', 'New source file')} onClick={createFile}>
                       <Plus />
                     </button>
                   )}
-                  <button title="导入文件夹" onClick={onFolder}>
+                  <button title={t('导入文件夹', 'Open folder')} onClick={onFolder}>
                     <FolderOpen />
                   </button>
                 </div>
@@ -1565,7 +1573,7 @@ export const Studio = forwardRef<
                   onClick={() => setInspecting((v) => !v)}
                 >
                   <MousePointer2 />
-                  {inspecting ? '交互预览' : '返回选取'}
+                  {inspecting ? t('交互预览', 'Interact') : t('返回选取', 'Select')}
                 </button>
               </div>
             )}
@@ -1575,8 +1583,8 @@ export const Studio = forwardRef<
                     <Search />
                     <input
                       type="search"
-                      aria-label="搜索工程文件"
-                      placeholder="搜索工程文件"
+                      aria-label={t('搜索工程文件', 'Search project files')}
+                      placeholder={t('搜索工程文件', 'Search project files')}
                       value={filter}
                       onChange={(e) => setFilter(e.target.value)}
                       onKeyDown={(e) => {
@@ -1586,7 +1594,9 @@ export const Studio = forwardRef<
                   </label>
                 )}
                 <div className="treeList" ref={fileListRef}>
-                  {!fileRows.length && <p className="muted">没有匹配的文件</p>}
+                  {!fileRows.length && (
+                    <p className="muted">{t('没有匹配的文件', 'No matching files')}</p>
+                  )}
                   {fileRows.map((row) => (
                     <button
                       key={row.path}
@@ -1664,19 +1674,19 @@ export const Studio = forwardRef<
             <div className="quick">
               <button onClick={() => onOpen('example')}>
                 <SquareArrowOutUpRight />
-                响应式示例
+                {t('响应式示例', 'Aurora')}
               </button>
               <button className="vueExample" onClick={() => onOpen('vue')}>
                 <CodeXml />
-                Vue 示例
+                {t('Vue 示例', 'Vue Demo')}
               </button>
               <button className="vueExample" onClick={() => onOpen('react')}>
                 <CodeXml />
                 React
               </button>
-              <button title="新建网页" onClick={() => onOpen('blank')}>
+              <button title={t('新建网页', 'New page')} onClick={() => onOpen('blank')}>
                 <FilePlus2 />
-                新建网页
+                {t('新建网页', 'New Page')}
               </button>
             </div>
           </aside>
@@ -1715,10 +1725,10 @@ export const Studio = forwardRef<
                   </button>
                 ))}
                 <button
-                  title="在桌面与手机断点间快速切换复核"
+                  title={t('在桌面与手机断点间快速切换复核', 'Quick flip between Desktop & Mobile')}
                   onClick={() => (project.width <= 760 ? preset(1440, 900) : preset(390, 844))}
                 >
-                  {project.width <= 760 ? '⇄ 桌面' : '⇄ 手机'}
+                  {project.width <= 760 ? t('⇄ 桌面', '⇄ Desktop') : t('⇄ 手机', '⇄ Mobile')}
                 </button>
               </div>
               <div className="dimensions">
@@ -1809,11 +1819,12 @@ export const Studio = forwardRef<
                 />
                 <button
                   className="deps"
-                  title="加载本地预览依赖"
+                  title={t('加载本地预览依赖', 'Load local preview dependencies')}
                   onClick={() => depInputRef.current?.click()}
                 >
                   <Boxes />
-                  依赖{deps.size || ''}
+                  {t('依赖', 'Deps')}
+                  {deps.size || ''}
                 </button>
                 {trusted && (
                   <button
@@ -1822,7 +1833,7 @@ export const Studio = forwardRef<
                     onClick={() => setInspecting((v) => !v)}
                   >
                     <MousePointer2 />
-                    {inspecting ? '交互预览' : '返回选取'}
+                    {inspecting ? t('交互预览', 'Interact') : t('返回选取', 'Select')}
                   </button>
                 )}
               </div>
@@ -1832,12 +1843,20 @@ export const Studio = forwardRef<
               {app && !trusted ? (
                 <div className="vueTrust">
                   <CodeXml />
-                  <strong>已载入 {project.sources.length} 个源码文件</strong>
+                  <strong>
+                    {t(
+                      `已载入 ${project.sources.length} 个源码文件`,
+                      `Loaded ${project.sources.length} source files`
+                    )}
+                  </strong>
                   <p>
-                    {report.framework} · {report.styling.join(' / ')} ·
-                    预览会在隔离窗口运行项目脚本，请仅运行可信项目。
+                    {report.framework} · {report.styling.join(' / ')} ·{' '}
+                    {t(
+                      '预览会在隔离窗口运行项目脚本，请仅运行可信项目。',
+                      'Preview runs project scripts in a sandboxed frame. Only trust projects you recognize.'
+                    )}
                   </p>
-                  <ul className="diagList" aria-label="项目导入诊断">
+                  <ul className="diagList" aria-label={t('项目导入诊断', 'Project diagnostics')}>
                     {report.items.map((item, idx) => (
                       <li key={idx} className={'diag-' + item.level}>
                         <b>{item.title}</b>
@@ -1846,20 +1865,24 @@ export const Studio = forwardRef<
                     ))}
                   </ul>
                   <button className="primary" onClick={previewApp}>
-                    信任并预览
+                    {t('信任并预览', 'Trust & Preview')}
                   </button>
                 </div>
               ) : app && problem ? (
                 <div className="vueProblem" role="alert">
-                  <strong>{framework} 预览失败</strong>
+                  <strong>
+                    {framework} {t('预览失败', 'preview failed')}
+                  </strong>
                   <p>{problem}</p>
                   {problem.includes('未提供依赖') && (
                     <p>
-                      在 Frameleaf 目录运行 npm run vue:deps -- 项目路径 包名，通过上方「依赖」加载生成的
-                      JSON。
+                      {t(
+                        '在 Frameleaf 目录运行 npm run vue:deps -- 项目路径 包名，通过上方「依赖」加载生成的 JSON。',
+                        'Run `npm run vue:deps -- <project> <pkg>` and load the generated JSON via "Deps" above.'
+                      )}
                     </p>
                   )}
-                  <button onClick={refresh}>重新编译</button>
+                  <button onClick={refresh}>{t('重新编译', 'Rebuild')}</button>
                 </div>
               ) : null}
 
@@ -1990,7 +2013,11 @@ export const Studio = forwardRef<
                     </Fragment>
                   ))
                 ) : (
-                  <span>{inspecting ? '选择图层以编辑属性' : '返回选取模式以编辑图层'}</span>
+                  <span>
+                    {inspecting
+                      ? t('选择图层以编辑属性', 'Select a layer to edit styles')
+                      : t('返回选取模式以编辑图层', 'Switch back to Select mode to edit layers')}
+                  </span>
                 )}
               </nav>
             )}
@@ -2104,11 +2131,11 @@ export const Studio = forwardRef<
             <div className="railTabs">
               <span className="chosen">
                 <ScanLine />
-                设计属性
+                {t('设计属性', 'Inspector')}
               </span>
               <button onClick={() => onMode('code')}>
                 <CodeXml />
-                代码
+                {t('代码', 'Code')}
               </button>
             </div>
             {liveBridge && bridge ? (
@@ -2239,6 +2266,7 @@ export const Studio = forwardRef<
                   layer={layer}
                   visual={visual}
                   tailwind={tailwind}
+                  tokens={designTokens}
                   fields={fields}
                   entry={layer.path ?? project.entry}
                   size={bounds}
@@ -2259,8 +2287,14 @@ export const Studio = forwardRef<
             ) : (
               <p className="muted">
                 {app && !trusted
-                  ? '项目源码已就绪。启用预览后，即可选中组件中的元素编辑属性。'
-                  : '在网页画布中选择元素查看尺寸与样式。'}
+                  ? t(
+                      '项目源码已就绪。启用预览后，即可选中组件中的元素编辑属性。',
+                      'Source loaded. Enable preview to pick elements and edit styles.'
+                    )
+                  : t(
+                      '在网页画布中选择元素查看尺寸与样式。',
+                      'Select an element on the canvas to inspect size and styles.'
+                    )}
               </p>
             )}
             <div className="bottomControl">
@@ -2273,19 +2307,22 @@ export const Studio = forwardRef<
               />
               <button
                 className="outline"
-                title="导入同事或 AI 更新后的新版工程 ZIP 并合并冲突"
+                title={t(
+                  '导入同事或 AI 更新后的新版工程 ZIP 并合并冲突',
+                  'Import an updated project ZIP from a teammate or AI and 3-way merge'
+                )}
                 onClick={() => syncInputRef.current?.click()}
               >
                 <RotateCcw />
-                同步新版
+                {t('同步新版', 'Sync ZIP')}
               </button>
               <button className="outline" onClick={() => setAiOpen(true)}>
                 <Sparkles />
-                AI 协同
+                {t('AI 协同', 'AI Handoff')}
               </button>
               <button className="outline" onClick={showChanges}>
                 <FileDiff />
-                {visual ? '查看修改' : '查看代码变更'} ({changed})
+                {visual ? t('查看修改', 'Review Edits') : t('查看代码变更', 'Review Diff')} ({changed})
               </button>
             </div>
           </aside>
@@ -2344,7 +2381,7 @@ export const Studio = forwardRef<
         )}
         <button onClick={showChanges}>
           <FileDiff />
-          {changed} 项变更
+          {t(`${changed} 项变更`, `${changed} ${changed === 1 ? 'edit' : 'edits'}`)}
         </button>
       </div>
 
@@ -2353,7 +2390,7 @@ export const Studio = forwardRef<
           <div>
             <button onClick={() => modalRef.current?.close()}>
               <ArrowLeft />
-              返回工作台
+              {t('返回工作台', 'Back to Studio')}
             </button>
             <strong>{project.entry}</strong>
             <small>{framework || 'HTML + CSS'}</small>

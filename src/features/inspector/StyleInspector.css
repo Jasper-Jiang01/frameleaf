@@ -243,3 +243,52 @@
     max-width: 100%;
   }
 }
+
+.tokenTray {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #f6f7fb;
+  border: 1px solid #e5e7ef;
+}
+.tokenTray small {
+  font-size: 10px;
+  font-weight: 600;
+  color: #6b7280;
+}
+.tokenPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tokenPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid #d9dce8;
+  background: #fff;
+  color: #2c2f3a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.tokenPill:hover {
+  border-color: #6849e8;
+  color: #4f35c2;
+}
+.tokenPill.active {
+  border-color: #6849e8;
+  background: #f1edff;
+  color: #4f35c2;
+}
+.tokenPill i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  flex-shrink: 0;
+}
