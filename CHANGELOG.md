@@ -9,6 +9,19 @@ All notable changes to Frameleaf are documented in this file.
 - Added subtle transition animations across mode tabs, sidebar rail tabs, layer/component tabs, code file tabs, and scope switchers (respecting `prefers-reduced-motion`).
 - Added open-source repository infrastructure: GitHub Actions CI, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, and issue/PR templates.
 
+## [1.0.3] - 2026-12-23
+### Added
+- **Figma UI3 visual system**: Redesigned Studio header, segmented mode bar, ghost actions, stealth inspector inputs, crisp `#0D99FF` selection chrome, and instant `?demo=aurora` Live Demo onboarding.
+- **Figma-like canvas interactions**: Direct canvas drag-to-move with atomic `position: relative` + `left`/`top` minimal-diff writeback and single-step undo, double-click inline text editing, `⌘/Ctrl + Wheel` & pinch zoom, `Space + drag` canvas panning, and inspect-mode cursor/selection guard.
+- **Bilingual UI & CLI**: Instant EN / 简体中文 switcher (`?lang=en` / `?lang=zh`) and `bin/frameleaf.mjs` local launcher with auto-connect bridge.
+
+### Fixed
+- **Disk writeback safety (BUG-01, BUG-10)**: Exclusive creation checks block overwriting existing files, empty files, or directories on both File System Access API and local Bridge (`open(..., 'wx')`); partial multi-file write failures roll back committed files in reverse order without advancing baselines.
+- **Bridge CSS targeting (BUG-02)**: Replaced regex matching with a pure PostCSS direct-selector matcher (`src/web/bridgeCss.ts`) so editing a parent rule never mutates descendant, pseudo-class, or conditional rules.
+- **JSX structural editing (BUG-03, BUG-04)**: Expression-aware brace/string/template scanning prevents false closing-tag truncation (e.g. `{"</div>"}`); duplicating a React component's single root JSX element is blocked cleanly with a clear prompt.
+- **Canvas drag & gesture safety (BUG-05, BUG-06)**: Neutralizes dormant `left`/`top` offsets when promoting `static` elements to `relative`; tracks active `pointerId` and cancels cleanly on `pointercancel` or window blur.
+- **Inline text editing & undo isolation (BUG-07, BUG-08, BUG-09)**: Blocks single-instance inline text edits cleanly and reverts DOM on failure; prevents `⌘/Ctrl+Z` during inline text editing from undoing prior layout edits; guards `Shift+Enter` on `white-space: normal` nodes and preserves newlines on `pre-wrap`.
+
 ## [1.0.2] - 2026-12-20
 ### Fixed
 - **JSX `style={{ ... }}` surgical patching**: Preserves untouched numeric properties (`width: 120`, `aspectRatio: 2`, `gridColumn: 3`), Data URLs with semicolons, and prevents duplicate keys (`TS1117`).
