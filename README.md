@@ -3,7 +3,7 @@
   <h1>Frameleaf</h1>
   <p><strong>Edit a working page visually. Hand off the source files.</strong></p>
   <p>English · <a href="README.zh-CN.md">简体中文</a></p>
-  <p><a href="https://jasper-jiang01.github.io/frameleaf/?lang=en"><strong>Try Live Demo</strong></a> · <a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">MIT license</a></p>
+  <p><a href="https://jasper-jiang01.github.io/frameleaf/?lang=en&demo=aurora"><strong>Try Live Demo</strong></a> · <a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">MIT license</a></p>
 </div>
 
 Frameleaf is an open-source visual workspace for existing **React 19, Vue 3, and HTML/CSS (including Tailwind CSS)** projects. Open a local folder, select an element on the running page, resize directly on the canvas, and adjust text, spacing, color or layout. Export selective `git apply` patches, three-way merge updated projects, or download a full ZIP. It runs locally in your browser without an account or API key.
