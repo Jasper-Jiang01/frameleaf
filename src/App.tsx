@@ -638,7 +638,7 @@ function AppShell({ ed }: { ed: Editor }) {
             onClick={() => (project || recent.length ? startVisual() : setHubOpen(true))}
           >
             <MousePointer2 />
-            {t('设计模式', 'Visual')}
+            {t('设计', 'Design')}
           </button>
           <button aria-pressed={mode === 'split'} onClick={() => void open('split')}>
             <Rows2 />
@@ -648,23 +648,16 @@ function AppShell({ ed }: { ed: Editor }) {
             <CodeXml />
             {t('代码', 'Code')}
           </button>
+        </div>
+        <div className="fileActions">
           <button
+            className="outline"
             title={t('设计与网页对比', 'Compare design & page')}
+            aria-label={t('对比', 'Compare')}
             onClick={() => (web ? studioRef.current?.compare() : review())}
           >
             <ScanEye />
-            {t('对比', 'Compare')}
           </button>
-          <button
-            aria-pressed={mode === 'design'}
-            title={t('独立矢量设计稿画布 (.fig)', 'Standalone vector canvas (.fig)')}
-            onClick={() => void open('design')}
-          >
-            <PenTool />
-            {t('设计稿', 'Design')}
-          </button>
-        </div>
-        <div className="fileActions">
           <button
             className="outline"
             title={t(
@@ -859,6 +852,16 @@ function AppShell({ ed }: { ed: Editor }) {
             </button>
             <button className="outline" onClick={loadDesignSample}>
               {t('音乐播放器 · 设计示例', 'Music Player · Design Sample')}
+            </button>
+            <button
+              className="outline"
+              onClick={() => {
+                setHubOpen(false)
+                void open('design')
+              }}
+            >
+              <PenTool />
+              {t('矢量设计稿画布 (.fig)', 'Vector Design Canvas (.fig)')}
             </button>
             <button className="outline" onClick={() => startVisual('generate')}>
               {t('从当前设计生成', 'Generate from Design')}

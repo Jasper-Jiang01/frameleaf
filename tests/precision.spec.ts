@@ -44,8 +44,12 @@ test('highlights shared template peers, blocks un-isolatable single-instance edi
 test('canvas resize handle drags width smoothly and commits as a single undoable step', async ({
   page
 }) => {
+  const html = `<!doctype html><style>button.submit{width:120px;height:40px;background:#4f46e5;color:#fff;border:0;border-radius:8px;}</style><button class="submit">提交</button>`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
   await page.locator('.modebar').getByText('分屏').click()
-  await page.getByTitle('新建网页').click()
 
   const btn = paper(page).locator('button.submit')
   await expect(btn).toHaveCSS('width', '120px')
@@ -117,7 +121,7 @@ test('BUG-05 & BUG-06: horizontal drag neutralizes dormant static top offset and
     .locator('input[type=file]')
     .first()
     .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
-  await page.locator('.modebar').getByText('设计模式').click()
+  await page.locator('.modebar').getByText('设计').click()
 
   const target = page.frameLocator('.livePaper iframe').locator('#target')
   await expect(target).toBeVisible()
