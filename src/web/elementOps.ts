@@ -24,6 +24,85 @@ export interface ElementSpan {
   end: number
 }
 
+// Skip a balanced JS/JSX expression `{ ... }` starting at `start`, respecting
+// string literals, template literals (including `${...}`), and JS comments so
+// strings like `{"</div>"}` are never mistaken for real closing tags.
+function skipBraceExpr(text: string, start: number): number {
+  const len = text.length
+  let i = start + 1
+  let depth = 1
+  while (i < len && depth > 0) {
+    const ch = text[i]
+    if (ch === '/' && text[i + 1] === '/') {
+      const nl = text.indexOf('\n', i + 2)
+      i = nl < 0 ? len : nl + 1
+      continue
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      if (end < 0) return -1
+      i = end + 2
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      i++
+      while (i < len) {
+        if (text[i] === '\\') i += 2
+        else if (text[i] === ch) {
+          i++
+          break
+        } else i++
+      }
+      continue
+    }
+    if (ch === '`') {
+      i++
+      while (i < len) {
+        if (text[i] === '\\') i += 2
+        else if (text[i] === '$' && text[i + 1] === '{') {
+          const next = skipBraceExpr(text, i + 1)
+          if (next < 0) return -1
+          i = next
+        } else if (text[i] === '`') {
+          i++
+          break
+        } else i++
+      }
+      continue
+    }
+    if (ch === '{') depth++
+    else if (ch === '}') depth--
+    i++
+  }
+  return depth === 0 ? i : -1
+}
+
+// Detect whether a JSX element at [start, end) sits in a single-expression JS slot
+// (e.g. `return (<div/>)`, `() => <div/>`, `cond ? <div/> : null`, `cond && <div/>`)
+// where inserting a sibling JSX node directly would produce invalid TSX/JSX.
+export function isSingleJsxRoot(text: string, start: number): boolean {
+  let i = start - 1
+  while (i >= 0) {
+    // Skip whitespace
+    while (i >= 0 && /\s/.test(text[i])) i--
+    // Skip block comments /* ... */
+    if (i >= 1 && text[i] === '/' && text[i - 1] === '*') {
+      const open = text.lastIndexOf('/*', i - 2)
+      if (open < 0) break
+      i = open - 1
+      continue
+    }
+    break
+  }
+  if (i < 0) return true
+  const before = text.slice(Math.max(0, i - 16), i + 1)
+  // Inside a parent JSX element or fragment (`>` precedes it, unless it's `=>`).
+  if (text[i] === '>' && text[i - 1] !== '=') return false
+  // Preceded by a JSX expression sibling `}` inside a parent JSX element? Check if it's a JS block or JSX child.
+  if (/(?:return|=>|\?|:|&&|\|\||\?\?|\(|=|\[|,)$/.test(before)) return true
+  return false
+}
+
 // Locate the complete element range [start, end) in HTML / Vue template / JSX
 // given the opening tag offsets [layer.from, layer.to]. Returns undefined if
 // the span cannot be determined unambiguously.
@@ -56,6 +135,13 @@ export function findElementSpan(text: string, layer: Pick<Layer, 'tag' | 'from' 
       if (endComment < 0) return undefined
       i = endComment + 3
       continue
+    }
+    if (text[i] === '{') {
+      const afterExpr = skipBraceExpr(text, i)
+      if (afterExpr > i) {
+        i = afterExpr
+        continue
+      }
     }
     if (text[i] === '<') {
       // Closing tag </tag>
@@ -116,8 +202,24 @@ export function canEditStructure(layer: Pick<Layer, 'tag' | 'from' | 'to'> | und
   return layer.from >= 0 && layer.to > layer.from
 }
 
-export function duplicateElement(text: string, layer: Pick<Layer, 'tag' | 'from' | 'to'>): string | undefined {
-  if (!canEditStructure(layer)) return undefined
+export function canDuplicateElement(
+  text: string,
+  layer: Pick<Layer, 'tag' | 'from' | 'to'>,
+  path?: string
+): boolean {
+  if (!canEditStructure(layer)) return false
+  const span = findElementSpan(text, layer)
+  if (!span) return false
+  if (path && /\.[cm]?[jt]sx$/i.test(path) && isSingleJsxRoot(text, span.start)) return false
+  return true
+}
+
+export function duplicateElement(
+  text: string,
+  layer: Pick<Layer, 'tag' | 'from' | 'to'>,
+  path?: string
+): string | undefined {
+  if (!canDuplicateElement(text, layer, path)) return undefined
   const span = findElementSpan(text, layer)
   if (!span) return undefined
   const lineStart = text.lastIndexOf('\n', span.start - 1) + 1

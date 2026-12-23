@@ -94,3 +94,93 @@ test('canvas drag-to-move repositions an element via relative offset and undoes 
   await page.getByTitle('撤销修改').click()
   await expect(page.locator('[data-property="left"]')).toHaveCount(0)
 })
+
+test('BUG-05 & BUG-06: horizontal drag neutralizes dormant static top offset and pointercancel aborts move cleanly', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  const html = `<!doctype html>
+<style>
+  body { padding: 90px }
+  #target {
+    display: block;
+    width: 180px;
+    height: 75px;
+    background: orange;
+    font-size: 18px;
+    top: 60px;
+  }
+</style>
+<div id="target">Hello</div>`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
+  await page.locator('.modebar').getByText('设计模式').click()
+
+  const target = page.frameLocator('.livePaper iframe').locator('#target')
+  await expect(target).toBeVisible()
+  const before = (await target.boundingBox())!
+
+  // BUG-06: pointercancel during drag must abort cleanly with zero edits even if pointerup follows.
+  await target.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const cx = r.left + r.width / 2
+    const cy = r.top + r.height / 2
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, button: 0, pointerId: 7 }))
+    el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: cx + 35, clientY: cy, pointerId: 7 }))
+    el.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, clientX: cx + 35, clientY: cy, pointerId: 7 }))
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: cx + 35, clientY: cy, pointerId: 7 }))
+  })
+  await expect(page.locator('.statusbar')).toContainText('0 项变更')
+  const afterCancel = (await target.boundingBox())!
+  expect(Math.abs(afterCancel.x - before.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(afterCancel.y - before.y)).toBeLessThanOrEqual(1)
+
+  // BUG-05: horizontal-only drag on static element with dormant `top: 60px` must NOT jump vertically.
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(before.x + before.width / 2 + 35, before.y + before.height / 2, { steps: 5 })
+  await page.mouse.up()
+  await expect(page.locator('[data-property="left"]')).toBeVisible()
+  const afterMove = (await target.boundingBox())!
+  expect(afterMove.x - before.x).toBeGreaterThan(20)
+  expect(Math.abs(afterMove.y - before.y)).toBeLessThanOrEqual(2)
+})
+
+test('BUG-08: isolate guard prevents double-click inline text edit from leaving stale text on canvas', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const { zipSync, strToU8 } = await import('fflate')
+  const archive = zipSync({
+    'package.json': strToU8(JSON.stringify({ name: 'bug08', dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' } })),
+    'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
+    'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
+    'src/App.tsx': strToU8(
+      "function Card() { return <button className=\"save\">Like note</button> }\nexport default function App() { return <main><Card /><Card /></main> }\n"
+    )
+  })
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'bug08.zip', mimeType: 'application/zip', buffer: Buffer.from(archive) })
+  await page.getByText('信任并预览').click()
+
+  const btn = page.frameLocator('.livePaper iframe').locator('button.save').first()
+  await expect(btn).toHaveText('Like note')
+  await btn.click()
+  await page.locator('.property').getByText('仅此实例', { exact: true }).click()
+
+  // Attempt double-click inline text edit under isolate mode -> blocked, canvas stays "Like note".
+  await btn.dblclick()
+  await page.keyboard.type('Modified')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.toast')).toContainText('无法单独隔离')
+  await expect(btn).toHaveText('Like note')
+  await expect(page.locator('.statusbar')).toContainText('0 项变更')
+})

@@ -171,3 +171,18 @@ export default function Card() {
       .replace('bg-emerald-700', 'bg-[#087e72]')
   )
 })
+
+test('BUG-03: duplicating a React component single root JSX element is blocked cleanly without breaking compilation', async ({
+  page
+}) => {
+  await page.locator('input[webkitdirectory]').setInputFiles(resolve('examples/react-notes'))
+  await trust(page)
+
+  // Select root `.page` element of App.tsx and attempt to duplicate it.
+  await page.locator('.outlineList .treeRow').filter({ hasText: '.page' }).first().click()
+  await page.getByLabel('元素结构操作').getByRole('button', { name: '复制' }).click()
+
+  await expect(page.locator('.toast')).toContainText('只能返回一个节点')
+  await expect(page.locator('.statusbar')).toContainText('0 项变更')
+  await expect(page.locator('.vueProblem')).toHaveCount(0)
+})

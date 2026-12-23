@@ -185,3 +185,54 @@ test('resizing a desktop split to phone width closes overlapping panels', async 
   await expect(page.locator('.navigator')).toHaveCount(0)
   await expect(page.locator('.property')).toHaveCount(1)
 })
+
+test('BUG-07 & BUG-09: inline text edit blocks Shift+Enter on normal paragraphs and keeps Cmd/Ctrl+Z inside text editing', async ({
+  page
+}) => {
+  const html = `<!doctype html>
+<style>
+  body { padding: 90px }
+  #target {
+    display: block;
+    width: 180px;
+    height: 75px;
+    background: orange;
+    font-size: 18px;
+    white-space: normal;
+  }
+</style>
+<div id="target">Hello</div>`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
+  await mode(page, '设计模式').click()
+
+  const target = page.frameLocator('.livePaper iframe').locator('#target')
+  await expect(target).toBeVisible()
+  const before = (await target.boundingBox())!
+
+  // 1) Drag target right so there is a layout edit on the project undo stack.
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(before.x + before.width / 2 + 35, before.y + before.height / 2, { steps: 5 })
+  await page.mouse.up()
+  await expect(page.locator('[data-property="left"]')).toBeVisible()
+  const movedBox = (await target.boundingBox())!
+  expect(movedBox.x - before.x).toBeGreaterThan(20)
+
+  // 2) BUG-09: double-click to edit text, type "Other", press Cmd/Ctrl+Z -> must NOT undo the drag move!
+  await target.dblclick()
+  await page.keyboard.type('Other')
+  await page.keyboard.press('ControlOrMeta+z')
+  await page.keyboard.press('Escape')
+  const afterInlineUndo = (await target.boundingBox())!
+  expect(Math.abs(afterInlineUndo.x - movedBox.x)).toBeLessThanOrEqual(2)
+
+  // 3) BUG-07: Shift+Enter in white-space: normal shows notice and prevents silent "AlphaBeta" gluing.
+  await target.dblclick()
+  await page.keyboard.type('Alpha')
+  await page.keyboard.press('Shift+Enter')
+  await expect(page.locator('.toast')).toContainText('单行文本')
+  await page.keyboard.press('Escape')
+})

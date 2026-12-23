@@ -991,3 +991,129 @@ test('M3.2: structural editing duplicates, reorders, deletes, and undoes element
   await page.keyboard.press('ControlOrMeta+d')
   await expect(paper(page).locator('button')).toHaveCount(4)
 })
+
+test('BUG-01 & BUG-10: applyChangesToLocalDir blocks overwriting existing paths on create and rolls back partial multi-file failures', async () => {
+  const { applyChangesToLocalDir } = await import('../src/web/localDir')
+  const makeSrc = (path: string, original: string, text = original, created?: true) => ({
+    path,
+    original,
+    text,
+    ...(created ? { created } : {})
+  })
+
+  const disk = new Map<string, string>([
+    ['a.css', 'a'],
+    ['b.css', 'b'],
+    ['new.css', 'existing on disk']
+  ])
+  const dirs = new Set<string>(['existing-dir'])
+  let failPath = ''
+
+  const makeNotFound = () => Object.assign(Error('not found'), { name: 'NotFoundError' })
+  const makeTypeMismatch = () => Object.assign(Error('type mismatch'), { name: 'TypeMismatchError' })
+
+  const mockDir: Parameters<typeof applyChangesToLocalDir>[0] = {
+    kind: 'directory',
+    name: 'mock',
+    async *entries() {},
+    async getDirectoryHandle(name, opts) {
+      if (dirs.has(name)) return mockDir
+      if (disk.has(name)) throw makeTypeMismatch()
+      if (!opts?.create) throw makeNotFound()
+      dirs.add(name)
+      return mockDir
+    },
+    async getFileHandle(name, opts) {
+      if (dirs.has(name)) throw makeTypeMismatch()
+      if (!disk.has(name)) {
+        if (!opts?.create) throw makeNotFound()
+        disk.set(name, '')
+      }
+      return {
+        kind: 'file',
+        name,
+        async getFile() {
+          return new File([disk.get(name) ?? ''], name)
+        },
+        async createWritable() {
+          let buf = disk.get(name) ?? ''
+          return {
+            async write(data: string) {
+              if (name === failPath) throw Error('disk full')
+              buf = data
+            },
+            async close() {
+              disk.set(name, buf)
+            },
+            async abort() {}
+          }
+        }
+      }
+    },
+    async removeEntry(name) {
+      disk.delete(name)
+    }
+  }
+
+  // BUG-01: creating `new.css` when disk already has `new.css` must be rejected cleanly.
+  const createdFile = makeSrc('new.css', '', 'draft', true)
+  const proj1 = {
+    sources: [createdFile],
+    assets: [],
+    entry: 'new.css',
+    active: 'new.css',
+    width: 800,
+    height: 600
+  }
+  const r1 = await applyChangesToLocalDir(mockDir, proj1, new Map([['new.css', 'draft']]))
+  expect(r1.ok).toBe(false)
+  expect(r1.conflicts).toContain('new.css')
+  expect(disk.get('new.css')).toBe('existing on disk')
+
+  // BUG-10: second file fails mid-batch -> first file rolled back on disk & baseline untouched!
+  const fileA = makeSrc('a.css', 'a', 'A')
+  const fileB = makeSrc('b.css', 'b', 'B')
+  const proj2 = {
+    sources: [fileA, fileB],
+    assets: [],
+    entry: 'a.css',
+    active: 'a.css',
+    width: 800,
+    height: 600
+  }
+  failPath = 'b.css'
+  const r2 = await applyChangesToLocalDir(
+    mockDir,
+    proj2,
+    new Map([
+      ['a.css', 'A'],
+      ['b.css', 'B']
+    ])
+  )
+  expect(r2.ok).toBe(false)
+  expect(r2.rolledBack).toEqual(['a.css'])
+  expect(r2.unrecovered).toEqual([])
+  expect(disk.get('a.css')).toBe('a')
+  expect(disk.get('b.css')).toBe('b')
+  expect(fileA.original).toBe('a')
+  expect(fileB.original).toBe('b')
+})
+
+test('BUG-04: elementOps ignores closing tags inside JSX string and template expressions', async () => {
+  const { deleteElement, duplicateElement } = await import('../src/web/elementOps')
+
+  const text = 'const App = () => <main><div>{"</div>"}</div><p>OK</p></main>'
+  const from = text.indexOf('<div>')
+  expect(deleteElement(text, { tag: 'div', from, to: from + 5 })).toBe(
+    'const App = () => <main><p>OK</p></main>'
+  )
+
+  const tpl = 'const App = () => <main><div>{`</div>${"</div>"}`}</div><p>OK</p></main>'
+  const tFrom = tpl.indexOf('<div>')
+  expect(deleteElement(tpl, { tag: 'div', from: tFrom, to: tFrom + 5 })).toBe(
+    'const App = () => <main><p>OK</p></main>'
+  )
+  expect(duplicateElement(text, { tag: 'div', from, to: from + 5 }, 'src/App.tsx')).toBe(
+    'const App = () => <main><div>{"</div>"}</div><div>{"</div>"}</div><p>OK</p></main>'
+  )
+})

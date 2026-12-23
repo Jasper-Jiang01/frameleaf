@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { patchBridgeCssSources } from '../src/web/bridgeCss'
 
 test('M2: connects to live local Dev Server via bridge, picks elements on canvas, and writes diff to disk', async ({
   page
@@ -109,6 +110,98 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
   } finally {
     child.kill('SIGTERM')
     devServer.close()
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('BUG-02: patchBridgeCssSources updates direct parent rule instead of descendant or pseudo-class rules', () => {
+  const css = `.card .label { color: red }\n.card:hover { color: orange }\n.card::before { color: yellow }\n.card { color: blue }\n`
+  const res = patchBridgeCssSources(
+    [{ path: 'src/app.css', text: css }],
+    { tag: 'div', id: '', className: 'card' },
+    'color',
+    'green'
+  )
+  expect(res).toBeTruthy()
+  expect(res!.before).toBe('blue')
+  expect(res!.next).toContain('.card .label { color: red }')
+  expect(res!.next).toContain('.card:hover { color: orange }')
+  expect(res!.next).toContain('.card::before { color: yellow }')
+  expect(res!.next).toContain('.card { color: green }')
+
+  // Ambiguous duplicate rules should return undefined rather than mutating arbitrarily.
+  const dup = `.card { color: blue }\n.card { color: purple }\n`
+  expect(
+    patchBridgeCssSources(
+      [{ path: 'src/app.css', text: dup }],
+      { tag: 'div', id: '', className: 'card' },
+      'color',
+      'green'
+    )
+  ).toBeUndefined()
+})
+
+test('BUG-01: bridge /write rejects creating a file when a file, empty file, or directory already exists at path', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'frameleaf-bug01-bridge-'))
+  await writeFile(join(work, 'existing.css'), 'existing on disk', 'utf8')
+  await writeFile(join(work, 'empty.css'), '', 'utf8')
+  await mkdir(join(work, 'sub'), { recursive: true })
+
+  const child = spawn(process.execPath, [resolve('scripts/bridge.mjs'), work, '--port', '5398'], {
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  try {
+    const info = await new Promise<{ url: string; token: string }>((ok, fail) => {
+      let buf = ''
+      const timer = setTimeout(() => fail(Error('bridge startup timeout')), 8000)
+      child.stdout.on('data', (chunk) => {
+        buf += String(chunk)
+        const line = buf.split('\n')[0]
+        if (line.includes('"ready":true')) {
+          clearTimeout(timer)
+          ok(JSON.parse(line))
+        }
+      })
+    })
+
+    for (const conflictPath of ['existing.css', 'empty.css', 'sub']) {
+      const res = await fetch(info.url + '/write', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frameleaf-Token': info.token },
+        body: JSON.stringify({
+          files: [{ path: conflictPath, expected: '', next: 'draft', created: true }]
+        })
+      })
+      expect(res.status).toBe(409)
+      const data = await res.json()
+      expect(data.conflicts).toContain(conflictPath)
+    }
+    expect(await readFile(join(work, 'existing.css'), 'utf8')).toBe('existing on disk')
+    expect(await readFile(join(work, 'empty.css'), 'utf8')).toBe('')
+
+    // Updating an existing empty file with expected: '' succeeds.
+    const okEmpty = await fetch(info.url + '/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Frameleaf-Token': info.token },
+      body: JSON.stringify({
+        files: [{ path: 'empty.css', expected: '', next: 'body { color: red; }' }]
+      })
+    })
+    expect(okEmpty.status).toBe(200)
+    expect(await readFile(join(work, 'empty.css'), 'utf8')).toBe('body { color: red; }')
+
+    // Creating a genuinely missing file succeeds.
+    const okNew = await fetch(info.url + '/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Frameleaf-Token': info.token },
+      body: JSON.stringify({
+        files: [{ path: 'brand-new.css', expected: '', next: '.ok {}', created: true }]
+      })
+    })
+    expect(okNew.status).toBe(200)
+    expect(await readFile(join(work, 'brand-new.css'), 'utf8')).toBe('.ok {}')
+  } finally {
+    child.kill('SIGTERM')
     await rm(work, { recursive: true, force: true })
   }
 })

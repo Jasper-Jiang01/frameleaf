@@ -90,6 +90,7 @@ import {
 import { hasTailwind } from '../../web/tailwindSource'
 import { extractDesignTokens } from '../../web/designTokens'
 import {
+  canDuplicateElement,
   canEditStructure,
   deleteElement,
   duplicateElement,
@@ -381,9 +382,9 @@ export const Studio = forwardRef<
   const panStateRef = useRef<{ x: number; y: number; left: number; top: number } | undefined>(
     undefined
   )
-  const changeTextRef = useRef<(value: string, target?: Layer) => void>(() => {})
+  const changeTextRef = useRef<(value: string, target?: Layer) => boolean>(() => false)
   const moveDragRef = useRef<
-    (phase: 'start' | 'move' | 'end', item: Layer, dx: number, dy: number) => void
+    (phase: 'start' | 'move' | 'end' | 'cancel', item: Layer, dx: number, dy: number) => void
   >(() => {})
   const moveStateRef = useRef<
     | {
@@ -394,6 +395,8 @@ export const Studio = forwardRef<
         basePos: string
         baseLeft: number
         baseTop: number
+        hadStaticLeft: boolean
+        hadStaticTop: boolean
       }
     | undefined
   >(undefined)
@@ -552,7 +555,15 @@ export const Studio = forwardRef<
     (item, scroll) => selectRef.current(item, scroll),
     (item, value) => changeTextRef.current(value, item),
     spacePanRef,
-    (phase, item, dx, dy) => moveDragRef.current(phase, item, dx, dy)
+    (phase, item, dx, dy) => moveDragRef.current(phase, item, dx, dy),
+    (item) => {
+      if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
+        onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请切换为「当前模板」或通过 props 区分。')
+        return false
+      }
+      return true
+    },
+    onNotice
   )
 
   const currentNode = useCallback(() => node(selectionRef.current), [node])
@@ -949,7 +960,11 @@ export const Studio = forwardRef<
       if (modeRef.current === 'design' || e.isComposing || document.querySelector('dialog[open]'))
         return
       const targetEl = e.target as HTMLElement | null
-      const inEditable = Boolean(targetEl?.closest?.('input,textarea,select,.cm-editor,[contenteditable]'))
+      const inInlineEdit =
+        Boolean(targetEl?.closest?.('[data-fl-editing="true"]')) ||
+        (Boolean(targetEl?.isContentEditable) && !targetEl?.closest?.('.cm-editor'))
+      const inEditable =
+        inInlineEdit || Boolean(targetEl?.closest?.('input,textarea,select,.cm-editor'))
       const key = e.key.toLowerCase()
 
       // Figma-style canvas structural shortcuts when canvas is active and not typing.
@@ -993,7 +1008,8 @@ export const Studio = forwardRef<
         } else saveFile()
       } else if (
         (key === 'z' || key === 'y') &&
-        !targetEl?.closest?.('input,textarea,select')
+        !targetEl?.closest?.('input,textarea,select') &&
+        !inInlineEdit
       ) {
         e.preventDefault()
         e.stopPropagation()
@@ -1054,7 +1070,7 @@ export const Studio = forwardRef<
     void doc.fonts.ready.then(measure)
   }
 
-  function applyPatch(patch: Patch, note: EditNote) {
+  function applyPatch(patch: Patch, note: EditNote): boolean {
     const { path, from, to, insert } = patch
     const file = project.sources.find((f) => f.path === path)
     if (
@@ -1065,16 +1081,17 @@ export const Studio = forwardRef<
       project.sources.some((f) => f.text !== frameRef.current.sources.get(f.path))
     ) {
       onNotice('正在刷新预览，请稍后再试')
-      return
+      return false
     }
     if (from < 0 || to < from || to > file.text.length) {
       onNotice('源码位置已变化，请重新选中元素')
-      return
+      return false
     }
     write(file, file.text.slice(0, from) + insert + file.text.slice(to), note)
     openFile(path)
     refresh()
     requestAnimationFrame(() => highlight(from, from + insert.length))
+    return true
   }
 
   function changeStyle(name: Property, value: string, scope: Scope) {
@@ -1102,15 +1119,15 @@ export const Studio = forwardRef<
     }
   }
 
-  function changeText(value: string, explicitItem?: Layer) {
+  function changeText(value: string, explicitItem?: Layer): boolean {
     const item = explicitItem ?? layerRef.current
     const text = item?.text
-    if (!item || !text || value === text.value) return
+    if (!item || !text || value === text.value) return false
     if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
       onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或条件逻辑区分。')
-      return
+      return false
     }
-    applyPatch(
+    return applyPatch(
       {
         path: item.path ?? project.entry,
         from: text.from,
@@ -1158,6 +1175,8 @@ export const Studio = forwardRef<
       const basePos = cs.position || 'static'
       const baseLeft = basePos === 'static' ? 0 : parseFloat(cs.left) || 0
       const baseTop = basePos === 'static' ? 0 : parseFloat(cs.top) || 0
+      const hadStaticLeft = basePos === 'static' && cs.left !== 'auto' && cs.left !== '0px'
+      const hadStaticTop = basePos === 'static' && cs.top !== 'auto' && cs.top !== '0px'
       moveStateRef.current = {
         el,
         origPos: el.style.position,
@@ -1165,13 +1184,24 @@ export const Studio = forwardRef<
         origTop: el.style.top,
         basePos,
         baseLeft,
-        baseTop
+        baseTop,
+        hadStaticLeft,
+        hadStaticTop
       }
       setDragDelta({ dx: 0, dy: 0 })
       return
     }
     const st = moveStateRef.current
     if (!st) return
+    if (phase === 'cancel') {
+      moveStateRef.current = undefined
+      setDragDelta(null)
+      st.el.style.position = st.origPos
+      st.el.style.left = st.origLeft
+      st.el.style.top = st.origTop
+      measure()
+      return
+    }
     if (phase === 'move') {
       st.el.style.position = st.basePos === 'static' ? 'relative' : st.basePos
       st.el.style.left = Math.round(st.baseLeft + dx) + 'px'
@@ -1203,8 +1233,8 @@ export const Studio = forwardRef<
     if (st.basePos === 'static') edits.push(['position', 'relative'])
     const nextLeft = Math.round(st.baseLeft + dx)
     const nextTop = Math.round(st.baseTop + dy)
-    if (dx !== 0) edits.push(['left', nextLeft + 'px'])
-    if (dy !== 0) edits.push(['top', nextTop + 'px'])
+    if (dx !== 0 || st.hadStaticLeft) edits.push(['left', nextLeft + 'px'])
+    if (dy !== 0 || st.hadStaticTop) edits.push(['top', nextTop + 'px'])
     if (!edits.length) {
       measure()
       return
@@ -1384,7 +1414,16 @@ export const Studio = forwardRef<
     let before = ''
     let after = ''
     if (action === 'duplicate') {
-      next = duplicateElement(file.text, cur)
+      if (!canDuplicateElement(file.text, cur, targetPath)) {
+        onNotice(
+          t(
+            '此处只能返回一个节点，请先添加容器或 Fragment（<>...</>）后再复制',
+            'Cannot duplicate a root JSX expression; wrap it in a container or Fragment (<>...</>) first'
+          )
+        )
+        return
+      }
+      next = duplicateElement(file.text, cur, targetPath)
       label = '复制元素'
       before = '<' + cur.tag + '>'
       after = '×2'
@@ -2576,23 +2615,35 @@ export const Studio = forwardRef<
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             const next = (e.target as HTMLInputElement).value.trim()
-                            bridgeFrameRef.current?.contentWindow?.postMessage(
-                              { flBridge: true, type: 'previewStyle', prop, value: next },
-                              new URL(bridge.url).origin
-                            )
                             const patched = patchBridgeCss(project, bridgePicked, prop, next)
-                            if (patched) {
-                              const file = project.sources.find((f) => f.path === patched.path)
-                              if (file) {
-                                write(file, patched.next, {
-                                  target: bridgePicked.component || '<' + bridgePicked.tag + '>',
-                                  label,
-                                  before: patched.before,
-                                  after: next
-                                })
-                                setBridgeMatchedFile(file.path)
-                                onNotice(t('已写入草稿，可点「应用到本地源码」落盘', 'Staged in CSS diff; click Apply to write to disk'))
-                              }
+                            if (!patched) {
+                              onNotice(
+                                t(
+                                  '未能唯一定位该元素的独立 CSS 规则（可能存在同名/后代/条件规则），请在分屏源码中编辑',
+                                  'Could not uniquely match a direct CSS rule for this element; edit in Split code view'
+                                )
+                              )
+                              return
+                            }
+                            const file = project.sources.find((f) => f.path === patched.path)
+                            if (file) {
+                              bridgeFrameRef.current?.contentWindow?.postMessage(
+                                { flBridge: true, type: 'previewStyle', prop, value: next },
+                                new URL(bridge.url).origin
+                              )
+                              write(file, patched.next, {
+                                target: bridgePicked.component || '<' + bridgePicked.tag + '>',
+                                label,
+                                before: patched.before,
+                                after: next
+                              })
+                              setBridgeMatchedFile(file.path)
+                              onNotice(
+                                t(
+                                  '已写入草稿，可点「应用到本地源码」落盘',
+                                  'Staged in CSS diff; click Apply to write to disk'
+                                )
+                              )
                             }
                           }
                         }}

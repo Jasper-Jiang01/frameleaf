@@ -5,7 +5,7 @@
 // verified minimal diffs directly to disk with instant HMR.
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, relative, resolve, sep } from 'node:path'
 
 const args = process.argv.slice(2)
@@ -283,29 +283,84 @@ const server = createServer(async (req, res) => {
         if (!full || typeof item.next !== 'string') {
           return send(400, { error: 'Invalid file entry: ' + String(item?.path) })
         }
-        if (!item.created) {
+        if (item.created) {
+          try {
+            await stat(full)
+            conflicts.push(item.path)
+            continue
+          } catch (err) {
+            if (err?.code !== 'ENOENT') {
+              return send(500, { error: `Failed to inspect ${item.path}: ${err?.message || err}` })
+            }
+          }
+          verified.push({ path: item.path, full, next: item.next, created: true, prevText: '' })
+        } else {
+          if (typeof item.expected !== 'string') {
+            return send(400, { error: 'Missing expected baseline for update: ' + String(item.path) })
+          }
           try {
             const disk = await readFile(full, 'utf8')
-            if (typeof item.expected === 'string' && disk !== item.expected) {
+            if (disk !== item.expected) {
               conflicts.push(item.path)
               continue
             }
+            verified.push({ path: item.path, full, next: item.next, created: false, prevText: disk })
           } catch {
             conflicts.push(item.path)
             continue
           }
         }
-        verified.push({ path: item.path, full, next: item.next })
       }
       if (conflicts.length) {
         return send(409, {
-          error: 'Conflict: disk content no longer matches expected baseline',
+          error: 'Conflict: target path exists or disk content no longer matches expected baseline',
           conflicts
         })
       }
-      for (const item of verified) {
-        await mkdir(dirname(item.full), { recursive: true })
-        await writeFile(item.full, item.next, 'utf8')
+      const committed = []
+      try {
+        for (const item of verified) {
+          await mkdir(dirname(item.full), { recursive: true })
+          if (item.created) {
+            const fh = await open(item.full, 'wx')
+            try {
+              await fh.writeFile(item.next, 'utf8')
+            } finally {
+              await fh.close()
+            }
+          } else {
+            await writeFile(item.full, item.next, 'utf8')
+          }
+          committed.push(item)
+        }
+      } catch (err) {
+        const rolledBack = []
+        const unrecovered = []
+        for (let i = committed.length - 1; i >= 0; i--) {
+          const done = committed[i]
+          try {
+            const cur = await readFile(done.full, 'utf8')
+            if (cur !== done.next) {
+              unrecovered.push(done.path)
+              continue
+            }
+            if (done.created) {
+              await unlink(done.full)
+            } else {
+              await writeFile(done.full, done.prevText, 'utf8')
+            }
+            rolledBack.push(done.path)
+          } catch {
+            unrecovered.push(done.path)
+          }
+        }
+        const status = err?.code === 'EEXIST' ? 409 : 500
+        return send(status, {
+          error: err instanceof Error ? err.message : String(err),
+          ...(err?.code === 'EEXIST' ? { conflicts: [verified[committed.length]?.path].filter(Boolean) } : {}),
+          rolledBack,
+          unrecovered
+        })
       }
       return send(200, { ok: true, written: verified.map((v) => v.path) })
     }

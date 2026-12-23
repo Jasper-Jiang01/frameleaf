@@ -2,6 +2,20 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefO
 import type { Layer } from '../../web/render'
 import type { LayerIndex } from '../../web/layers'
 
+function extractEditableText(el: HTMLElement, multiline: boolean): string {
+  if (!multiline) {
+    return (el.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\r?\n/g, ' ')
+  }
+  const clone = el.cloneNode(true) as HTMLElement
+  for (const br of Array.from(clone.querySelectorAll('br'))) {
+    br.replaceWith('\n')
+  }
+  for (const block of Array.from(clone.querySelectorAll('div,p'))) {
+    block.before('\n')
+  }
+  return (clone.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\r\n/g, '\n')
+}
+
 export function useCanvasPick(
   iframeRef: RefObject<HTMLIFrameElement | null>,
   index: LayerIndex,
@@ -9,9 +23,16 @@ export function useCanvasPick(
   enabled: boolean,
   zoom: number,
   pick: (item: Layer, scroll?: boolean) => void,
-  onEditText?: (item: Layer, value: string) => void,
+  onEditText?: (item: Layer, value: string) => boolean,
   panningRef?: RefObject<boolean>,
-  onMoveDrag?: (phase: 'start' | 'move' | 'end', item: Layer, dx: number, dy: number) => void
+  onMoveDrag?: (
+    phase: 'start' | 'move' | 'end' | 'cancel',
+    item: Layer,
+    dx: number,
+    dy: number
+  ) => void,
+  canEditText?: (item: Layer) => boolean,
+  onNotice?: (message: string) => void
 ) {
   const [hovered, setHovered] = useState<Layer>()
   const [hoverBounds, setHoverBounds] = useState<DOMRect>()
@@ -19,6 +40,7 @@ export function useCanvasPick(
   const panelRef = useRef<HTMLDivElement>(null)
   const editingElRef = useRef<HTMLElement | null>(null)
   const justDraggedRef = useRef(false)
+  const cancelDragRef = useRef<(() => void) | null>(null)
 
   const indexRef = useRef(index)
   indexRef.current = index
@@ -38,6 +60,10 @@ export function useCanvasPick(
   onEditTextRef.current = onEditText
   const onMoveDragRef = useRef(onMoveDrag)
   onMoveDragRef.current = onMoveDrag
+  const canEditTextRef = useRef(canEditText)
+  canEditTextRef.current = canEditText
+  const onNoticeRef = useRef(onNotice)
+  onNoticeRef.current = onNotice
 
   const node = useCallback(
     (id: string) =>
@@ -68,6 +94,7 @@ export function useCanvasPick(
   )
 
   const dismiss = useCallback(() => {
+    cancelDragRef.current?.()
     menuRef.current = undefined
     setMenu(undefined)
     hover()
@@ -203,13 +230,40 @@ export function useCanvasPick(
           const row = rowAt(e.target)
           if (!row) return
           e.preventDefault()
+          cancelDragRef.current?.()
+          const activePointerId = e.pointerId
           const startX = e.clientX
           const startY = e.clientY
           let moved = false
+          let finished = false
           let lastDx = 0
           let lastDy = 0
 
+          const teardown = (commit: boolean) => {
+            if (finished) return
+            finished = true
+            if (cancelDragRef.current === abortDrag) cancelDragRef.current = null
+            doc.removeEventListener('pointermove', onMove, true)
+            doc.removeEventListener('pointerup', onUp, true)
+            doc.removeEventListener('pointercancel', onCancel, true)
+            window.removeEventListener('pointerup', onUp, true)
+            window.removeEventListener('pointercancel', onCancel, true)
+            window.removeEventListener('blur', abortDrag)
+            if (moved) {
+              justDraggedRef.current = true
+              setTimeout(() => {
+                justDraggedRef.current = false
+              }, 80)
+              if (commit) onMoveDragRef.current?.('end', row.layer, lastDx, lastDy)
+              else onMoveDragRef.current?.('cancel', row.layer, 0, 0)
+            }
+          }
+
+          const abortDrag = () => teardown(false)
+          cancelDragRef.current = abortDrag
+
           const onMove = (me: PointerEvent) => {
+            if (finished || me.pointerId !== activePointerId) return
             const dx = Math.round(me.clientX - startX)
             const dy = Math.round(me.clientY - startY)
             if (!moved) {
@@ -224,22 +278,22 @@ export function useCanvasPick(
             onMoveDragRef.current?.('move', row.layer, dx, dy)
           }
 
-          const onUp = () => {
-            doc.removeEventListener('pointermove', onMove, true)
-            doc.removeEventListener('pointerup', onUp, true)
-            window.removeEventListener('pointerup', onUp, true)
-            if (moved) {
-              justDraggedRef.current = true
-              setTimeout(() => {
-                justDraggedRef.current = false
-              }, 80)
-              onMoveDragRef.current?.('end', row.layer, lastDx, lastDy)
-            }
+          const onUp = (ue: PointerEvent) => {
+            if (ue.pointerId !== activePointerId) return
+            teardown(true)
+          }
+
+          const onCancel = (ce: PointerEvent) => {
+            if (ce.pointerId !== activePointerId) return
+            teardown(false)
           }
 
           doc.addEventListener('pointermove', onMove, true)
           doc.addEventListener('pointerup', onUp, true)
+          doc.addEventListener('pointercancel', onCancel, true)
           window.addEventListener('pointerup', onUp, true)
+          window.addEventListener('pointercancel', onCancel, true)
+          window.addEventListener('blur', abortDrag)
         },
         true
       )
@@ -291,7 +345,10 @@ export function useCanvasPick(
           e.stopPropagation()
           hover()
           pickRef.current(item, false)
+          if (canEditTextRef.current && !canEditTextRef.current(item)) return
           const original = item.text.value
+          const ws = doc.defaultView?.getComputedStyle(el).whiteSpace ?? 'normal'
+          const allowsMultiline = /pre/.test(ws)
           editingElRef.current = el
           el.setAttribute('data-fl-editing', 'true')
           el.contentEditable = 'true'
@@ -309,22 +366,38 @@ export function useCanvasPick(
             done = true
             el.removeEventListener('blur', onBlur)
             el.removeEventListener('keydown', onKey, true)
-            el.contentEditable = 'inherit'
+            el.removeEventListener('paste', onPaste, true)
+            el.removeAttribute('contenteditable')
             el.removeAttribute('data-fl-editing')
             editingElRef.current = null
-            const next = (el.textContent ?? '').replace(/\u00a0/g, ' ')
+            const next = extractEditableText(el, allowsMultiline)
             if (commit && next !== original) {
-              onEditTextRef.current?.(item, next)
-            } else if (!commit) {
+              const accepted = onEditTextRef.current?.(item, next)
+              if (accepted === false) {
+                el.textContent = original
+              }
+            } else {
               el.textContent = original
             }
           }
           const onBlur = () => finish(true)
+          const onPaste = (pe: ClipboardEvent) => {
+            pe.preventDefault()
+            const raw = pe.clipboardData?.getData('text/plain') ?? ''
+            const clean = allowsMultiline ? raw : raw.replace(/\r?\n+/g, ' ')
+            doc.execCommand('insertText', false, clean)
+          }
           const onKey = (ke: globalThis.KeyboardEvent) => {
             if (ke.key === 'Escape') {
               ke.preventDefault()
               ke.stopPropagation()
               finish(false)
+            } else if (ke.key === 'Enter' && ke.shiftKey && !ke.isComposing) {
+              if (!allowsMultiline) {
+                ke.preventDefault()
+                ke.stopPropagation()
+                onNoticeRef.current?.('当前元素为单行文本（white-space: normal），不支持软换行；如需多行请设置 white-space: pre-wrap')
+              }
             } else if (ke.key === 'Enter' && !ke.shiftKey && !ke.isComposing) {
               ke.preventDefault()
               ke.stopPropagation()
@@ -333,6 +406,7 @@ export function useCanvasPick(
           }
           el.addEventListener('blur', onBlur)
           el.addEventListener('keydown', onKey, true)
+          el.addEventListener('paste', onPaste, true)
         },
         true
       )
