@@ -1268,3 +1268,41 @@
   font-size: 11px;
   white-space: pre-wrap;
 }
+
+.structBar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #eceef4;
+}
+.structBar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid #e2e5ef;
+  background: #fff;
+  color: #363945;
+  font-size: 11px;
+  cursor: pointer;
+}
+.structBar button svg {
+  width: 12px;
+  height: 12px;
+}
+.structBar button:hover:not(:disabled) {
+  border-color: #6849e8;
+  color: #4f35c2;
+}
+.structBar button.danger:hover:not(:disabled) {
+  border-color: #dc2626;
+  color: #dc2626;
+  background: #fef2f2;
+}
+.structBar button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

@@ -46,6 +46,9 @@ import {
   FileDiff,
   RotateCcw,
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
   SquareArrowOutUpRight,
   TriangleAlert,
   Plus,
@@ -85,6 +88,12 @@ import {
 } from '../../web/project'
 import { hasTailwind } from '../../web/tailwindSource'
 import { extractDesignTokens } from '../../web/designTokens'
+import {
+  canEditStructure,
+  deleteElement,
+  duplicateElement,
+  swapSiblingElements
+} from '../../web/elementOps'
 import { diagnoseProject } from '../../web/diagnose'
 import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../../web/deliver'
 import {
@@ -398,9 +407,25 @@ export const Studio = forwardRef<
   }
 
   const index = useMemo(() => indexLayers(frame.layers), [frame.layers])
-  const layer = index.elements.get(selection)?.layer
+  const selectedRow = index.elements.get(selection)
+  const layer = selectedRow?.layer
   const layerRef = useRef(layer)
   layerRef.current = layer
+  const sameFileSiblings = useMemo(() => {
+    if (!selectedRow) return []
+    const targetPath = selectedRow.layer.path ?? project.entry
+    return [...index.elements.values()].filter(
+      (r) =>
+        r.parent?.id === selectedRow.parent?.id &&
+        (r.layer.path ?? project.entry) === targetPath
+    )
+  }, [index, project.entry, selectedRow])
+  const siblingIdx = selectedRow ? sameFileSiblings.findIndex((r) => r.id === selectedRow.id) : -1
+  const prevSibling = siblingIdx > 0 ? sameFileSiblings[siblingIdx - 1]?.layer : undefined
+  const nextSibling =
+    siblingIdx >= 0 && siblingIdx < sameFileSiblings.length - 1
+      ? sameFileSiblings[siblingIdx + 1]?.layer
+      : undefined
 
   const trail = useMemo(
     () => ancestors(index.elements.get(selection)).map((row) => row.layer),
@@ -1139,6 +1164,47 @@ export const Studio = forwardRef<
     write(active, text)
     window.clearTimeout(debounceRef.current)
     debounceRef.current = window.setTimeout(refresh, 160)
+  }
+
+  function structureOp(action: 'duplicate' | 'delete' | 'up' | 'down') {
+    const cur = layerRef.current
+    if (!cur || !canEditStructure(cur)) return
+    const targetPath = cur.path ?? project.entry
+    const file = project.sources.find((f) => f.path === targetPath)
+    if (!file) return
+    let next: string | undefined
+    let label = ''
+    let before = ''
+    let after = ''
+    if (action === 'duplicate') {
+      next = duplicateElement(file.text, cur)
+      label = '复制元素'
+      before = '<' + cur.tag + '>'
+      after = '×2'
+    } else if (action === 'delete') {
+      if (!selectedRow?.parent && sameFileSiblings.length <= 1) {
+        onNotice('不能删除页面唯一根元素')
+        return
+      }
+      next = deleteElement(file.text, cur)
+      label = '删除元素'
+      before = '<' + cur.tag + '>'
+      after = '已移除'
+    } else {
+      const sibling = action === 'up' ? prevSibling : nextSibling
+      if (!sibling) return
+      next = swapSiblingElements(file.text, cur, sibling)
+      label = action === 'up' ? '上移元素' : '下移元素'
+      before = '<' + cur.tag + '>'
+      after = action === 'up' ? '前移 1 位' : '后移 1 位'
+    }
+    if (!next || next === file.text) {
+      onNotice('当前元素结构较复杂，暂无法安全修改，请在源码中调整')
+      return
+    }
+    write(file, next, { target: layerTitle(cur), label, before, after })
+    openFile(file.path)
+    refresh()
   }
 
   function createFile() {
@@ -2260,6 +2326,46 @@ export const Studio = forwardRef<
                         </button>
                       </div>
                     )}
+                  </div>
+                )}
+                {canEditStructure(layer) && (
+                  <div className="structBar" aria-label="元素结构操作">
+                    <button
+                      type="button"
+                      title="复制当前元素"
+                      onClick={() => structureOp('duplicate')}
+                    >
+                      <Copy />
+                      复制
+                    </button>
+                    <button
+                      type="button"
+                      title="上移一位"
+                      disabled={!prevSibling}
+                      onClick={() => structureOp('up')}
+                    >
+                      <ArrowUp />
+                      上移
+                    </button>
+                    <button
+                      type="button"
+                      title="下移一位"
+                      disabled={!nextSibling}
+                      onClick={() => structureOp('down')}
+                    >
+                      <ArrowDown />
+                      下移
+                    </button>
+                    <button
+                      type="button"
+                      className="danger"
+                      title="删除当前元素"
+                      disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
+                      onClick={() => structureOp('delete')}
+                    >
+                      <Trash2 />
+                      删除
+                    </button>
                   </div>
                 )}
                 <StyleInspector

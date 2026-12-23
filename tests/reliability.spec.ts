@@ -937,3 +937,51 @@ test('M3.1: StyleInspector surfaces project CSS design tokens and applies var(--
   expect(outCss).toContain('border-radius: var(--radius-lg);')
   expect(outCss).toContain('background-color: var(--brand-primary);')
 })
+
+test('M3.2: structural editing duplicates, reorders, deletes, and undoes elements cleanly in source', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const html = `<!doctype html>
+<html>
+<body>
+  <main>
+    <button class="a">First</button>
+    <button class="b">Second</button>
+  </main>
+</body>
+</html>
+`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
+  await page.locator('.modebar').getByText('分屏').click()
+
+  const bar = page.getByLabel('元素结构操作')
+
+  // 1) Reorder: move First down -> Second comes before First.
+  await paper(page).locator('button.a').click()
+  await bar.getByRole('button', { name: '下移' }).click()
+  await expect(paper(page).locator('button').nth(0)).toHaveText('Second')
+  await expect(paper(page).locator('button').nth(1)).toHaveText('First')
+
+  // 2) Duplicate: duplicate Second -> 3 buttons total.
+  await paper(page).locator('button.b').click()
+  await bar.getByRole('button', { name: '复制' }).click()
+  await expect(paper(page).locator('button')).toHaveCount(3)
+
+  // 3) Delete: delete First -> 2 buttons remain.
+  await paper(page).locator('button.a').click()
+  await bar.getByRole('button', { name: '删除' }).click()
+  await expect(paper(page).locator('button')).toHaveCount(2)
+  await expect(paper(page).locator('button.a')).toHaveCount(0)
+
+  // 4) Undo restores First.
+  await page.getByTitle('撤销代码修改').click()
+  await expect(paper(page).locator('button')).toHaveCount(3)
+  await expect(paper(page).locator('button.a')).toHaveText('First')
+})
