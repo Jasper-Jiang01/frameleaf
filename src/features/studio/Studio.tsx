@@ -137,6 +137,7 @@ export interface StudioHandle {
   run: () => void
   compare: () => void
   showFiles: (tab: 'files' | 'assets' | 'layers') => void
+  openChanges: () => void
 }
 
 const devices = [
@@ -297,6 +298,7 @@ export const Studio = forwardRef<
   const [running, setRunning] = useState(false)
   const [inspecting, setInspecting] = useState(true)
   const [autoFit, setAutoFit] = useState(true)
+  const [altHeld, setAltHeld] = useState(false)
   const [manualZoom, setManualZoom] = useState<number | null>(null)
   const [spacePan, setSpacePan] = useState(false)
   const [panGrabbing, setPanGrabbing] = useState(false)
@@ -1033,7 +1035,22 @@ export const Studio = forwardRef<
 
   useEffect(() => {
     window.addEventListener('keydown', shortcut, true)
-    return () => window.removeEventListener('keydown', shortcut, true)
+    const onAltDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltHeld(true)
+    }
+    const onAltUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltHeld(false)
+    }
+    const onBlur = () => setAltHeld(false)
+    window.addEventListener('keydown', onAltDown)
+    window.addEventListener('keyup', onAltUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', shortcut, true)
+      window.removeEventListener('keydown', onAltDown)
+      window.removeEventListener('keyup', onAltUp)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [shortcut])
 
   useImperativeHandle(
@@ -1055,7 +1072,12 @@ export const Studio = forwardRef<
         if (!app) refresh()
         onCompare(frameRef.current.srcdoc)
       },
-      showFiles
+      showFiles,
+      openChanges() {
+        setExcludedEdits(new Set())
+        setSummary(visualRef.current)
+        setChangesOpen(true)
+      }
     }),
     [app, framework, onCompare, onNotice, refresh, showFiles]
   )
@@ -2419,6 +2441,43 @@ export const Studio = forwardRef<
                         </span>
                       </div>
                     )}
+                  {altHeld &&
+                    bounds &&
+                    hoverBounds &&
+                    hovered &&
+                    hovered.id !== selection &&
+                    inspecting &&
+                    ready &&
+                    (() => {
+                      const a = bounds
+                      const b = hoverBounds
+                      const guides: { x1: number; y1: number; w: number; h: number; label: string }[] = []
+                      const midAx = (a.left + a.width / 2) * zoom
+                      const midAy = (a.top + a.height / 2) * zoom
+                      if (b.top >= a.top + a.height) {
+                        const d = Math.round(b.top - (a.top + a.height))
+                        if (d > 0) guides.push({ x1: midAx, y1: (a.top + a.height) * zoom, w: 1, h: d * zoom, label: d + 'px' })
+                      } else if (a.top >= b.top + b.height) {
+                        const d = Math.round(a.top - (b.top + b.height))
+                        if (d > 0) guides.push({ x1: midAx, y1: (b.top + b.height) * zoom, w: 1, h: d * zoom, label: d + 'px' })
+                      }
+                      if (b.left >= a.left + a.width) {
+                        const d = Math.round(b.left - (a.left + a.width))
+                        if (d > 0) guides.push({ x1: (a.left + a.width) * zoom, y1: midAy, w: d * zoom, h: 1, label: d + 'px' })
+                      } else if (a.left >= b.left + b.width) {
+                        const d = Math.round(a.left - (b.left + b.width))
+                        if (d > 0) guides.push({ x1: (b.left + b.width) * zoom, y1: midAy, w: d * zoom, h: 1, label: d + 'px' })
+                      }
+                      return guides.map((g, i) => (
+                        <div
+                          key={i}
+                          className="distGuide"
+                          style={{ left: g.x1, top: g.y1, width: g.w, height: g.h }}
+                        >
+                          <span>{g.label}</span>
+                        </div>
+                      ))
+                    })()}
                 </div>
               )}
             </div>

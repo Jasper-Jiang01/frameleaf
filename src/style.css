@@ -1117,3 +1117,27 @@ kbd {
   color: var(--tint-ink);
   background: var(--tint);
 }
+
+.applyCta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid #5b3fd6;
+  background: #f3efff;
+  color: #4f35c2;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.applyCta svg {
+  width: 13px;
+  height: 13px;
+}
+.applyCta:hover {
+  background: #6849e8;
+  color: #ffffff;
+}

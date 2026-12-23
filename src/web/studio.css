@@ -31,7 +31,7 @@
   border-right: 1px solid var(--line);
 }
 .property {
-  width: clamp(264px, 19.5vw, 286px);
+  width: clamp(278px, 21vw, 304px);
   background: var(--surface);
   border-left: 1px solid var(--line);
 }
@@ -216,7 +216,7 @@
   background: var(--canvas);
 }
 .devices {
-  height: 36px;
+  height: 34px;
   flex: none;
   gap: 4px;
   padding: 0 8px;
@@ -659,27 +659,27 @@
 .quick {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 8px;
+  gap: 3px;
+  padding: 6px 8px;
   border-top: 1px solid var(--line);
-  background: var(--surface);
+  background: transparent;
 }
 .quick button {
-  font-size: 11px;
-  gap: 5px;
-  min-height: 26px;
-  padding: 0 7px;
+  font-size: 10.5px;
+  gap: 4px;
+  min-height: 23px;
+  padding: 0 6px;
   justify-content: flex-start;
-  background: var(--wash);
+  background: transparent;
   border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--ink-secondary);
+  border-radius: 5px;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .quick button:hover {
-  border-color: var(--line-strong);
-  background: var(--wash-hover);
+  border-color: var(--line);
+  background: var(--wash);
   color: var(--ink);
 }
 .quick button svg {
@@ -694,11 +694,11 @@
 }
 .vueBar {
   flex: none;
-  height: 32px;
+  height: 30px;
   padding: 0 10px;
   background: #fafbfd;
   border-bottom: 1px solid var(--line);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 .vueBar strong,
 .vueBar strong svg {
@@ -1443,4 +1443,39 @@
 .markBar button:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.frameLabel {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  pointer-events: none;
+  z-index: 3;
+}
+.frameLabel span {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #7c8296;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.distGuide {
+  position: absolute;
+  background: #f43f5e;
+  pointer-events: none;
+  z-index: 7;
+}
+.distGuide span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #f43f5e;
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
 }

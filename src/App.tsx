@@ -724,6 +724,16 @@ function AppShell({ ed }: { ed: Editor }) {
               <span>{t('下载设计', 'Export .fig')}</span>
             </button>
           )}
+          {web && changed > 0 && (
+            <button
+              className="applyCta"
+              title={t('查看 Diff 并应用到本地源码或导出补丁', 'Review diff & apply to local source')}
+              onClick={() => studioRef.current?.openChanges()}
+            >
+              <Check />
+              <span>{t(`应用变更 · ${changed}`, `Apply · ${changed}`)}</span>
+            </button>
+          )}
           <button
             className="primary"
             title={web ? t('运行网页', 'Run preview') : t('预览与对比', 'Preview & compare')}
