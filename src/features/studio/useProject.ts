@@ -238,7 +238,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
           name = '来自设计稿'
         }
         const assets = await assetUrls(result.assets)
-        if (projectRef.current && savedRef.current !== savedLabel) {
+        if (projectRef.current && savedRef.current && savedRef.current !== savedLabel) {
           await save()
           if (
             savedRef.current !== savedLabel &&
@@ -262,14 +262,21 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
         setProject(result)
         setVersion((v) => v + 1)
         setMode(next)
-        // Schedule initial draft save for newly opened project.
-        revisionRef.current++
-        savedRef.current = '保存中…'
-        setSaved('保存中…')
-        window.clearTimeout(timerRef.current)
-        timerRef.current = window.setTimeout(() => {
-          void save()
-        }, 350)
+        // Only auto-persist user-imported projects or restored drafts on open;
+        // built-in demos stay ephemeral until the user actually edits them.
+        const isEphemeralDemo = target === 'example' || target === 'vue' || target === 'react'
+        if (isEphemeralDemo) {
+          savedRef.current = ''
+          setSaved('')
+        } else {
+          revisionRef.current++
+          savedRef.current = '保存中…'
+          setSaved('保存中…')
+          window.clearTimeout(timerRef.current)
+          timerRef.current = window.setTimeout(() => {
+            void save()
+          }, 350)
+        }
       } catch (e) {
         notifyRef.current(e instanceof Error ? e.message : '无法打开网页文件')
       } finally {
