@@ -8,12 +8,15 @@ export function useCanvasPick(
   selection: string,
   enabled: boolean,
   zoom: number,
-  pick: (item: Layer, scroll?: boolean) => void
+  pick: (item: Layer, scroll?: boolean) => void,
+  onEditText?: (item: Layer, value: string) => void,
+  panningRef?: RefObject<boolean>
 ) {
   const [hovered, setHovered] = useState<Layer>()
   const [hoverBounds, setHoverBounds] = useState<DOMRect>()
   const [menu, setMenu] = useState<{ x: number; y: number; items: Layer[] }>()
   const panelRef = useRef<HTMLDivElement>(null)
+  const editingElRef = useRef<HTMLElement | null>(null)
 
   const indexRef = useRef(index)
   indexRef.current = index
@@ -29,6 +32,8 @@ export function useCanvasPick(
   menuRef.current = menu
   const pickRef = useRef(pick)
   pickRef.current = pick
+  const onEditTextRef = useRef(onEditText)
+  onEditTextRef.current = onEditText
 
   const node = useCallback(
     (id: string) =>
@@ -146,13 +151,44 @@ export function useCanvasPick(
     [dismiss, iframeRef, rowAt]
   )
 
+  useEffect(() => {
+    const doc = iframeRef.current?.contentDocument
+    if (doc?.documentElement) doc.documentElement.toggleAttribute('data-fl-inspect', enabled)
+  }, [enabled, iframeRef])
+
   const attach = useCallback(
     (doc: Document) => {
+      if (!doc.querySelector('style[data-fl-canvas-ui]')) {
+        const style = doc.createElement('style')
+        style.setAttribute('data-fl-canvas-ui', '1')
+        style.textContent = `
+          html[data-fl-inspect], html[data-fl-inspect] * {
+            user-select: none !important;
+            -webkit-user-select: none !important;
+            cursor: default !important;
+          }
+          html[data-fl-inspect] [data-fl-editing="true"],
+          html[data-fl-inspect] [data-fl-editing="true"] * {
+            user-select: text !important;
+            -webkit-user-select: text !important;
+            cursor: text !important;
+          }
+          html[data-fl-inspect] [data-fl-editing="true"] {
+            outline: 2px solid #0d99ff !important;
+            outline-offset: 2px !important;
+            caret-color: #0d99ff !important;
+          }
+        `
+        doc.head?.appendChild(style)
+      }
+      doc.documentElement?.toggleAttribute('data-fl-inspect', enabledRef.current)
+
       doc.addEventListener('pointerdown', closeOutside, true)
       doc.addEventListener(
         'pointerover',
         (e) => {
-          if (enabledRef.current && !menuRef.current) hover(rowAt(e.target)?.layer)
+          if (enabledRef.current && !menuRef.current && !panningRef?.current && !editingElRef.current)
+            hover(rowAt(e.target)?.layer)
         },
         true
       )
@@ -167,7 +203,8 @@ export function useCanvasPick(
       doc.addEventListener(
         'click',
         (e) => {
-          if (!enabledRef.current) return
+          if (!enabledRef.current || panningRef?.current) return
+          if (editingElRef.current?.contains(e.target as Node)) return
           e.preventDefault()
           const row = rowAt(e.target)
           if (!row) return
@@ -178,8 +215,67 @@ export function useCanvasPick(
         true
       )
       doc.addEventListener(
+        'dblclick',
+        (e) => {
+          if (!enabledRef.current || panningRef?.current || !onEditTextRef.current) return
+          const row = rowAt(e.target)
+          const item = row?.layer
+          if (!item?.text) return
+          const el = doc.querySelector<HTMLElement>('[data-fl-node="' + item.id + '"]')
+          if (!el) return
+          e.preventDefault()
+          e.stopPropagation()
+          hover()
+          pickRef.current(item, false)
+          const original = item.text.value
+          editingElRef.current = el
+          el.setAttribute('data-fl-editing', 'true')
+          el.contentEditable = 'true'
+          el.focus({ preventScroll: true })
+          const sel = doc.getSelection()
+          if (sel) {
+            const range = doc.createRange()
+            range.selectNodeContents(el)
+            sel.removeAllRanges()
+            sel.addRange(range)
+          }
+          let done = false
+          const finish = (commit: boolean) => {
+            if (done) return
+            done = true
+            el.removeEventListener('blur', onBlur)
+            el.removeEventListener('keydown', onKey, true)
+            el.contentEditable = 'inherit'
+            el.removeAttribute('data-fl-editing')
+            editingElRef.current = null
+            const next = (el.textContent ?? '').replace(/\u00a0/g, ' ')
+            if (commit && next !== original) {
+              onEditTextRef.current?.(item, next)
+            } else if (!commit) {
+              el.textContent = original
+            }
+          }
+          const onBlur = () => finish(true)
+          const onKey = (ke: globalThis.KeyboardEvent) => {
+            if (ke.key === 'Escape') {
+              ke.preventDefault()
+              ke.stopPropagation()
+              finish(false)
+            } else if (ke.key === 'Enter' && !ke.shiftKey && !ke.isComposing) {
+              ke.preventDefault()
+              ke.stopPropagation()
+              finish(true)
+            }
+          }
+          el.addEventListener('blur', onBlur)
+          el.addEventListener('keydown', onKey, true)
+        },
+        true
+      )
+      doc.addEventListener(
         'keydown',
         (e) => {
+          if (editingElRef.current) return
           if (menuRef.current && e.key === 'Escape') {
             e.preventDefault()
             dismiss()
@@ -204,7 +300,7 @@ export function useCanvasPick(
         true
       )
     },
-    [closeOutside, hover, rowAt, showMenu]
+    [closeOutside, hover, iframeRef, panningRef, rowAt, showMenu]
   )
 
   useEffect(() => {

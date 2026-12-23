@@ -286,6 +286,9 @@ export const Studio = forwardRef<
   const [running, setRunning] = useState(false)
   const [inspecting, setInspecting] = useState(true)
   const [autoFit, setAutoFit] = useState(true)
+  const [manualZoom, setManualZoom] = useState<number | null>(null)
+  const [spacePan, setSpacePan] = useState(false)
+  const [panGrabbing, setPanGrabbing] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [frame, setFrame] = useState(() => buildPage(project, urls))
   const [ready, setReady] = useState(false)
@@ -371,6 +374,14 @@ export const Studio = forwardRef<
   const timeoutRef = useRef<number | undefined>(undefined)
   const debounceRef = useRef<number | undefined>(undefined)
   const batchSeqRef = useRef(0)
+  const spacePanRef = useRef(false)
+  spacePanRef.current = spacePan
+  const panStateRef = useRef<{ x: number; y: number; left: number; top: number } | undefined>(
+    undefined
+  )
+  const changeTextRef = useRef<(value: string, target?: Layer) => void>(() => {})
+  const wheelZoomRef = useRef<(e: WheelEvent) => void>(() => {})
+  const spaceKeyRef = useRef<(e: globalThis.KeyboardEvent, down: boolean) => void>(() => {})
   const resizeStateRef = useRef<
     | {
         axis: 'e' | 's' | 'se'
@@ -388,13 +399,65 @@ export const Studio = forwardRef<
   const designTokens = useMemo(() => extractDesignTokens(project), [project, changed])
   const report = useMemo(() => diagnoseProject(project, new Set(deps.keys())), [project, deps])
 
-  const zoom = autoFit
-    ? Math.min(
-        1,
-        Math.max(0.01, (size.width - 40) / project.width),
-        Math.max(0.01, (size.height - 32) / project.height)
-      )
-    : 1
+  const fitZoom = Math.min(
+    1,
+    Math.max(0.01, (size.width - 40) / project.width),
+    Math.max(0.01, (size.height - 32) / project.height)
+  )
+  const zoom = manualZoom !== null ? manualZoom : autoFit ? fitZoom : 1
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+
+  const zoomBy = useCallback((factor: number) => {
+    setManualZoom((prev) => {
+      const base = prev ?? zoomRef.current
+      return Math.max(0.2, Math.min(3, Number((base * factor).toFixed(3))))
+    })
+  }, [])
+
+  wheelZoomRef.current = (e: WheelEvent) => {
+    if (!(e.ctrlKey || e.metaKey)) return
+    e.preventDefault()
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
+    zoomBy(factor)
+  }
+
+  spaceKeyRef.current = (e: globalThis.KeyboardEvent, down: boolean) => {
+    if (e.code !== 'Space') return
+    if (down) {
+      const target = e.target as HTMLElement | null
+      if (target?.closest?.('input,textarea,select,[contenteditable="true"],.cm-editor')) return
+      if (!canvasRef.current) return
+      e.preventDefault()
+      if (!spacePanRef.current) setSpacePan(true)
+    } else if (spacePanRef.current) {
+      setSpacePan(false)
+      setPanGrabbing(false)
+      panStateRef.current = undefined
+    }
+  }
+
+  useEffect(() => {
+    const vp = viewportRef.current
+    const onWheel = (e: WheelEvent) => wheelZoomRef.current(e)
+    const onKeyDown = (e: globalThis.KeyboardEvent) => spaceKeyRef.current(e, true)
+    const onKeyUp = (e: globalThis.KeyboardEvent) => spaceKeyRef.current(e, false)
+    const onBlur = () => {
+      setSpacePan(false)
+      setPanGrabbing(false)
+      panStateRef.current = undefined
+    }
+    vp?.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      vp?.removeEventListener('wheel', onWheel)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   const scaleBox: CSSProperties = {
     width: project.width * zoom + 'px',
@@ -469,7 +532,9 @@ export const Studio = forwardRef<
     selection,
     canvas && ready && inspecting && !problem,
     zoom,
-    (item, scroll) => selectRef.current(item, scroll)
+    (item, scroll) => selectRef.current(item, scroll),
+    (item, value) => changeTextRef.current(value, item),
+    spacePanRef
   )
 
   const currentNode = useCallback(() => node(selectionRef.current), [node])
@@ -958,6 +1023,9 @@ export const Studio = forwardRef<
     for (const { id, x, y } of nestedScrollRef.current) node(id)?.scrollTo(x, y)
     nestedScrollRef.current = []
     doc.addEventListener('keydown', shortcut, true)
+    doc.addEventListener('keydown', (e) => spaceKeyRef.current(e, true), true)
+    doc.addEventListener('keyup', (e) => spaceKeyRef.current(e, false), true)
+    doc.addEventListener('wheel', (e) => wheelZoomRef.current(e), { passive: false })
     doc.addEventListener('scroll', measure, true)
     doc.addEventListener('load', measure, true)
     doc.addEventListener('transitionend', measure, true)
@@ -1016,8 +1084,8 @@ export const Studio = forwardRef<
     }
   }
 
-  function changeText(value: string) {
-    const item = layerRef.current
+  function changeText(value: string, explicitItem?: Layer) {
+    const item = explicitItem ?? layerRef.current
     const text = item?.text
     if (!item || !text || value === text.value) return
     if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
@@ -1040,6 +1108,7 @@ export const Studio = forwardRef<
       { target: layerTitle(item), label: '文本', before: text.value, after: value }
     )
   }
+  changeTextRef.current = changeText
 
   function locate(name?: Property) {
     if (visual) onMode('split')
@@ -1157,6 +1226,7 @@ export const Studio = forwardRef<
   function preset(w: number, h: number) {
     project.width = w
     project.height = h
+    setManualZoom(null)
     setAutoFit(true)
     bump()
   }
@@ -1843,10 +1913,37 @@ export const Studio = forwardRef<
                   }}
                 />
               </div>
-              <button title="适应窗口 / 原始尺寸" onClick={() => setAutoFit((v) => !v)}>
-                <Scan />
-                {Math.round(zoom * 100)}%
-              </button>
+              <div className="zoomCtrl">
+                <button
+                  type="button"
+                  title={t('缩小 (⌘/Ctrl + 滚轮)', 'Zoom out (⌘/Ctrl + Wheel)')}
+                  onClick={() => zoomBy(1 / 1.15)}
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  title={t('适应窗口 / 原始尺寸', 'Fit to view / 100%')}
+                  onClick={() => {
+                    if (manualZoom !== null) {
+                      setManualZoom(null)
+                      setAutoFit(true)
+                    } else {
+                      setAutoFit((v) => !v)
+                    }
+                  }}
+                >
+                  <Scan />
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  title={t('放大 (⌘/Ctrl + 滚轮)', 'Zoom in (⌘/Ctrl + Wheel)')}
+                  onClick={() => zoomBy(1.15)}
+                >
+                  +
+                </button>
+              </div>
               <button
                 title="选取网页元素"
                 aria-pressed={inspecting}
@@ -1929,6 +2026,39 @@ export const Studio = forwardRef<
             )}
 
             <div className="viewArea" ref={viewportRef}>
+              {spacePan && (
+                <div
+                  className={'panOverlay' + (panGrabbing ? ' grabbing' : '')}
+                  onPointerDown={(e) => {
+                    const vp = viewportRef.current
+                    if (!vp) return
+                    e.preventDefault()
+                    e.currentTarget.setPointerCapture(e.pointerId)
+                    setPanGrabbing(true)
+                    panStateRef.current = {
+                      x: e.clientX,
+                      y: e.clientY,
+                      left: vp.scrollLeft,
+                      top: vp.scrollTop
+                    }
+                  }}
+                  onPointerMove={(e) => {
+                    const st = panStateRef.current
+                    const vp = viewportRef.current
+                    if (!st || !vp) return
+                    vp.scrollLeft = st.left - (e.clientX - st.x)
+                    vp.scrollTop = st.top - (e.clientY - st.y)
+                  }}
+                  onPointerUp={() => {
+                    setPanGrabbing(false)
+                    panStateRef.current = undefined
+                  }}
+                  onLostPointerCapture={() => {
+                    setPanGrabbing(false)
+                    panStateRef.current = undefined
+                  }}
+                />
+              )}
               {app && !trusted ? (
                 <div className="vueTrust">
                   <CodeXml />

@@ -283,6 +283,39 @@
   font-size: 11px;
   appearance: textfield;
 }
+.zoomCtrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  background: var(--wash);
+  border-radius: 6px;
+  padding: 1px;
+  font-variant-numeric: tabular-nums;
+}
+.zoomCtrl button {
+  min-height: 22px;
+  padding: 0 5px;
+  font-size: 11px;
+  border-radius: 5px;
+  color: var(--ink-secondary);
+}
+.zoomCtrl button:hover {
+  background: #ffffff;
+  color: var(--ink);
+  box-shadow: var(--shadow-xs);
+}
+.panOverlay {
+  position: sticky;
+  inset: 0;
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  z-index: 20;
+  cursor: grab;
+}
+.panOverlay.grabbing {
+  cursor: grabbing;
+}
 .dimensions input::-webkit-inner-spin-button,
 .dimensions input::-webkit-outer-spin-button {
   appearance: none;
