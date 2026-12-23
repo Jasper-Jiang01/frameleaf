@@ -3,7 +3,7 @@
   <h1>Frameleaf</h1>
   <p><strong>Edit a working page visually. Hand off the source files.</strong></p>
   <p>English · <a href="README.zh-CN.md">简体中文</a></p>
-  <p><a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">MIT license</a></p>
+  <p><a href="https://jasper-jiang01.github.io/frameleaf/?lang=en"><strong>Try Live Demo</strong></a> · <a href="#run-locally">Run locally</a> · <a href="#edit-a-vue-project">Vue projects</a> · <a href="#try-it-on-a-button">Try the example</a> · <a href="docs/guide.md">Editor guide</a> · <a href="LICENSE">MIT license</a></p>
 </div>
 
 Frameleaf is an open-source visual workspace for existing **React 19, Vue 3, and HTML/CSS (including Tailwind CSS)** projects. Open a local folder, select an element on the running page, resize directly on the canvas, and adjust text, spacing, color or layout. Export selective `git apply` patches, three-way merge updated projects, or download a full ZIP. It runs locally in your browser without an account or API key.
@@ -34,7 +34,7 @@ Developers can switch to **分屏** (Split) to inspect [TrailCard.vue](examples/
 
 ## Run locally
 
-Use Node.js 24 or 26, npm and a desktop browser with WebGL enabled. We recommend Chrome. The interface is currently in Simplified Chinese.
+Use Node.js 22+, npm and a desktop browser with WebGL enabled (Chrome recommended). The UI supports switching between **English** and **Simplified Chinese** from the top bar (or via `?lang=en` / `?lang=zh`).
 
 ```sh
 git clone https://github.com/Jasper-Jiang01/frameleaf.git
@@ -43,7 +43,14 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. The first launch loads CanvasKit and opens a music player design.
+Or launch the built Studio UI together with the local dev-server bridge in one command:
+
+```sh
+npm run build
+node bin/frameleaf.mjs /path/to/your-project --url http://localhost:5174
+```
+
+Open the local URL printed in the terminal (it auto-connects to the loopback bridge without copying tokens).
 
 ## Edit a Vue project
 
@@ -101,6 +108,14 @@ Open a project folder with **导入项目** (Import project), or pick a ZIP or a
 
 - **Precision & safety**: Shared-instance canvas highlights, hard isolation guard for un-isolatable shared templates (styles and text), corner/edge resize handles with single-step undo, and Desktop ⇄ Mobile quick flip.
 - **Clean handoff & iteration**: Per-item checkboxes with `git apply`-compatible `.patch` export (including newly created files), structured AI context handoff for Codex / Claude Code, and cluster-based three-way merge when syncing updated projects.
+
+## Non-goals
+
+Frameleaf is intentionally focused as a local-first visual polish and minimal-diff handoff tool for existing projects:
+- **No cloud accounts or real-time multiplayer** — everything stays local in your browser and disk.
+- **No full low-code site builder** — Frameleaf edits your real source files instead of owning your app architecture.
+- **No built-in LLM wrapper** — bring your own coding agent (Codex, Claude Code, Cursor) via structured handoff.
+- **No server-side SSR sandbox** — use the local dev-server bridge for Next.js / Nuxt / custom backend setups.
 
 ## Development
 

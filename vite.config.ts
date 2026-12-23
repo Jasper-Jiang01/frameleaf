@@ -73,6 +73,7 @@ export { React, jsxRuntime, ReactDOM, ReactDOMClient }`
 }
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH || '/',
   plugins: [react(), vue(), openPencil(), reactRuntime()],
   // Discover lazy editor/runtime dependencies before the first project import.
   optimizeDeps: {

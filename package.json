@@ -4,6 +4,16 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "bin": {
+    "frameleaf": "./bin/frameleaf.mjs"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "scripts/bridge.mjs",
+    "LICENSE",
+    "README.md"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

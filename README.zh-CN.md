@@ -3,7 +3,7 @@
   <h1>Frameleaf</h1>
   <p><strong>让设计师直接修改真实网页，开发者可以逐行检查变更。</strong></p>
   <p><a href="README.md">English</a> · 简体中文</p>
-  <p><a href="#本地运行">本地运行</a> · <a href="#编辑-vue-工程">Vue 工程</a> · <a href="#试着改一个按钮">跟做示例</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="LICENSE">MIT 许可</a></p>
+  <p><a href="https://jasper-jiang01.github.io/frameleaf/"><strong>在线体验 Live Demo</strong></a> · <a href="#本地运行">本地运行</a> · <a href="#编辑-vue-工程">Vue 工程</a> · <a href="#试着改一个按钮">跟做示例</a> · <a href="docs/guide.zh-CN.md">使用指南</a> · <a href="LICENSE">MIT 许可</a></p>
 </div>
 
 Frameleaf 是一个在浏览器本地运行的开源可视化工作台。打开已有的 **React 19、Vue 3 或 HTML/CSS（含 Tailwind CSS）** 项目，在画布上点选按钮、文字或容器，直接拖拽尺寸、调整圆角、颜色、间距与布局。修改保存在项目草稿里，支持逐项勾选导出 `git apply` 补丁、三方合并新版工程或导出完整 ZIP。无需账号或 API Key。
@@ -34,7 +34,7 @@ Frameleaf 是一个在浏览器本地运行的开源可视化工作台。打开�
 
 ## 本地运行
 
-建议使用 Node.js 24 或 26、npm 和启用 WebGL 的桌面版 Chrome。当前界面语言为简体中文。
+建议使用 Node.js 22+、npm 和启用 WebGL 的桌面版 Chrome。界面支持通过顶栏一键切换 **简体中文 / English**（也支持 `?lang=en` / `?lang=zh`）。
 
 ```sh
 git clone https://github.com/Jasper-Jiang01/frameleaf.git
@@ -43,7 +43,14 @@ npm ci
 npm run dev
 ```
 
-打开终端中 Vite 显示的本地地址。首次启动会加载 CanvasKit，随后显示音乐播放器设计稿。
+也可以一键启动本地工作台并自动连接你的本地 Dev Server（无需手动复制 token）：
+
+```sh
+npm run build
+node bin/frameleaf.mjs /你的项目路径 --url http://localhost:5174
+```
+
+打开终端中打印的本地地址即可开始使用。
 
 ## 编辑 Vue 工程
 
@@ -104,6 +111,14 @@ npm run dev
 - **精确画布操作**：选中元素自带右/底/右下角尺寸拖拽手柄，整次拖动合并为 1 次撤销；右侧提供盒模型摘要条与桌面/手机双断点一键翻转。
 - **按项交付与三方同步**：在「查看修改」中逐项勾选保留/丢弃并导出标准 `git apply` 补丁（`.patch`）和中文摘要；同事或 AI 更新工程后，点「同步新版」执行行级三方合并，标出冲突并保留全部非冲突修改与新业务逻辑。
 - **AI 协同交接**：点击「AI 协同」填写新需求与多状态验收清单，一键复制含精确文件行号、组件路径、源码片段与修改红线的结构化上下文给 Codex / Claude Code。
+
+## 明确不做（Non-Goals）
+
+Frameleaf 保持克制，专注做「已有前端项目的本地可视化精修与最小 Diff 交付」：
+- **不做云端账号与多人协同**：所有源码与草稿均留在本地浏览器和磁盘中。
+- **不做全量低代码建站**：直接读写你的真实源码，不接管你的工程架构。
+- **不做内置大模型套壳**：通过结构化上下文交接，配合你自己的 Codex / Claude Code / Cursor 使用。
+- **不做服务端 SSR 沙箱**：Next.js / Nuxt / 含后端接口的项目请直接使用本地 Dev Server 桥接。
 
 ## 参与开发
 

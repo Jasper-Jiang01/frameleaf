@@ -26,6 +26,7 @@ import {
 import type { LayerIndex, Row } from '../../web/layers'
 import { filename } from '../../web/project'
 import type { Layer } from '../../web/render'
+import { useI18n } from '../../i18n'
 import './LayerTree.css'
 
 export interface LayerTreeHandle {
@@ -51,6 +52,7 @@ export const LayerTree = forwardRef<
   { index, selected, owner, hovered, visual, vueProject, ready, onPick, onHover },
   ref
 ) {
+  const { t } = useI18n()
   const [componentMode, setComponentMode] = useState(false)
   const [query, setQuery] = useState('')
   const [folded, setFolded] = useState<Set<string>>(() => new Set())
@@ -261,7 +263,7 @@ export const LayerTree = forwardRef<
                   setQuery('')
                 }}
               >
-                页面图层
+                {t('页面图层', 'Layers')}
               </button>
               <button
                 aria-pressed={componentMode}
@@ -272,18 +274,22 @@ export const LayerTree = forwardRef<
                 }}
               >
                 <Component />
-                组件
+                {t('组件', 'Components')}
               </button>
             </>
           ) : (
-            <strong>页面图层</strong>
+            <strong>{t('页面图层', 'Layers')}</strong>
           )}
           <small>{term ? matches.hits.size : source.size}</small>
-          <button title="定位选中图层" onClick={() => reveal(true)} disabled={!current}>
+          <button
+            title={t('定位选中图层', 'Reveal selected layer')}
+            onClick={() => reveal(true)}
+            disabled={!current}
+          >
             <Crosshair />
           </button>
           <button
-            title={collapsed ? '展开全部' : '折叠全部'}
+            title={collapsed ? t('展开全部', 'Expand all') : t('折叠全部', 'Collapse all')}
             onClick={toggleAll}
             disabled={!!term || !hasBranches}
           >
@@ -293,7 +299,7 @@ export const LayerTree = forwardRef<
         {scope && (
           <button
             className="scopeChip"
-            title="退出组件聚焦"
+            title={t('退出组件聚焦', 'Clear component focus')}
             onClick={() => {
               setScopeId('')
               setQuery('')
@@ -311,10 +317,14 @@ export const LayerTree = forwardRef<
           <Search />
           <input
             ref={searchRef}
-            aria-label={componentMode ? '搜索组件' : '搜索图层'}
+            aria-label={componentMode ? t('搜索组件', 'Search components') : t('搜索图层', 'Search layers')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={componentMode ? '组件名或文件路径' : '名称、文字或标签'}
+            placeholder={
+              componentMode
+                ? t('组件名或文件路径', 'Component name or file path')
+                : t('名称、文字或标签', 'Name, text, or tag')
+            }
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.stopPropagation()
@@ -326,7 +336,7 @@ export const LayerTree = forwardRef<
             }}
           />
           {query && (
-            <button title="清空搜索" onClick={() => setQuery('')}>
+            <button title={t('清空搜索', 'Clear search')} onClick={() => setQuery('')}>
               <X />
             </button>
           )}
@@ -336,19 +346,19 @@ export const LayerTree = forwardRef<
         className="outlineList"
         ref={listRef}
         role="tree"
-        aria-label={componentMode ? '组件层级' : '页面图层'}
+        aria-label={componentMode ? t('组件层级', 'Component hierarchy') : t('页面图层', 'Page layers')}
         onPointerLeave={() => onHover()}
         onBlur={() => onHover()}
       >
         {!rows.length ? (
           <p>
             {!ready && vueProject
-              ? '预览后显示项目图层'
+              ? t('预览后显示项目图层', 'Layers appear after preview starts')
               : term
-                ? '没有匹配项'
+                ? t('没有匹配项', 'No matches')
                 : componentMode
-                  ? '没有可定位的组件'
-                  : '暂无可编辑图层'}
+                  ? t('没有可定位的组件', 'No inspectable components')
+                  : t('暂无可编辑图层', 'No editable layers')}
           </p>
         ) : (
           <div key={componentMode ? 'components' : 'layers'} className="outlineInner">
@@ -387,7 +397,7 @@ export const LayerTree = forwardRef<
                       tabIndex={-1}
                       className="disclose"
                       disabled={!!term}
-                      title={(folded.has(row.id) ? '展开 ' : '折叠 ') + row.title}
+                      title={(folded.has(row.id) ? t('展开 ', 'Expand ') : t('折叠 ', 'Collapse ')) + row.title}
                       onMouseDown={(e) => e.preventDefault()}
                       onDoubleClick={(e) => e.stopPropagation()}
                       onClick={(e) => {

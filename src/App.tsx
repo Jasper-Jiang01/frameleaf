@@ -50,9 +50,11 @@ import {
   PanelRight,
   Search,
   X,
-  Keyboard
+  Keyboard,
+  Languages
 } from 'lucide-react'
 import { sample, rgb } from './sample'
+import { useI18n } from './i18n'
 import { download, localDraft, parse, serialize } from './files'
 import { isCode } from './web/project'
 import { pickLocalDir, readDirectoryHandle, supportsLocalDir } from './web/localDir'
@@ -95,6 +97,7 @@ function iconFor(n: SceneNode) {
 
 function AppShell({ ed }: { ed: Editor }) {
   useDesignTick()
+  const { locale, toggleLocale, t } = useI18n()
   const state = ed.state
 
   const [notice, setNotice] = useState('')
@@ -175,6 +178,29 @@ function AppShell({ ed }: { ed: Editor }) {
   useEffect(() => {
     if (hubOpen && hubRef.current && !hubRef.current.open) hubRef.current.showModal()
   }, [hubOpen])
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const rawUrl = params.get('bridge')
+    const rawToken = params.get('token')
+    if (!rawUrl || !rawToken) return
+    try {
+      const parsed = new URL(rawUrl)
+      if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) return
+      params.delete('bridge')
+      params.delete('token')
+      const clean =
+        window.location.pathname +
+        (params.toString() ? '?' + params.toString() : '') +
+        window.location.hash
+      window.history.replaceState(null, '', clean)
+      setBridgeUrl(parsed.origin)
+      setBridgeToken(rawToken)
+      void open('visual', { bridge: { url: parsed.origin, token: rawToken } })
+    } catch {
+      // Ignore malformed bridge query parameters
+    }
+  }, [open])
 
   useEffect(() => {
     const compact = window.matchMedia('(max-width: 700px)')
@@ -568,11 +594,11 @@ function AppShell({ ed }: { ed: Editor }) {
       <header className="mainHead">
         <button
           className="brand"
-          title="项目中心"
-          aria-label="项目中心"
+          title={t('项目中心', 'Project Hub')}
+          aria-label={t('项目中心', 'Project Hub')}
           onClick={() => setHubOpen(true)}
         >
-          <img src="/leaf.svg" alt="" />
+          <img src={import.meta.env.BASE_URL + 'leaf.svg'} alt="" />
           <strong>Frameleaf</strong>
           <ChevronDown />
         </button>
@@ -580,7 +606,7 @@ function AppShell({ ed }: { ed: Editor }) {
           {!web ? (
             <input
               key={'title:' + title}
-              aria-label="文件名"
+              aria-label={t('文件名', 'File name')}
               defaultValue={title}
               onBlur={(e) => {
                 const next = e.target.value.trim() || title
@@ -602,40 +628,43 @@ function AppShell({ ed }: { ed: Editor }) {
             onClick={() => (project || recent.length ? startVisual() : setHubOpen(true))}
           >
             <MousePointer2 />
-            设计模式
+            {t('设计模式', 'Visual')}
           </button>
           <button aria-pressed={mode === 'split'} onClick={() => void open('split')}>
             <Rows2 />
-            分屏
+            {t('分屏', 'Split')}
           </button>
           <button aria-pressed={mode === 'code'} onClick={() => void open('code')}>
             <CodeXml />
-            代码
+            {t('代码', 'Code')}
           </button>
           <button
-            title="设计与网页对比"
+            title={t('设计与网页对比', 'Compare design & page')}
             onClick={() => (web ? studioRef.current?.compare() : review())}
           >
             <ScanEye />
-            对比
+            {t('对比', 'Compare')}
           </button>
           <button
             aria-pressed={mode === 'design'}
-            title="独立矢量设计稿画布 (.fig)"
+            title={t('独立矢量设计稿画布 (.fig)', 'Standalone vector canvas (.fig)')}
             onClick={() => void open('design')}
           >
             <PenTool />
-            设计稿
+            {t('设计稿', 'Design')}
           </button>
         </div>
         <div className="fileActions">
           <button
             className="outline"
-            title="导入本地项目文件夹（支持按 Diff 直接写回）"
+            title={t(
+              '导入本地项目文件夹（支持按 Diff 直接写回）',
+              'Open local project folder (supports minimal-diff writeback)'
+            )}
             onClick={() => void openLocalFolder()}
           >
             <Folders />
-            <span>导入项目</span>
+            <span>{t('导入项目', 'Open Folder')}</span>
           </button>
           <input
             type="file"
@@ -647,40 +676,60 @@ function AppShell({ ed }: { ed: Editor }) {
           />
           <button
             className="outline"
-            title="导入 Vue / React 项目 ZIP、组件、设计稿、HTML、CSS 或图片"
+            title={t(
+              '导入 Vue / React 项目 ZIP、组件、设计稿、HTML、CSS 或图片',
+              'Import Vue / React ZIP, component, design file, HTML, CSS, or image'
+            )}
             onClick={() => inputRef.current?.click()}
           >
             <FolderOpen />
-            <span>导入文件</span>
+            <span>{t('导入文件', 'Import Files')}</span>
           </button>
           {web ? (
             <button
               className="outline"
               title={
                 project?.vue
-                  ? '下载 Vue 工程 ZIP'
+                  ? t('下载 Vue 工程 ZIP', 'Download Vue project ZIP')
                   : project?.react
-                    ? '下载 React 工程 ZIP'
-                    : '下载网页 ZIP'
+                    ? t('下载 React 工程 ZIP', 'Download React project ZIP')
+                    : t('下载网页 ZIP', 'Download website ZIP')
               }
               onClick={exportWeb}
             >
               <Download />
-              <span>{project?.vue || project?.react ? '下载工程' : '下载网页'}</span>
+              <span>
+                {project?.vue || project?.react
+                  ? t('下载工程', 'Export Project')
+                  : t('下载网页', 'Export Web')}
+              </span>
             </button>
           ) : (
-            <button className="outline" title="下载 .fig 设计文件" onClick={() => void save()}>
+            <button
+              className="outline"
+              title={t('下载 .fig 设计文件', 'Download .fig file')}
+              onClick={() => void save()}
+            >
               <Download />
-              <span>下载设计</span>
+              <span>{t('下载设计', 'Export .fig')}</span>
             </button>
           )}
           <button
             className="primary"
-            title={web ? '运行网页' : '预览与对比'}
+            title={web ? t('运行网页', 'Run preview') : t('预览与对比', 'Preview & compare')}
             onClick={() => (web ? studioRef.current?.run() : review('', false))}
           >
             <Play />
-            <span>运行</span>
+            <span>{t('运行', 'Run')}</span>
+          </button>
+          <button
+            className="outline"
+            title={t('Switch UI to English', '切换界面为简体中文')}
+            aria-label={t('Switch UI to English', '切换界面为简体中文')}
+            onClick={toggleLocale}
+          >
+            <Languages />
+            <span>{locale === 'en' ? '中文' : 'EN'}</span>
           </button>
         </div>
       </header>
@@ -688,45 +737,53 @@ function AppShell({ ed }: { ed: Editor }) {
       {hubOpen && (
         <dialog
           className="projectHub"
-          aria-label="项目中心"
+          aria-label={t('项目中心', 'Project Hub')}
           ref={hubRef}
           onClose={() => setHubOpen(false)}
         >
           <div className="hubHead">
-            <strong>可视化工作台</strong>
-            <button title="关闭项目中心" onClick={() => hubRef.current?.close()}>
+            <strong>{t('可视化工作台', 'Visual Workbench')}</strong>
+            <button title={t('关闭项目中心', 'Close')} onClick={() => hubRef.current?.close()}>
               <X />
             </button>
           </div>
-          <p>打开 HTML、CSS、Vue 3 或 React 项目，直接在页面上调整样式和文字。</p>
+          <p>
+            {t(
+              '打开 HTML、CSS、Vue 3 或 React 项目，直接在页面上调整样式和文字。',
+              'Open an HTML, CSS, Vue 3, or React project to edit styles and text visually.'
+            )}
+          </p>
           <div className="hubActions">
             <button className="primary" onClick={() => void openLocalFolder()}>
               <Folders />
-              打开项目文件夹
+              {t('打开项目文件夹', 'Open Project Folder')}
             </button>
             <button className="outline" onClick={() => pickProject(inputRef.current)}>
               <FolderOpen />
-              打开文件或 ZIP
+              {t('打开文件或 ZIP', 'Open Files or ZIP')}
             </button>
           </div>
-          <h4>连接本地 Dev Server（100% 真实渲染）</h4>
+          <h4>{t('连接本地 Dev Server（100% 真实渲染）', 'Connect Local Dev Server (100% Real Render)')}</h4>
           <p>
-            适合含私有 UI 库、Tailwind v4 或自定义插件的真实工程：先在终端运行{' '}
-            <code>npm run bridge -- &lt;项目路径&gt; --url http://localhost:5174</code>
+            {t(
+              '适合含私有 UI 库、Tailwind v4 或自定义插件的真实工程：先在终端运行 ',
+              'For projects with private UI kits, Tailwind v4, or custom plugins, run in terminal: '
+            )}
+            <code>npx frameleaf --url http://localhost:5174</code>
           </p>
           <div className="hubActions">
             <input
-              aria-label="桥接地址"
+              aria-label={t('桥接地址', 'Bridge URL')}
               value={bridgeUrl}
               onChange={(e) => setBridgeUrl(e.target.value)}
               placeholder="http://127.0.0.1:5390"
               style={{ flex: 1, minWidth: 160 }}
             />
             <input
-              aria-label="桥接令牌"
+              aria-label={t('桥接令牌', 'Bridge Token')}
               value={bridgeToken}
               onChange={(e) => setBridgeToken(e.target.value)}
-              placeholder="粘贴终端打印的 token"
+              placeholder={t('粘贴终端打印的 token', 'Paste token printed in terminal')}
               style={{ flex: 1, minWidth: 160 }}
             />
             <button
@@ -737,23 +794,31 @@ function AppShell({ ed }: { ed: Editor }) {
                 void open('visual', { bridge: { url: bridgeUrl, token: bridgeToken } })
               }}
             >
-              连接并实时渲染
+              {t('连接并实时渲染', 'Connect & Preview')}
             </button>
           </div>
-          <h4>最近项目</h4>
-          {!recent.length && <p>本地草稿会保存在当前浏览器，导出 ZIP 可保留完整项目。</p>}
+          <h4>{t('最近项目', 'Recent Projects')}</h4>
+          {!recent.length && (
+            <p>
+              {t(
+                '本地草稿会保存在当前浏览器，导出 ZIP 可保留完整项目。',
+                'Drafts are saved locally in this browser. Export a ZIP or .patch anytime.'
+              )}
+            </p>
+          )}
           {recent.map((item) => (
             <div key={item.key} className="recentItem">
               <button disabled={loading} onClick={() => startVisual(item)}>
                 <Folder />
                 <strong>{item.name}</strong>
                 <small>
-                  {item.vue ? 'Vue 3' : item.react ? 'React' : 'HTML'} · {item.changed} 项变更 ·{' '}
+                  {item.vue ? 'Vue 3' : item.react ? 'React' : 'HTML'} ·{' '}
+                  {t(`${item.changed} 项变更`, `${item.changed} edits`)} ·{' '}
                   {new Date(item.updated).toLocaleString()}
                 </small>
               </button>
               <button
-                title={'删除本地草稿 ' + item.name}
+                title={t('删除本地草稿 ', 'Delete draft ') + item.name}
                 disabled={loading}
                 onClick={() => void remove(item)}
               >
@@ -761,7 +826,7 @@ function AppShell({ ed }: { ed: Editor }) {
               </button>
             </div>
           ))}
-          <h4>从示例或设计稿开始</h4>
+          <h4>{t('从示例或设计稿开始', 'Start from an Example or Design')}</h4>
           <div className="hubActions">
             <button className="outline" onClick={() => startVisual('example')}>
               Aurora · HTML
@@ -773,10 +838,10 @@ function AppShell({ ed }: { ed: Editor }) {
               Notes · React
             </button>
             <button className="outline" onClick={loadDesignSample}>
-              音乐播放器 · 设计示例
+              {t('音乐播放器 · 设计示例', 'Music Player · Design Sample')}
             </button>
             <button className="outline" onClick={() => startVisual('generate')}>
-              从当前设计生成
+              {t('从当前设计生成', 'Generate from Design')}
             </button>
           </div>
         </dialog>

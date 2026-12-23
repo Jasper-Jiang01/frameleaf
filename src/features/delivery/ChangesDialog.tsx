@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { ArrowUpRight, Check, Copy, Download, FileDiff, RotateCcw } from 'lucide-react'
 import type { Change } from 'diff'
 import type { Edit } from '../../web/history'
+import { useI18n } from '../../i18n'
 
 export interface FileChangeItem {
   path: string
@@ -48,6 +49,7 @@ export function ChangesDialog({
   hasLocalDir?: boolean
   onApplyLocal?: () => void
 }) {
+  const { t } = useI18n()
   const dialogRef = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
@@ -62,31 +64,32 @@ export function ChangesDialog({
   return (
     <dialog
       ref={dialogRef}
-      aria-label={summary ? '修改摘要' : '查看代码变更'}
+      aria-label={summary ? t('修改摘要', 'Edit Summary') : t('查看代码变更', 'Review Code Diff')}
       className="changeDialog"
       onClose={onClose}
     >
       <div className="changes">
         <div className="changeTitle">
           <strong>
-            {summary ? '按项交付摘要' : '代码变更'} · {changed} 个文件
+            {summary ? t('按项交付摘要', 'Selective Delivery') : t('代码变更', 'Code Changes')} ·{' '}
+            {t(`${changed} 个文件`, `${changed} ${changed === 1 ? 'file' : 'files'}`)}
           </strong>
           {changed > 0 && (
             <button onClick={onToggleSummary}>
-              {summary ? '查看源码差异' : '按项筛选'}
+              {summary ? t('查看源码差异', 'View Source Diff') : t('按项筛选', 'Select Edits')}
             </button>
           )}
           {!summary && canResetActive && (
             <button onClick={onResetActive}>
               <RotateCcw />
-              恢复当前文件
+              {t('恢复当前文件', 'Reset Current File')}
             </button>
           )}
           <button className="outline" onClick={() => dialogRef.current?.close()}>
-            关闭
+            {t('关闭', 'Close')}
           </button>
         </div>
-        {!changed && <p>与打开时的源码一致。</p>}
+        {!changed && <p>{t('与打开时的源码一致。', 'No changes since opening this project.')}</p>}
         {summary && conflicts.length > 0 && (
           <div className="patchConflict" role="alert">
             {conflicts.join('；')}
@@ -97,7 +100,9 @@ export function ChangesDialog({
             {summary ? (
               <section className="fileSummary">
                 <strong>{file.path}</strong>
-                {!file.steps.length && <p>已保存的草稿包含修改</p>}
+                {!file.steps.length && (
+                  <p>{t('已保存的草稿包含修改', 'Saved draft contains edits')}</p>
+                )}
                 {file.steps.map(({ edit, index }) => (
                   <label key={index} className="stepCheck">
                     <input
@@ -112,11 +117,12 @@ export function ChangesDialog({
                             {edit.note.target} · {edit.note.label}
                           </b>
                           <span>
-                            {edit.note.before || '空'} → <em>{edit.note.after || '空'}</em>
+                            {edit.note.before || t('空', 'empty')} →{' '}
+                            <em>{edit.note.after || t('空', 'empty')}</em>
                           </span>
                         </>
                       ) : (
-                        <span>手动编辑了文件</span>
+                        <span>{t('手动编辑了文件', 'Edited file manually')}</span>
                       )}
                     </div>
                   </label>
@@ -139,7 +145,12 @@ export function ChangesDialog({
                     ))}
                   </pre>
                 ) : (
-                  <p>文件变化较大，请下载源码后查看。</p>
+                  <p>
+                    {t(
+                      '文件变化较大，请下载源码后查看。',
+                      'File changed significantly. Export source to inspect.'
+                    )}
+                  </p>
                 )}
               </>
             )}
@@ -149,26 +160,32 @@ export function ChangesDialog({
           <footer>
             <span>
               {hasLocalDir
-                ? '确认 Diff 后可直接按最小改动写回已打开的本地源码目录，或导出 .patch 补丁。'
-                : '勾选要交付的修改项，可直接写回本地目录或导出标准 Unified Diff 补丁。'}
+                ? t(
+                    '确认 Diff 后可直接按最小改动写回已打开的本地源码目录，或导出 .patch 补丁。',
+                    'Write minimal diffs back to your local folder or export a git-apply .patch file.'
+                  )
+                : t(
+                    '勾选要交付的修改项，可直接写回本地目录或导出标准 Unified Diff 补丁。',
+                    'Check the edits to deliver, then export a standard Unified Diff .patch or ZIP.'
+                  )}
             </span>
             <div className="deliverActions">
               <button className="outline" onClick={onCopySummary}>
                 <Copy />
-                复制摘要
+                {t('复制摘要', 'Copy Summary')}
               </button>
               <button className="outline" disabled={conflicts.length > 0} onClick={onExportPatch}>
                 <FileDiff />
-                导出补丁 (.patch)
+                {t('导出补丁 (.patch)', 'Export .patch')}
               </button>
               <button className="outline" onClick={onExportZip}>
                 <Download />
-                导出 ZIP
+                {t('导出 ZIP', 'Export ZIP')}
               </button>
               {canApplyLocal && onApplyLocal && (
                 <button className="primary" disabled={conflicts.length > 0} onClick={onApplyLocal}>
                   <Check />
-                  应用到本地源码
+                  {t('应用到本地源码', 'Apply to Local Disk')}
                 </button>
               )}
             </div>

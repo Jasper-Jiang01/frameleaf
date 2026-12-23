@@ -1,7 +1,10 @@
 import type { Property } from './styleSource'
-export const groups: { title: string; items: [Property, string, string[]?][] }[] = [
+import type { Locale } from '../i18n'
+
+export const groups: { title: string; enTitle: string; items: [Property, string, string[]?][] }[] = [
   {
     title: '尺寸与外观',
+    enTitle: 'Size & Appearance',
     items: [
       ['width', '宽度'],
       ['height', '高度'],
@@ -13,6 +16,7 @@ export const groups: { title: string; items: [Property, string, string[]?][] }[]
   },
   {
     title: '布局与间距',
+    enTitle: 'Layout & Spacing',
     items: [
       [
         'display',
@@ -50,6 +54,7 @@ export const groups: { title: string; items: [Property, string, string[]?][] }[]
   },
   {
     title: '文字',
+    enTitle: 'Typography',
     items: [
       ['font-size', '字号'],
       ['font-weight', '字重'],
@@ -60,12 +65,42 @@ export const groups: { title: string; items: [Property, string, string[]?][] }[]
   },
   {
     title: '边框与效果',
+    enTitle: 'Border & Effects',
     items: [
       ['border', '边框'],
       ['box-shadow', '阴影']
     ]
   }
 ]
-export function propertyLabel(name: Property) {
+
+const enPropertyLabels: Record<Property, string> = {
+  width: 'Width',
+  height: 'Height',
+  'border-radius': 'Radius',
+  opacity: 'Opacity',
+  'background-color': 'Fill',
+  color: 'Text color',
+  display: 'Display',
+  position: 'Position',
+  left: 'Left',
+  top: 'Top',
+  'flex-direction': 'Direction',
+  'justify-content': 'Justify',
+  'align-items': 'Align',
+  gap: 'Gap',
+  padding: 'Padding',
+  margin: 'Margin',
+  'grid-template-columns': 'Grid cols',
+  'font-size': 'Font size',
+  'font-weight': 'Weight',
+  'line-height': 'Line height',
+  'letter-spacing': 'Tracking',
+  'text-align': 'Text align',
+  border: 'Border',
+  'box-shadow': 'Shadow'
+}
+
+export function propertyLabel(name: Property, locale: Locale = 'zh') {
+  if (locale === 'en') return enPropertyLabels[name] ?? name
   return groups.flatMap((group) => group.items).find(([key]) => key === name)?.[1] ?? name
 }
