@@ -1009,7 +1009,7 @@ function AppShell({ ed }: { ed: Editor }) {
             onReady={() => void ready()}
             onFailed={() => setFatal('无法初始化画布，请启用 WebGL 后刷新')}
           />
-          {!web && rows.length === 0 && !busy && state.activeTool === 'SELECT' && (
+          {!web && !hubOpen && rows.length === 0 && !busy && state.activeTool === 'SELECT' && (
             <div className="emptyWelcome" aria-label={t('快速开始', 'Quick start')}>
               <div className="welcomeCard">
                 <img src={`${import.meta.env.BASE_URL}leaf.svg`} width={36} height={36} alt="" />

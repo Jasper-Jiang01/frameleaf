@@ -2026,61 +2026,6 @@ export const Studio = forwardRef<
                   ))}
                   {bounds && inspecting && ready && bounds.width > 0 && bounds.height > 0 && (
                     <div className="mark" style={outline}>
-                      {layer && (
-                        <div
-                          className={'markBar' + (bounds.top * zoom < 34 ? ' below' : '')}
-                          aria-label={t('画布快捷操作', 'Canvas quick actions')}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span className="markTag">{layerTitle(layer)}</span>
-                          {canEditStructure(layer) && (
-                            <>
-                              <button
-                                type="button"
-                                title={t('上移 (Alt+↑)', 'Move up (Alt+↑)')}
-                                disabled={!prevSibling}
-                                onClick={() => structureOp('up')}
-                              >
-                                <ArrowUp />
-                              </button>
-                              <button
-                                type="button"
-                                title={t('下移 (Alt+↓)', 'Move down (Alt+↓)')}
-                                disabled={!nextSibling}
-                                onClick={() => structureOp('down')}
-                              >
-                                <ArrowDown />
-                              </button>
-                              <button
-                                type="button"
-                                title={t('复制 (⌘/Ctrl+D)', 'Duplicate (⌘/Ctrl+D)')}
-                                onClick={() => structureOp('duplicate')}
-                              >
-                                <Copy />
-                              </button>
-                              <button
-                                type="button"
-                                className="danger"
-                                title={t('删除 (Delete)', 'Delete (Delete)')}
-                                disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
-                                onClick={() => structureOp('delete')}
-                              >
-                                <Trash2 />
-                              </button>
-                            </>
-                          )}
-                          {visual && (
-                            <button
-                              type="button"
-                              title={t('定位源码', 'Locate source')}
-                              onClick={() => showFile(layer.path ?? project.entry)}
-                            >
-                              <CodeXml />
-                            </button>
-                          )}
-                        </div>
-                      )}
                       <span
                         className="resizeHandle e"
                         data-handle="e"
@@ -2162,6 +2107,59 @@ export const Studio = forwardRef<
                       ? t('选择图层以编辑属性', 'Select a layer to edit styles')
                       : t('返回选取模式以编辑图层', 'Switch back to Select mode to edit layers')}
                   </span>
+                )}
+                {layer && inspecting && ready && bounds && bounds.width > 0 && bounds.height > 0 && (
+                  <div
+                    className="markBar"
+                    aria-label={t('画布快捷操作', 'Canvas quick actions')}
+                  >
+                    <span className="markTag">{layerTitle(layer)}</span>
+                    {canEditStructure(layer) && (
+                      <>
+                        <button
+                          type="button"
+                          title={t('上移 (Alt+↑)', 'Move up (Alt+↑)')}
+                          disabled={!prevSibling}
+                          onClick={() => structureOp('up')}
+                        >
+                          <ArrowUp />
+                        </button>
+                        <button
+                          type="button"
+                          title={t('下移 (Alt+↓)', 'Move down (Alt+↓)')}
+                          disabled={!nextSibling}
+                          onClick={() => structureOp('down')}
+                        >
+                          <ArrowDown />
+                        </button>
+                        <button
+                          type="button"
+                          title={t('复制 (⌘/Ctrl+D)', 'Duplicate (⌘/Ctrl+D)')}
+                          onClick={() => structureOp('duplicate')}
+                        >
+                          <Copy />
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          title={t('删除 (Delete)', 'Delete (Delete)')}
+                          disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
+                          onClick={() => structureOp('delete')}
+                        >
+                          <Trash2 />
+                        </button>
+                      </>
+                    )}
+                    {visual && (
+                      <button
+                        type="button"
+                        title={t('定位源码', 'Locate source')}
+                        onClick={() => showFile(layer.path ?? project.entry)}
+                      >
+                        <CodeXml />
+                      </button>
+                    )}
+                  </div>
                 )}
               </nav>
             )}
