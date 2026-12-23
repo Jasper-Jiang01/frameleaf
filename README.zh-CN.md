@@ -10,7 +10,7 @@ Frameleaf 是一个在浏览器本地运行的开源可视化工作台。打开�
 
 ![在可视化工作台选中 Save trail，将圆角调整为 24px，左侧为页面图层，右侧为设计属性](docs/visual-studio.png)
 
-## v0.5.1 找到要改的图层
+## 快速找到要改的图层
 
 | 遇到的情况 | 试试这样选 |
 | --- | --- |
@@ -122,7 +122,7 @@ Frameleaf 保持克制，专注做「已有前端项目的本地可视化精修�
 
 ## 参与开发
 
-Frameleaf 宿主工作台基于 React 19、TypeScript 与 Vite 构建，保留 Vue 3 项目运行时预览、[OpenPencil](https://github.com/open-pencil/open-pencil) 画布桥接和 [CodeMirror](https://codemirror.net/) 源码编辑。可以先看[构建与测试说明](docs/guide.zh-CN.md#参与开发)和[路线图](docs/guide.zh-CN.md#路线图)。
+Frameleaf 宿主工作台基于 React 19、TypeScript 与 Vite 构建，内置 CanvasKit 矢量设计画布、Vue 3 / React 19 项目运行时预览和 [CodeMirror](https://codemirror.net/) 源码编辑。可以先看[构建与测试说明](docs/guide.zh-CN.md#参与开发)和[路线图](docs/guide.zh-CN.md#路线图)。
 
 如果一次编辑改到了其他元素，欢迎[提交 Issue](https://github.com/Jasper-Jiang01/frameleaf/issues)。请附上能复现问题的最小 Vue 或 HTML/CSS 示例、浏览器版本、视口宽度和预期效果，记得先移除敏感信息。
 

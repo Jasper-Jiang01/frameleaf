@@ -10,7 +10,7 @@ Frameleaf is an open-source visual workspace for existing **React 19, Vue 3, and
 
 ![The visual workspace with page layers, a selected Save trail button and the radius set to 24px](docs/visual-studio.png)
 
-## Find the right layer in v0.5.1
+## Find the right layer
 
 | When you need to… | Try this |
 | --- | --- |
@@ -119,7 +119,7 @@ Frameleaf is intentionally focused as a local-first visual polish and minimal-di
 
 ## Development
 
-Built with React 19, TypeScript, Vite, [OpenPencil](https://github.com/open-pencil/open-pencil) (bridged Vue/CanvasKit design canvas), Vue 3 runtime preview support, and [CodeMirror](https://codemirror.net/). See the [build and test instructions](docs/guide.md#development) and [roadmap](docs/guide.md#roadmap).
+Built with React 19, TypeScript, Vite, a CanvasKit-powered vector canvas, Vue 3 runtime preview support, and [CodeMirror](https://codemirror.net/). See the [build and test instructions](docs/guide.md#development) and [roadmap](docs/guide.md#roadmap).
 
 If an edit affects the wrong element, [report it](https://github.com/Jasper-Jiang01/frameleaf/issues) with a small Vue or HTML/CSS example, your browser version, viewport width and the result you expected. Remove private data first.
 
