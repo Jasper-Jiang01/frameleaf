@@ -424,3 +424,99 @@ export function applyStylePair(
 
   return []
 }
+
+// Apply 1..N style edits (e.g. position + left + top from canvas drag-to-move) atomically
+// without shifting offsets or duplicating inline properties.
+export function applyStyleEdits(
+  project: Project,
+  layer: Layer,
+  edits: [Property, string][],
+  fields: Fields,
+  scope: Scope
+): { path: string; text: string }[] {
+  if (!edits.length) return []
+  if (edits.length === 1) {
+    const p = stylePatch(project, layer, edits[0][0], edits[0][1], fields[edits[0][0]], scope)
+    const f = project.sources.find((s) => s.path === p.path)
+    if (!f) return []
+    return [{ path: p.path, text: f.text.slice(0, p.from) + p.insert + f.text.slice(p.to) }]
+  }
+  if (edits.length === 2) {
+    return applyStylePair(project, layer, edits[0], edits[1], fields, scope)
+  }
+
+  const patches = edits.map((edit) => ({
+    edit,
+    patch: stylePatch(project, layer, edit[0], edit[1], fields[edit[0]], scope)
+  }))
+
+  // Group patches by file path.
+  const byFile = new Map<string, typeof patches>()
+  for (const item of patches) {
+    const list = byFile.get(item.patch.path) ?? []
+    list.push(item)
+    byFile.set(item.patch.path, list)
+  }
+
+  const results: { path: string; text: string }[] = []
+  for (const [path, items] of byFile) {
+    const file = project.sources.find((s) => s.path === path)
+    if (!file) return []
+    const text = file.text
+
+    // Merge items sharing the exact same span (inline style / JSX style / same-offset insertion).
+    const spanGroups = new Map<string, typeof items>()
+    for (const item of items) {
+      const key = `${item.patch.from}:${item.patch.to}`
+      const list = spanGroups.get(key) ?? []
+      list.push(item)
+      spanGroups.set(key, list)
+    }
+
+    const merged: { from: number; to: number; insert: string }[] = []
+    for (const group of spanGroups.values()) {
+      if (group.length === 1) {
+        merged.push(group[0].patch)
+        continue
+      }
+      const { from, to } = group[0].patch
+      const pairs = group.map((g) => g.edit)
+      if (from < to) {
+        if (isReact(path)) {
+          const patched = patchJsxStyleAttr(text.slice(from, to), pairs)
+          if (!patched) throw Error('此 JSX 样式对象包含动态表达式，请在源码中修改')
+          merged.push({ from, to, insert: patched })
+        } else {
+          const mergedCss = mergeInlineCss(layer.inline?.css ?? '', pairs)
+          merged.push({ from, to, insert: 'style="' + escapeAttribute(mergedCss) + '"' })
+        }
+      } else {
+        const allLocal = group.every((g) => isLocal(fields[g.edit[0]], scope))
+        if (allLocal) {
+          const css = pairs.map(([k, v]) => `${k}: ${v};`).join(' ')
+          const attr = isReact(path)
+            ? ' style=' + cssToJsxStyle(css)
+            : ' style="' + escapeAttribute(css) + '"'
+          merged.push({ from, to, insert: attr })
+        } else {
+          const combined = group
+            .map((g, i) => (i === 0 ? g.patch.insert : g.patch.insert.replace(/^;/, '')))
+            .join('')
+          merged.push({ from, to, insert: combined })
+        }
+      }
+    }
+
+    // Verify non-overlapping spans and apply from highest offset downward.
+    merged.sort((a, b) => b.from - a.from)
+    for (let i = 1; i < merged.length; i++) {
+      if (merged[i].to > merged[i - 1].from) return []
+    }
+    let nextText = text
+    for (const op of merged) {
+      nextText = nextText.slice(0, op.from) + op.insert + nextText.slice(op.to)
+    }
+    results.push({ path, text: nextText })
+  }
+  return results
+}

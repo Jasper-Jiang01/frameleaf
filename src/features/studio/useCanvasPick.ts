@@ -10,13 +10,15 @@ export function useCanvasPick(
   zoom: number,
   pick: (item: Layer, scroll?: boolean) => void,
   onEditText?: (item: Layer, value: string) => void,
-  panningRef?: RefObject<boolean>
+  panningRef?: RefObject<boolean>,
+  onMoveDrag?: (phase: 'start' | 'move' | 'end', item: Layer, dx: number, dy: number) => void
 ) {
   const [hovered, setHovered] = useState<Layer>()
   const [hoverBounds, setHoverBounds] = useState<DOMRect>()
   const [menu, setMenu] = useState<{ x: number; y: number; items: Layer[] }>()
   const panelRef = useRef<HTMLDivElement>(null)
   const editingElRef = useRef<HTMLElement | null>(null)
+  const justDraggedRef = useRef(false)
 
   const indexRef = useRef(index)
   indexRef.current = index
@@ -34,6 +36,8 @@ export function useCanvasPick(
   pickRef.current = pick
   const onEditTextRef = useRef(onEditText)
   onEditTextRef.current = onEditText
+  const onMoveDragRef = useRef(onMoveDrag)
+  onMoveDragRef.current = onMoveDrag
 
   const node = useCallback(
     (id: string) =>
@@ -183,7 +187,62 @@ export function useCanvasPick(
       }
       doc.documentElement?.toggleAttribute('data-fl-inspect', enabledRef.current)
 
-      doc.addEventListener('pointerdown', closeOutside, true)
+      doc.addEventListener(
+        'pointerdown',
+        (e) => {
+          closeOutside(e)
+          if (
+            e.button !== 0 ||
+            e.altKey ||
+            !enabledRef.current ||
+            panningRef?.current ||
+            editingElRef.current ||
+            !onMoveDragRef.current
+          )
+            return
+          const row = rowAt(e.target)
+          if (!row) return
+          e.preventDefault()
+          const startX = e.clientX
+          const startY = e.clientY
+          let moved = false
+          let lastDx = 0
+          let lastDy = 0
+
+          const onMove = (me: PointerEvent) => {
+            const dx = Math.round(me.clientX - startX)
+            const dy = Math.round(me.clientY - startY)
+            if (!moved) {
+              if (Math.hypot(dx, dy) < 4) return
+              moved = true
+              hover()
+              pickRef.current(row.layer, false)
+              onMoveDragRef.current?.('start', row.layer, 0, 0)
+            }
+            lastDx = dx
+            lastDy = dy
+            onMoveDragRef.current?.('move', row.layer, dx, dy)
+          }
+
+          const onUp = () => {
+            doc.removeEventListener('pointermove', onMove, true)
+            doc.removeEventListener('pointerup', onUp, true)
+            window.removeEventListener('pointerup', onUp, true)
+            if (moved) {
+              justDraggedRef.current = true
+              setTimeout(() => {
+                justDraggedRef.current = false
+              }, 80)
+              onMoveDragRef.current?.('end', row.layer, lastDx, lastDy)
+            }
+          }
+
+          doc.addEventListener('pointermove', onMove, true)
+          doc.addEventListener('pointerup', onUp, true)
+          window.addEventListener('pointerup', onUp, true)
+        },
+        true
+      )
       doc.addEventListener(
         'pointerover',
         (e) => {
@@ -204,6 +263,11 @@ export function useCanvasPick(
         'click',
         (e) => {
           if (!enabledRef.current || panningRef?.current) return
+          if (justDraggedRef.current) {
+            e.preventDefault()
+            e.stopPropagation()
+            return
+          }
           if (editingElRef.current?.contains(e.target as Node)) return
           e.preventDefault()
           const row = rowAt(e.target)

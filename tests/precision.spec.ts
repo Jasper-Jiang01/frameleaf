@@ -67,3 +67,30 @@ test('canvas resize handle drags width smoothly and commits as a single undoable
   await page.getByTitle('撤销代码修改').click()
   await expect(btn).toHaveCSS('width', '120px')
 })
+
+test('canvas drag-to-move repositions an element via relative offset and undoes in one step', async ({
+  page
+}) => {
+  await page.goto('/?demo=aurora')
+  await expect(page.locator('.studio.visual')).toBeVisible({ timeout: 15000 })
+  const btn = page.frameLocator('.livePaper iframe').locator('button').first()
+  await expect(btn).toBeVisible()
+
+  const before = (await btn.boundingBox())!
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(before.x + before.width / 2 + 40, before.y + before.height / 2 + 20, {
+    steps: 6
+  })
+  await page.mouse.up()
+
+  await expect(page.locator('[data-property="left"]')).toBeVisible()
+  await expect(page.locator('[data-property="top"]')).toBeVisible()
+  const after = (await btn.boundingBox())!
+  expect(after.x - before.x).toBeGreaterThan(20)
+  expect(after.y - before.y).toBeGreaterThan(10)
+
+  // Undo restores original position cleanly.
+  await page.getByTitle('撤销修改').click()
+  await expect(page.locator('[data-property="left"]')).toHaveCount(0)
+})

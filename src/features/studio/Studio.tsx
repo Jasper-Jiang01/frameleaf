@@ -68,6 +68,7 @@ import {
   type Row
 } from '../../web/layers'
 import {
+  applyStyleEdits,
   applyStylePair,
   readStyles,
   stylePatch,
@@ -289,6 +290,7 @@ export const Studio = forwardRef<
   const [manualZoom, setManualZoom] = useState<number | null>(null)
   const [spacePan, setSpacePan] = useState(false)
   const [panGrabbing, setPanGrabbing] = useState(false)
+  const [dragDelta, setDragDelta] = useState<{ dx: number; dy: number } | null>(null)
   const [dragging, setDragging] = useState(false)
   const [frame, setFrame] = useState(() => buildPage(project, urls))
   const [ready, setReady] = useState(false)
@@ -380,6 +382,21 @@ export const Studio = forwardRef<
     undefined
   )
   const changeTextRef = useRef<(value: string, target?: Layer) => void>(() => {})
+  const moveDragRef = useRef<
+    (phase: 'start' | 'move' | 'end', item: Layer, dx: number, dy: number) => void
+  >(() => {})
+  const moveStateRef = useRef<
+    | {
+        el: HTMLElement
+        origPos: string
+        origLeft: string
+        origTop: string
+        basePos: string
+        baseLeft: number
+        baseTop: number
+      }
+    | undefined
+  >(undefined)
   const wheelZoomRef = useRef<(e: WheelEvent) => void>(() => {})
   const spaceKeyRef = useRef<(e: globalThis.KeyboardEvent, down: boolean) => void>(() => {})
   const resizeStateRef = useRef<
@@ -534,7 +551,8 @@ export const Studio = forwardRef<
     zoom,
     (item, scroll) => selectRef.current(item, scroll),
     (item, value) => changeTextRef.current(value, item),
-    spacePanRef
+    spacePanRef,
+    (phase, item, dx, dy) => moveDragRef.current(phase, item, dx, dy)
   )
 
   const currentNode = useCallback(() => node(selectionRef.current), [node])
@@ -1124,6 +1142,103 @@ export const Studio = forwardRef<
     requestAnimationFrame(() =>
       highlight(field.entry?.start ?? rule.start, field.entry?.end ?? rule.start + rule.selector.length)
     )
+  }
+
+  moveDragRef.current = (phase, item, dx, dy) => {
+    if (phase === 'start') {
+      if (!readyRef.current || buildingRef.current || problemRef.current) return
+      if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
+        onNotice('无法单独隔离共享模板中的单个实例，已停止写入。')
+        return
+      }
+      const el = node(item.id)
+      const doc = iframeRef.current?.contentDocument
+      if (!el || !doc?.defaultView) return
+      const cs = doc.defaultView.getComputedStyle(el)
+      const basePos = cs.position || 'static'
+      const baseLeft = basePos === 'static' ? 0 : parseFloat(cs.left) || 0
+      const baseTop = basePos === 'static' ? 0 : parseFloat(cs.top) || 0
+      moveStateRef.current = {
+        el,
+        origPos: el.style.position,
+        origLeft: el.style.left,
+        origTop: el.style.top,
+        basePos,
+        baseLeft,
+        baseTop
+      }
+      setDragDelta({ dx: 0, dy: 0 })
+      return
+    }
+    const st = moveStateRef.current
+    if (!st) return
+    if (phase === 'move') {
+      st.el.style.position = st.basePos === 'static' ? 'relative' : st.basePos
+      st.el.style.left = Math.round(st.baseLeft + dx) + 'px'
+      st.el.style.top = Math.round(st.baseTop + dy) + 'px'
+      setDragDelta({ dx, dy })
+      const rect = st.el.getBoundingClientRect()
+      setBounds({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })
+      return
+    }
+    // phase === 'end'
+    moveStateRef.current = undefined
+    setDragDelta(null)
+    st.el.style.position = st.origPos
+    st.el.style.left = st.origLeft
+    st.el.style.top = st.origTop
+    if (dx === 0 && dy === 0) {
+      measure()
+      return
+    }
+    const doc = iframeRef.current?.contentDocument
+    const freshFields = doc?.defaultView
+      ? readStyles(st.el, frameRef.current.styles, project)
+      : fieldsRef.current
+    if (!freshFields) {
+      measure()
+      return
+    }
+    const edits: [Property, string][] = []
+    if (st.basePos === 'static') edits.push(['position', 'relative'])
+    const nextLeft = Math.round(st.baseLeft + dx)
+    const nextTop = Math.round(st.baseTop + dy)
+    if (dx !== 0) edits.push(['left', nextLeft + 'px'])
+    if (dy !== 0) edits.push(['top', nextTop + 'px'])
+    if (!edits.length) {
+      measure()
+      return
+    }
+    try {
+      const updates = applyStyleEdits(project, item, edits, freshFields, activeScopeRef.current)
+      if (!updates.length) {
+        onNotice('无法移动此元素，已取消本次拖拽')
+        measure()
+        return
+      }
+      const batchId = updates.length > 1 ? ++batchSeqRef.current : undefined
+      for (let i = 0; i < updates.length; i++) {
+        const u = updates[i]
+        const file = project.sources.find((f) => f.path === u.path)
+        if (!file) continue
+        write(
+          file,
+          u.text,
+          {
+            target: layerTitle(item),
+            label: '位置',
+            before: `${Math.round(st.baseLeft)}px, ${Math.round(st.baseTop)}px`,
+            after: `${nextLeft}px, ${nextTop}px`
+          },
+          batchId
+        )
+      }
+      openFile(updates[0].path)
+      refresh()
+    } catch (err) {
+      onNotice((err as Error).message)
+      measure()
+    }
   }
 
   function startResize(axis: 'e' | 's' | 'se', e: PointerEvent<HTMLSpanElement>) {
@@ -2183,7 +2298,7 @@ export const Studio = forwardRef<
                         onPointerUp={endResize}
                         onLostPointerCapture={endResize}
                       />
-                      {visual && bounds.width * zoom > 68 && (
+                      {(visual || dragDelta) && (bounds.width * zoom > 68 || dragDelta) && (
                         <span
                           className={
                             'sizeBadge' +
@@ -2192,7 +2307,9 @@ export const Studio = forwardRef<
                               : '')
                           }
                         >
-                          {Math.round(bounds.width)} × {Math.round(bounds.height)}
+                          {dragDelta
+                            ? `${dragDelta.dx >= 0 ? '+' : ''}${dragDelta.dx}, ${dragDelta.dy >= 0 ? '+' : ''}${dragDelta.dy}`
+                            : `${Math.round(bounds.width)} × ${Math.round(bounds.height)}`}
                         </span>
                       )}
                     </div>
