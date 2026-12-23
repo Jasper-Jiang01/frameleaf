@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { ArrowUpRight, Copy, Download, FileDiff, RotateCcw } from 'lucide-react'
+import { ArrowUpRight, Check, Copy, Download, FileDiff, RotateCcw } from 'lucide-react'
 import type { Change } from 'diff'
 import type { Edit } from '../../web/history'
 
@@ -24,7 +24,10 @@ export function ChangesDialog({
   onShowFile,
   onCopySummary,
   onExportPatch,
-  onExportZip
+  onExportZip,
+  canApplyLocal,
+  hasLocalDir,
+  onApplyLocal
 }: {
   open: boolean
   summary: boolean
@@ -41,6 +44,9 @@ export function ChangesDialog({
   onCopySummary: () => void
   onExportPatch: () => void
   onExportZip: () => void
+  canApplyLocal?: boolean
+  hasLocalDir?: boolean
+  onApplyLocal?: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
 
@@ -141,7 +147,11 @@ export function ChangesDialog({
         ))}
         {changed > 0 && (
           <footer>
-            <span>勾选要交付的修改项，导出标准 Unified Diff 补丁可直接 git apply。</span>
+            <span>
+              {hasLocalDir
+                ? '确认 Diff 后可直接按最小改动写回已打开的本地源码目录，或导出 .patch 补丁。'
+                : '勾选要交付的修改项，可直接写回本地目录或导出标准 Unified Diff 补丁。'}
+            </span>
             <div className="deliverActions">
               <button className="outline" onClick={onCopySummary}>
                 <Copy />
@@ -151,10 +161,16 @@ export function ChangesDialog({
                 <FileDiff />
                 导出补丁 (.patch)
               </button>
-              <button className="primary" onClick={onExportZip}>
+              <button className="outline" onClick={onExportZip}>
                 <Download />
                 导出 ZIP
               </button>
+              {canApplyLocal && onApplyLocal && (
+                <button className="primary" disabled={conflicts.length > 0} onClick={onApplyLocal}>
+                  <Check />
+                  应用到本地源码
+                </button>
+              )}
             </div>
           </footer>
         )}

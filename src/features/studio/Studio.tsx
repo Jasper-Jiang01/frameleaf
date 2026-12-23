@@ -86,6 +86,12 @@ import {
 import { hasTailwind } from '../../web/tailwindSource'
 import { diagnoseProject } from '../../web/diagnose'
 import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../../web/deliver'
+import {
+  applyChangesToLocalDir,
+  pickLocalDir,
+  supportsLocalDir,
+  type FsDirectoryHandle
+} from '../../web/localDir'
 import { buildAiPrompt, type CheckItem } from '../../web/aiHandoff'
 import { applyProjectSync, planProjectSync } from '../../web/mergeProject'
 import { buildPage, type Layer, type VueSnapshot } from '../../web/render'
@@ -127,6 +133,8 @@ export const Studio = forwardRef<
     urls: Map<string, string>
     saved: string
     changed: number
+    dirHandle?: FsDirectoryHandle
+    onBindDir?: (dir: FsDirectoryHandle) => void
     onTouch: () => void
     onNotice: (message: string) => void
     onFolder: () => void
@@ -143,6 +151,8 @@ export const Studio = forwardRef<
     urls,
     saved,
     changed,
+    dirHandle,
+    onBindDir,
     onTouch,
     onNotice,
     onFolder,
@@ -1292,6 +1302,36 @@ export const Studio = forwardRef<
     void copy(createDeliverySummary(project, past, excludedEdits))
   }
 
+  async function applyToLocal() {
+    if (selective.conflicts.length) {
+      onNotice(selective.conflicts[0])
+      return
+    }
+    try {
+      let targetDir = dirHandle
+      if (!targetDir) {
+        targetDir = await pickLocalDir('readwrite')
+        if (!targetDir) return
+        onBindDir?.(targetDir)
+      }
+      const res = await applyChangesToLocalDir(targetDir, project, selective.texts)
+      if (!res.ok) {
+        onNotice(res.error || '写回本地源码失败')
+        return
+      }
+      if (excludedEdits.size === 0) {
+        past.length = 0
+        future.length = 0
+      }
+      setExcludedEdits(new Set())
+      setChangesOpen(false)
+      bump()
+      onNotice(`已按 Diff 直接写回 ${res.written.length} 个本地源码文件`)
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : '写回本地源码失败')
+    }
+  }
+
   const changes = changesOpen
     ? project.sources
         .filter((f) => f.text !== f.original)
@@ -2172,6 +2212,9 @@ export const Studio = forwardRef<
         onCopySummary={copySummary}
         onExportPatch={exportPatch}
         onExportZip={onExport}
+        canApplyLocal={supportsLocalDir() || !!dirHandle}
+        hasLocalDir={!!dirHandle}
+        onApplyLocal={() => void applyToLocal()}
       />
 
       <AiHandoffDialog

@@ -55,6 +55,7 @@ import {
 import { sample, rgb } from './sample'
 import { download, localDraft, parse, serialize } from './files'
 import { isCode } from './web/project'
+import { pickLocalDir, readDirectoryHandle, supportsLocalDir } from './web/localDir'
 import { EditorProvider, useDesignTick } from './features/design/EditorContext'
 import { OpenPencilBridge } from './features/design/OpenPencilBridge'
 import { Inspector } from './features/design/Inspector'
@@ -119,6 +120,8 @@ function AppShell({ ed }: { ed: Editor }) {
     refreshAssets,
     recent,
     current,
+    dirHandle,
+    setDirHandle,
     remove
   } = useProject(ed, notify)
 
@@ -464,6 +467,26 @@ function AppShell({ ed }: { ed: Editor }) {
     setReviewing(true)
   }
 
+  async function openLocalFolder() {
+    setHubOpen(false)
+    if (supportsLocalDir()) {
+      try {
+        const dir = await pickLocalDir('read')
+        if (!dir) return
+        const files = await readDirectoryHandle(dir)
+        if (!files.length) {
+          notify('所选目录中未找到可导入的前端源码文件')
+          return
+        }
+        await open('visual', files, dir)
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '无法读取本地目录')
+      }
+      return
+    }
+    projectDirRef.current?.click()
+  }
+
   async function filesPanel() {
     await open('split')
     requestAnimationFrame(() => studioRef.current?.showFiles('files'))
@@ -572,16 +595,12 @@ function AppShell({ ed }: { ed: Editor }) {
           )}
         </div>
         <div className="modebar">
-          <button aria-pressed={mode === 'design'} onClick={() => void open('design')}>
-            <PenTool />
-            设计
-          </button>
           <button
             aria-pressed={mode === 'visual'}
             onClick={() => (project || recent.length ? startVisual() : setHubOpen(true))}
           >
             <MousePointer2 />
-            可视化
+            设计模式
           </button>
           <button aria-pressed={mode === 'split'} onClick={() => void open('split')}>
             <Rows2 />
@@ -598,12 +617,20 @@ function AppShell({ ed }: { ed: Editor }) {
             <ScanEye />
             对比
           </button>
+          <button
+            aria-pressed={mode === 'design'}
+            title="独立矢量设计稿画布 (.fig)"
+            onClick={() => void open('design')}
+          >
+            <PenTool />
+            设计稿
+          </button>
         </div>
         <div className="fileActions">
           <button
             className="outline"
-            title="导入项目文件夹"
-            onClick={() => projectDirRef.current?.click()}
+            title="导入本地项目文件夹（支持按 Diff 直接写回）"
+            onClick={() => void openLocalFolder()}
           >
             <Folders />
             <span>导入项目</span>
@@ -671,7 +698,7 @@ function AppShell({ ed }: { ed: Editor }) {
           </div>
           <p>打开 HTML、CSS、Vue 3 或 React 项目，直接在页面上调整样式和文字。</p>
           <div className="hubActions">
-            <button className="primary" onClick={() => pickProject(projectDirRef.current)}>
+            <button className="primary" onClick={() => void openLocalFolder()}>
               <Folders />
               打开项目文件夹
             </button>
@@ -956,11 +983,13 @@ function AppShell({ ed }: { ed: Editor }) {
               saved={saved}
               changed={changed}
               urls={urls}
+              dirHandle={dirHandle}
+              onBindDir={setDirHandle}
               onTouch={touchProject}
               onOpen={(action) => void open(mode === 'visual' ? 'visual' : 'split', action)}
               onExport={exportWeb}
               onRefreshAssets={() => void refreshAssets()}
-              onFolder={() => projectDirRef.current?.click()}
+              onFolder={() => void openLocalFolder()}
               onMode={(m) => void open(m)}
               onCompare={(html) => review(html)}
               onNotice={notify}

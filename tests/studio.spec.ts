@@ -45,7 +45,7 @@ test('design conversion, selection, live editing, compare and independent draft'
   await page.getByRole('button', { name: '差异', exact: true }).click()
   await expect(page.locator('.heat canvas')).toBeVisible()
   await page.keyboard.press('Escape')
-  await mode(page, '设计').click()
+  await mode(page, '设计稿').click()
   await expect(page.getByText('Music Player', { exact: true })).toBeVisible()
   await mode(page, '代码').click()
   await expect(page.locator('.cm-content')).toContainText('Frameleaf test')
@@ -166,7 +166,7 @@ test('narrow screens keep mode controls and code workspace accessible', async ({
   await expect(live(page).locator('button')).toHaveText('提交')
   await mode(page, '代码').click()
   await expect(page.locator('.browserPane')).not.toBeVisible()
-  await mode(page, '设计').click()
+  await mode(page, '设计稿').click()
   await expect(page.locator('.surface')).toBeVisible()
 })
 

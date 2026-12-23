@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { threeWayMerge, applyProjectSync, planProjectSync } from '../src/web/mergeProject'
 import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../src/web/deliver'
+import { applyChangesToLocalDir, type FsDirectoryHandle, type FsFileHandle } from '../src/web/localDir'
 import type { Project, Source } from '../src/web/project'
 import { projectHistory } from '../src/web/history'
 
@@ -811,4 +812,77 @@ export default function App() {
   await expect
     .poll(() => paper(page).locator('img.dyn-icon').evaluate((e) => (e as HTMLImageElement).naturalWidth))
     .toBe(48)
+})
+
+test('M1: applyChangesToLocalDir writes minimal diffs safely and blocks stale external conflicts', async () => {
+  const disk = new Map<string, string>([
+    ['src/styles.css', '.btn { border-radius: 12px; }\n'],
+    ['src/App.tsx', 'export default function App() { return <button className="btn">Go</button> }\n']
+  ])
+  function mkDir(prefix = ''): FsDirectoryHandle {
+    return {
+      kind: 'directory',
+      name: prefix || 'root',
+      async *entries() {
+        /* unused in writeback */
+      },
+      async getDirectoryHandle(name: string) {
+        return mkDir(prefix ? `${prefix}/${name}` : name)
+      },
+      async getFileHandle(name: string, opts?: { create?: boolean }): Promise<FsFileHandle> {
+        const full = prefix ? `${prefix}/${name}` : name
+        if (!opts?.create && !disk.has(full)) throw Error('NotFound: ' + full)
+        return {
+          kind: 'file',
+          name,
+          async getFile() {
+            return new File([disk.get(full) ?? ''], name)
+          },
+          async createWritable() {
+            let buf = ''
+            return {
+              async write(data: string) {
+                buf += data
+              },
+              async close() {
+                disk.set(full, buf)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const css = source('src/styles.css', '.btn { border-radius: 12px; }\n')
+  css.text = '.btn { border-radius: 24px; }\n'
+  const app = source('src/App.tsx', disk.get('src/App.tsx')!)
+  const project: Project = {
+    sources: [css, app],
+    assets: [],
+    entry: 'src/App.tsx',
+    active: 'src/styles.css',
+    width: 1080,
+    height: 640
+  }
+  const dir = mkDir()
+
+  // 1) Simulate external disk edit (colleague/Codex changed disk file) -> must block writeback!
+  disk.set('src/styles.css', '.btn { border-radius: 8px; }\n')
+  const blocked = await applyChangesToLocalDir(
+    dir,
+    project,
+    new Map([['src/styles.css', css.text]])
+  )
+  expect(blocked.ok).toBe(false)
+  expect(blocked.conflicts).toEqual(['src/styles.css'])
+  expect(disk.get('src/styles.css')).toBe('.btn { border-radius: 8px; }\n')
+
+  // 2) Restore matching baseline on disk -> writeback succeeds and advances project baseline!
+  disk.set('src/styles.css', '.btn { border-radius: 12px; }\n')
+  const ok = await applyChangesToLocalDir(dir, project, new Map([['src/styles.css', css.text]]))
+  expect(ok.ok).toBe(true)
+  expect(ok.written).toEqual(['src/styles.css'])
+  expect(disk.get('src/styles.css')).toBe('.btn { border-radius: 24px; }\n')
+  expect(css.original).toBe('.btn { border-radius: 24px; }\n')
 })

@@ -9,6 +9,7 @@ import {
   importProject,
   type Project
 } from '../../web/project'
+import type { FsDirectoryHandle } from '../../web/localDir'
 
 export type Mode = 'design' | 'visual' | 'code' | 'split'
 export interface Recent {
@@ -51,6 +52,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
   const [saved, setSaved] = useState('')
   const [recent, setRecent] = useState<Recent[]>([])
   const [current, setCurrent] = useState<Recent>()
+  const [dirHandle, setDirHandle] = useState<FsDirectoryHandle>()
 
   const projectRef = useRef(project)
   projectRef.current = project
@@ -161,6 +163,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
         setMode('design')
         setProject(undefined)
         setCurrent(undefined)
+        setDirHandle(undefined)
         setUrls(new Map())
         setSaved('')
       }
@@ -173,7 +176,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
   }, [])
 
   const open = useCallback(
-    async (next: Mode, action?: ProjectAction) => {
+    async (next: Mode, action?: ProjectAction, dir?: FsDirectoryHandle) => {
       if (loadingRef.current) {
         if (action) pendingRef.current = { next, action }
         return
@@ -241,6 +244,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
         currentRef.current = nextCurrent
         projectRef.current = result
         setCurrent(nextCurrent)
+        setDirHandle(dir)
         setUrls(assets)
         setProject(result)
         setVersion((v) => v + 1)
@@ -292,6 +296,8 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
     refreshAssets,
     recent,
     current,
+    dirHandle,
+    setDirHandle,
     remove
   }
 }
