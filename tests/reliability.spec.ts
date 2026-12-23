@@ -987,6 +987,7 @@ test('M3.2: structural editing duplicates, reorders, deletes, and undoes element
 
   // 5) Figma-style Cmd/Ctrl+D duplicates selected element directly from canvas.
   await paper(page).locator('button.a').click()
+  await expect(page.getByLabel('画布快捷操作')).toBeVisible()
   await page.keyboard.press('ControlOrMeta+d')
   await expect(paper(page).locator('button')).toHaveCount(4)
 })

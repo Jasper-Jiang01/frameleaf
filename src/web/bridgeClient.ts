@@ -102,3 +102,54 @@ export async function applyChangesToBridge(
   }
   return { ok: true, written: data.written ?? payload.map((p) => p.path) }
 }
+
+// Locate a matching CSS rule for a picked Bridge element (#id or .class) across
+// project CSS sources and perform a minimal in-place declaration update/insert.
+export function patchBridgeCss(
+  project: Project,
+  el: Pick<BridgePickedElement, 'id' | 'className'>,
+  prop: string,
+  value: string
+): { path: string; next: string; before: string } | undefined {
+  const selectors: string[] = []
+  if (el.id) selectors.push('#' + el.id)
+  for (const cls of el.className.split(/\s+/).filter((c) => /^[A-Za-z_-][\w-]*$/.test(c))) {
+    selectors.push('.' + cls)
+  }
+  if (!selectors.length) return undefined
+
+  for (const file of project.sources) {
+    if (!/\.css$/i.test(file.path)) continue
+    for (const sel of selectors) {
+      const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const ruleRe = new RegExp(`(^|[,\\s}])${escaped}(?=[\\s,{:])[^{]*\\{([^{}]*)\\}`, 'm')
+      const match = ruleRe.exec(file.text)
+      if (!match) continue
+      const body = match[2]
+      const bodyStart = match.index + match[0].indexOf('{') + 1
+      const bodyEnd = bodyStart + body.length
+      const propEsc = prop.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const declRe = new RegExp(`(^|[;\\s])(${propEsc}\\s*:\\s*)([^;}\\n]+)(;?)`, 'i')
+      const decl = declRe.exec(body)
+      let nextBody: string
+      let before = ''
+      if (decl) {
+        before = decl[3].trim()
+        const valStart = decl.index + decl[1].length + decl[2].length
+        const valEnd = valStart + decl[3].length
+        nextBody = body.slice(0, valStart) + value + body.slice(valEnd)
+      } else {
+        const trimmed = body.trimEnd()
+        const needsSemi = trimmed.length > 0 && !trimmed.endsWith(';')
+        const multiline = body.includes('\n')
+        const sep = needsSemi ? ';' : ''
+        nextBody = multiline
+          ? `${trimmed}${sep}\n  ${prop}: ${value};\n`
+          : `${trimmed}${sep}${trimmed ? ' ' : ''}${prop}: ${value};`
+      }
+      const next = file.text.slice(0, bodyStart) + nextBody + file.text.slice(bodyEnd)
+      return { path: file.path, next, before }
+    }
+  }
+  return undefined
+}

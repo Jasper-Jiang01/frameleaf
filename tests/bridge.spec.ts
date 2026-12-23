@@ -11,9 +11,15 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
   const work = await mkdtemp(join(tmpdir(), 'frameleaf-m2-bridge-'))
   await mkdir(join(work, 'src'), { recursive: true })
   const appPath = join(work, 'src/App.tsx')
+  const cssPath = join(work, 'src/styles.css')
   await writeFile(
     appPath,
     'export default function App() {\n  return <button className="hero-btn">Buy now</button>\n}\n',
+    'utf8'
+  )
+  await writeFile(
+    cssPath,
+    '.hero-btn {\n  padding: 12px 20px;\n  border-radius: 12px;\n}\n',
     'utf8'
   )
 
@@ -77,8 +83,18 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
     await expect(page.locator('.property')).toContainText('.hero-btn')
     await expect(page.locator('.property')).toContainText('定位源码：src/App.tsx')
 
+    // Edit border-radius right in the Bridge Inspector -> stages CSS diff & writes to disk via /write!
+    const radiusInput = page.locator('.property').getByLabel('圆角')
+    await radiusInput.fill('24px')
+    await radiusInput.press('Enter')
+    await page.locator('.property').getByRole('button', { name: /查看并应用到本地源码/ }).click()
+    await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
+    await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
+    expect(await readFile(cssPath, 'utf8')).toContain('border-radius: 24px;')
+
     // Jump to split view, edit source, and apply diff directly to local disk via bridge /write.
-    await page.locator('.property').getByText('定位源码：src/App.tsx').click()
+    await page.locator('.modebar').getByText('分屏').click()
+    await page.locator('.treeList').getByText('App.tsx').click()
     const cm = page.locator('.cm-content')
     await cm.click()
     await page.keyboard.press('ControlOrMeta+a')

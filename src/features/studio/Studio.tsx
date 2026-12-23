@@ -102,7 +102,7 @@ import {
   supportsLocalDir,
   type FsDirectoryHandle
 } from '../../web/localDir'
-import { applyChangesToBridge, type BridgePickedElement } from '../../web/bridgeClient'
+import { applyChangesToBridge, patchBridgeCss, type BridgePickedElement } from '../../web/bridgeClient'
 import { buildAiPrompt, type CheckItem } from '../../web/aiHandoff'
 import { applyProjectSync, planProjectSync } from '../../web/mergeProject'
 import { buildPage, type Layer, type VueSnapshot } from '../../web/render'
@@ -2026,6 +2026,61 @@ export const Studio = forwardRef<
                   ))}
                   {bounds && inspecting && ready && bounds.width > 0 && bounds.height > 0 && (
                     <div className="mark" style={outline}>
+                      {layer && (
+                        <div
+                          className={'markBar' + (bounds.top * zoom < 34 ? ' below' : '')}
+                          aria-label={t('画布快捷操作', 'Canvas quick actions')}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="markTag">{layerTitle(layer)}</span>
+                          {canEditStructure(layer) && (
+                            <>
+                              <button
+                                type="button"
+                                title={t('上移 (Alt+↑)', 'Move up (Alt+↑)')}
+                                disabled={!prevSibling}
+                                onClick={() => structureOp('up')}
+                              >
+                                <ArrowUp />
+                              </button>
+                              <button
+                                type="button"
+                                title={t('下移 (Alt+↓)', 'Move down (Alt+↓)')}
+                                disabled={!nextSibling}
+                                onClick={() => structureOp('down')}
+                              >
+                                <ArrowDown />
+                              </button>
+                              <button
+                                type="button"
+                                title={t('复制 (⌘/Ctrl+D)', 'Duplicate (⌘/Ctrl+D)')}
+                                onClick={() => structureOp('duplicate')}
+                              >
+                                <Copy />
+                              </button>
+                              <button
+                                type="button"
+                                className="danger"
+                                title={t('删除 (Delete)', 'Delete (Delete)')}
+                                disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
+                                onClick={() => structureOp('delete')}
+                              >
+                                <Trash2 />
+                              </button>
+                            </>
+                          )}
+                          {visual && (
+                            <button
+                              type="button"
+                              title={t('定位源码', 'Locate source')}
+                              onClick={() => showFile(layer.path ?? project.entry)}
+                            >
+                              <CodeXml />
+                            </button>
+                          )}
+                        </div>
+                      )}
                       <span
                         className="resizeHandle e"
                         data-handle="e"
@@ -2280,13 +2335,36 @@ export const Studio = forwardRef<
                               { flBridge: true, type: 'previewStyle', prop, value: next },
                               new URL(bridge.url).origin
                             )
+                            const patched = patchBridgeCss(project, bridgePicked, prop, next)
+                            if (patched) {
+                              const file = project.sources.find((f) => f.path === patched.path)
+                              if (file) {
+                                write(file, patched.next, {
+                                  target: bridgePicked.component || '<' + bridgePicked.tag + '>',
+                                  label,
+                                  before: patched.before,
+                                  after: next
+                                })
+                                setBridgeMatchedFile(file.path)
+                                onNotice(t('已写入草稿，可点「应用到本地源码」落盘', 'Staged in CSS diff; click Apply to write to disk'))
+                              }
+                            }
                           }
                         }}
                       />
                     </label>
                   ))}
+                  {changed > 0 && (
+                    <button className="primary" onClick={showChanges}>
+                      <Check />
+                      {t(`查看并应用到本地源码（${changed}）`, `Review & apply to disk (${changed})`)}
+                    </button>
+                  )}
                   <p style={{ fontSize: 11, color: '#6b7280', margin: 0 }}>
-                    回车实时预览样式；切「分屏」修改源码后点「应用到本地源码」即可落盘并触发 HMR。
+                    {t(
+                      '回车实时预览并同步 CSS 草稿；点上方按钮或「查看修改」即可按最小 Diff 写回本地源码并触发 HMR。',
+                      'Press Enter to preview and stage CSS diff; apply to write directly to disk with HMR.'
+                    )}
                   </p>
                 </div>
               ) : (
