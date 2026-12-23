@@ -179,27 +179,37 @@ function AppShell({ ed }: { ed: Editor }) {
     if (hubOpen && hubRef.current && !hubRef.current.open) hubRef.current.showModal()
   }, [hubOpen])
 
+  const urlInitRef = useRef(false)
   useEffect(() => {
+    if (urlInitRef.current) return
+    urlInitRef.current = true
     const params = new URLSearchParams(window.location.search)
     const rawUrl = params.get('bridge')
     const rawToken = params.get('token')
-    if (!rawUrl || !rawToken) return
-    try {
-      const parsed = new URL(rawUrl)
-      if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) return
-      params.delete('bridge')
-      params.delete('token')
-      const clean =
-        window.location.pathname +
-        (params.toString() ? '?' + params.toString() : '') +
-        window.location.hash
-      window.history.replaceState(null, '', clean)
-      setBridgeUrl(parsed.origin)
-      setBridgeToken(rawToken)
-      void open('visual', { bridge: { url: parsed.origin, token: rawToken } })
-    } catch {
-      // Ignore malformed bridge query parameters
+    if (rawUrl && rawToken) {
+      try {
+        const parsed = new URL(rawUrl)
+        if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) return
+        params.delete('bridge')
+        params.delete('token')
+        const clean =
+          window.location.pathname +
+          (params.toString() ? '?' + params.toString() : '') +
+          window.location.hash
+        window.history.replaceState(null, '', clean)
+        setBridgeUrl(parsed.origin)
+        setBridgeToken(rawToken)
+        void open('visual', { bridge: { url: parsed.origin, token: rawToken } })
+      } catch {
+        // Ignore malformed bridge query parameters
+      }
+      return
     }
+    const demo = params.get('demo')?.toLowerCase()
+    const targetMode = params.get('mode') === 'split' ? 'split' : 'visual'
+    if (demo === 'aurora' || demo === 'example') void open(targetMode, 'example')
+    else if (demo === 'vue') void open(targetMode, 'vue')
+    else if (demo === 'react') void open(targetMode, 'react')
   }, [open])
 
   useEffect(() => {
@@ -999,6 +1009,40 @@ function AppShell({ ed }: { ed: Editor }) {
             onReady={() => void ready()}
             onFailed={() => setFatal('无法初始化画布，请启用 WebGL 后刷新')}
           />
+          {!web && rows.length === 0 && !busy && state.activeTool === 'SELECT' && (
+            <div className="emptyWelcome" aria-label={t('快速开始', 'Quick start')}>
+              <div className="welcomeCard">
+                <img src={`${import.meta.env.BASE_URL}leaf.svg`} width={36} height={36} alt="" />
+                <h2>{t('打开你的前端项目，在画布中直接编辑', 'Open your frontend project and edit visually')}</h2>
+                <p>
+                  {t(
+                    '支持 React 19、Vue 3、Tailwind CSS 与静态 HTML/CSS。编辑后按最小 Diff 直接写回本地源码或导出补丁。',
+                    'Works with React 19, Vue 3, Tailwind CSS, and static HTML/CSS. Write minimal diffs directly back to disk or export .patch.'
+                  )}
+                </p>
+                <div className="welcomeActions">
+                  <button className="primary" onClick={() => void openLocalFolder()}>
+                    <Folders />
+                    {t('打开本地项目文件夹', 'Open local project folder')}
+                  </button>
+                  <button className="outline" onClick={() => setHubOpen(true)}>
+                    <CodeXml />
+                    {t('连接本地 Dev Server', 'Connect local Dev Server')}
+                  </button>
+                  <button className="outline" onClick={() => inputRef.current?.click()}>
+                    <FolderOpen />
+                    {t('导入文件 / ZIP', 'Import files / ZIP')}
+                  </button>
+                </div>
+                <div className="welcomeDemos">
+                  <span>{t('或先试示例：', 'Or try a sample:')}</span>
+                  <button onClick={() => startVisual('vue')}>Trails · Vue 3</button>
+                  <button onClick={() => startVisual('react')}>Notes · React</button>
+                  <button onClick={() => startVisual('example')}>Aurora · HTML</button>
+                </div>
+              </div>
+            </div>
+          )}
           <div className="float panels">
             <button title="切换图层面板" onClick={() => setLeft((v) => !v)}>
               <PanelLeft />

@@ -984,4 +984,9 @@ test('M3.2: structural editing duplicates, reorders, deletes, and undoes element
   await page.getByTitle('撤销代码修改').click()
   await expect(paper(page).locator('button')).toHaveCount(3)
   await expect(paper(page).locator('button.a')).toHaveText('First')
+
+  // 5) Figma-style Cmd/Ctrl+D duplicates selected element directly from canvas.
+  await paper(page).locator('button.a').click()
+  await page.keyboard.press('ControlOrMeta+d')
+  await expect(paper(page).locator('button')).toHaveCount(4)
 })

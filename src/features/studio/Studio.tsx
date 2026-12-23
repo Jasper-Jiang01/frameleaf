@@ -859,22 +859,44 @@ export const Studio = forwardRef<
     [bump, cancelPreview, highlight, onNotice, openFile, refresh, step]
   )
 
+  const structureOpRef = useRef<(action: 'duplicate' | 'delete' | 'up' | 'down') => void>(() => {})
+
   const shortcut = useCallback(
     (e: KeyboardEvent) => {
-      if (
-        modeRef.current === 'design' ||
-        !(e.metaKey || e.ctrlKey) ||
-        e.altKey ||
-        e.isComposing ||
-        document.querySelector('dialog[open]')
-      )
+      if (modeRef.current === 'design' || e.isComposing || document.querySelector('dialog[open]'))
         return
+      const targetEl = e.target as HTMLElement | null
+      const inEditable = Boolean(targetEl?.closest?.('input,textarea,select,.cm-editor,[contenteditable]'))
       const key = e.key.toLowerCase()
+
+      // Figma-style canvas structural shortcuts when canvas is active and not typing.
+      if (!inEditable && canvasRef.current && inspectingRef.current && !liveBridge) {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'd') {
+          e.preventDefault()
+          e.stopPropagation()
+          structureOpRef.current('duplicate')
+          return
+        }
+        if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          e.preventDefault()
+          e.stopPropagation()
+          structureOpRef.current(e.key === 'ArrowUp' ? 'up' : 'down')
+          return
+        }
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Delete' || e.key === 'Backspace')) {
+          e.preventDefault()
+          e.stopPropagation()
+          structureOpRef.current('delete')
+          return
+        }
+      }
+
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return
       if (
         key === 'f' &&
         e.shiftKey &&
         canvasRef.current &&
-        !(e.target as HTMLElement)?.closest?.('.cm-editor')
+        !targetEl?.closest?.('.cm-editor')
       ) {
         e.preventDefault()
         showFiles('layers')
@@ -888,14 +910,14 @@ export const Studio = forwardRef<
         } else saveFile()
       } else if (
         (key === 'z' || key === 'y') &&
-        !(e.target as HTMLElement)?.closest?.('input,textarea,select')
+        !targetEl?.closest?.('input,textarea,select')
       ) {
         e.preventDefault()
         e.stopPropagation()
         history(e.shiftKey || key === 'y')
       }
     },
-    [history, onExport, saveFile, showFiles]
+    [history, liveBridge, onExport, saveFile, showFiles]
   )
 
   useEffect(() => {
@@ -1206,6 +1228,7 @@ export const Studio = forwardRef<
     openFile(file.path)
     refresh()
   }
+  structureOpRef.current = structureOp
 
   function createFile() {
     const name = window
@@ -2329,42 +2352,42 @@ export const Studio = forwardRef<
                   </div>
                 )}
                 {canEditStructure(layer) && (
-                  <div className="structBar" aria-label="元素结构操作">
+                  <div className="structBar" aria-label={t('元素结构操作', 'Element structure actions')}>
                     <button
                       type="button"
-                      title="复制当前元素"
+                      title={t('复制当前元素 (⌘/Ctrl+D)', 'Duplicate element (⌘/Ctrl+D)')}
                       onClick={() => structureOp('duplicate')}
                     >
                       <Copy />
-                      复制
+                      {t('复制', 'Duplicate')}
                     </button>
                     <button
                       type="button"
-                      title="上移一位"
+                      title={t('上移一位 (Alt+↑)', 'Move up (Alt+↑)')}
                       disabled={!prevSibling}
                       onClick={() => structureOp('up')}
                     >
                       <ArrowUp />
-                      上移
+                      {t('上移', 'Up')}
                     </button>
                     <button
                       type="button"
-                      title="下移一位"
+                      title={t('下移一位 (Alt+↓)', 'Move down (Alt+↓)')}
                       disabled={!nextSibling}
                       onClick={() => structureOp('down')}
                     >
                       <ArrowDown />
-                      下移
+                      {t('下移', 'Down')}
                     </button>
                     <button
                       type="button"
                       className="danger"
-                      title="删除当前元素"
+                      title={t('删除当前元素 (Delete)', 'Delete element (Delete)')}
                       disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
                       onClick={() => structureOp('delete')}
                     >
                       <Trash2 />
-                      删除
+                      {t('删除', 'Delete')}
                     </button>
                   </div>
                 )}
