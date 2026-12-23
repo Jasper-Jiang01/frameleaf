@@ -139,7 +139,7 @@ function AppShell({ ed }: { ed: Editor }) {
   const [search, setSearch] = useState(false)
   const [query, setQuery] = useState('')
   const [folded, setFolded] = useState<Set<string>>(() => new Set())
-  const [title, setTitle] = useState('音乐播放器')
+  const [title, setTitle] = useState('未命名')
   const [status, setStatus] = useState('准备中')
   const [busy, setBusy] = useState('正在加载画布…')
   const [fatal, setFatal] = useState('')
@@ -272,6 +272,23 @@ function AppShell({ ed }: { ed: Editor }) {
     [ed, resetTree]
   )
 
+  const loadDesignSample = useCallback(() => {
+    activeRef.current = false
+    window.clearTimeout(saveTimerRef.current)
+    replace(new SceneGraph(), '音乐播放器')
+    ed.setPageColor(rgb('F1F2F6'))
+    sample(ed)
+    resetTree()
+    ed.requestRender()
+    fitSample()
+    setStatus('示例文件')
+    setHubOpen(false)
+    void open('design')
+    requestAnimationFrame(() => {
+      activeRef.current = true
+    })
+  }, [ed, fitSample, open, replace, resetTree])
+
   const ready = useCallback(async () => {
     try {
       const stored = await localDraft()
@@ -281,11 +298,10 @@ function AppShell({ ed }: { ed: Editor }) {
         fit()
       } else {
         ed.setPageColor(rgb('F1F2F6'))
-        sample(ed)
         resetTree()
         ed.requestRender()
-        fitSample()
-        setStatus('示例文件')
+        fit()
+        setStatus('空白项目')
       }
     } catch (error) {
       console.error(error)
@@ -695,6 +711,9 @@ function AppShell({ ed }: { ed: Editor }) {
             </button>
             <button className="outline" onClick={() => startVisual('react')}>
               Notes · React
+            </button>
+            <button className="outline" onClick={loadDesignSample}>
+              音乐播放器 · 设计示例
             </button>
             <button className="outline" onClick={() => startVisual('generate')}>
               从当前设计生成

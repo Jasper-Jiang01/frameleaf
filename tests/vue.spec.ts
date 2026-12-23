@@ -31,7 +31,7 @@ async function upload(p: Page, buffer: Buffer) {
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (d) => d.accept())
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 })
 test('folder import, router + Pinia, scoped writes, source edits, undo, export and reopen', async ({
   page

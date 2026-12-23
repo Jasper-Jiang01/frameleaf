@@ -17,8 +17,9 @@ function reactRuntime(): Plugin {
     const entryId = resolve('__frameleaf_react_bundle__.js')
     const wrapper = `import React from 'react'
 import jsxRuntime from 'react/jsx-runtime'
+import ReactDOM from 'react-dom'
 import ReactDOMClient from 'react-dom/client'
-export { React, jsxRuntime, ReactDOMClient }`
+export { React, jsxRuntime, ReactDOM, ReactDOMClient }`
     const result = await build({
       configFile: false,
       envDir: false,
@@ -31,7 +32,12 @@ export { React, jsxRuntime, ReactDOMClient }`
           enforce: 'pre',
           resolveId(id) {
             if (id === entryId) return entryId
-            if (id === 'react' || id === 'react/jsx-runtime' || id === 'react-dom/client')
+            if (
+              id === 'react' ||
+              id === 'react/jsx-runtime' ||
+              id === 'react-dom' ||
+              id === 'react-dom/client'
+            )
               return require.resolve(id)
           },
           load(id) {

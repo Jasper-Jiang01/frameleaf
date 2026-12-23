@@ -114,7 +114,7 @@ test('P0-2: SE corner drag updates both width and height cleanly without corrupt
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await page.locator('.modebar').getByText('分屏').click()
 
   const html = '<!doctype html><html><head><link rel="stylesheet" href="s.css"></head><body><button>Go</button></body></html>'
@@ -158,7 +158,7 @@ test('P0-3 & P0-4: React numeric style preserves px units, dynamic style blocks 
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 
   const appSrc = `export default function App() {
   const dyn = { color: 'white' }
@@ -276,7 +276,7 @@ test('review-v1.0.1 P0-1 & P0-3: React SE drag updates width/height without dupl
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 
   const appSrc = `export default function App() {
   return (
@@ -378,7 +378,7 @@ test('review-v1.0.1 P1-1 & P1-4: cross-file SE drag updates both a.css & b.css w
 
   // P1-1 E2E check: width in a.css, height in b.css, single SE drag updates both & single undo reverts both!
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await page.locator('.modebar').getByText('分屏').click()
 
   const html =
@@ -420,7 +420,7 @@ test('audit: HTML inline double SE drag deduplicates declarations, and live asse
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await page.locator('.modebar').getByText('分屏').click()
 
   const svg100 = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#12634e"/></svg>'
@@ -494,7 +494,7 @@ test('audit: Tailwind replaces full color families (bg-sky-500) and directional 
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 
   const src = `export default function App() {
   return <button className="px-4 py-3 rounded-lg bg-sky-500 text-slate-900">Action</button>
@@ -506,7 +506,7 @@ test('audit: Tailwind replaces full color families (bg-sky-500) and directional 
         JSON.stringify({ name: 'tw-audit', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } })
       ),
       'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
-      'src/index.css': strToU8('@import "tailwindcss";\n'),
+      'src/index.css': strToU8('@import "tailwindcss";\n@import "tw-animate-css";\n'),
       'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\nimport './index.css'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
       'src/App.tsx': strToU8(src)
     })
@@ -542,7 +542,7 @@ test('P0-sync-1: CSS-only partial sync does not synthesize index.html or delete 
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await page.locator('.modebar').getByText('分屏').click()
 
   const html =
@@ -702,7 +702,7 @@ test('P1-batch-2: toggling one file of a cross-file corner drag in ChangesDialog
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await page.locator('.modebar').getByText('分屏').click()
 
   const html =
@@ -744,4 +744,71 @@ test('P1-batch-2: toggling one file of a cross-file corner drag in ChangesDialog
   await boxes.nth(1).check()
   await expect(boxes.nth(0)).toBeChecked()
   await expect(boxes.nth(1)).toBeChecked()
+})
+
+test('React preview gracefully stubs unbundled UI libraries, compound components, and lucide-react', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+
+  const appSrc = `import { Button, Card } from '@intrix/ui'
+import * as DialogPrimitive from '@radix-ui/react-dialog'
+import { Heart } from 'lucide-react'
+import { motion } from 'framer-motion'
+const Overlay = DialogPrimitive.Overlay
+const _dn = Overlay.displayName
+const items = [{ name: 'Org', icon: '/icons/org.svg' }]
+export default function App() {
+  return (
+    <motion.div className="p-6" data-dn={_dn}>
+      <Card>
+        <Card.Header>
+          <h1 className="title">Welcome</h1>
+        </Card.Header>
+        {items.map((it) => (
+          <img key={it.name} className="dyn-icon" src={it.icon} alt={it.name} />
+        ))}
+        <Button className="cta">
+          <Heart size={16} /> Sign in
+        </Button>
+      </Card>
+    </motion.div>
+  )
+}
+`
+  const iconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#12634e"/></svg>'
+  const archive = Buffer.from(
+    zipSync({
+      'package.json': strToU8(
+        JSON.stringify({
+          name: 'intrix-demo',
+          dependencies: { react: '^19.0.0', '@intrix/ui': 'workspace:*', 'lucide-react': '^1.0.0' }
+        })
+      ),
+      'index.html': strToU8(
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
+      ),
+      'public/icons/org.svg': strToU8(iconSvg),
+      'src/global.css': strToU8('@import "tailwindcss";\n@import "tw-animate-css";\n.title { font-size: 20px; }\n'),
+      'src/main.tsx': strToU8(
+        "import { createRoot } from 'react-dom/client'\nimport './global.css'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"
+      ),
+      'src/App.tsx': strToU8(appSrc)
+    })
+  )
+
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'intrix-demo.zip', mimeType: 'application/zip', buffer: archive })
+  await page.locator('.modebar').getByText('分屏').click()
+  await page.getByText('信任并预览').click()
+
+  await expect(paper(page).locator('h1.title')).toHaveText('Welcome')
+  await expect(paper(page).locator('button.cta')).toContainText('Sign in')
+  await expect(paper(page).locator('button.cta svg')).toBeVisible()
+  await expect
+    .poll(() => paper(page).locator('img.dyn-icon').evaluate((e) => (e as HTMLImageElement).naturalWidth))
+    .toBe(48)
 })

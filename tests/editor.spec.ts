@@ -6,10 +6,19 @@ test.beforeEach(async ({ page }) => {
   page.on('pageerror', (err) => console.error(err))
   page.on('dialog', (dialog) => dialog.accept())
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 })
 
+async function openDesignSample(page: import('@playwright/test').Page) {
+  await page.getByRole('button', { name: '项目中心' }).click()
+  await page.getByRole('button', { name: '音乐播放器 · 设计示例' }).click()
+  await expect(page.getByText('示例文件')).toBeVisible()
+}
+
 test('sample, inspector, history, draft and .fig round trip', async ({ page }) => {
+  await expect(page.getByText('当前页面还没有图层')).toBeVisible()
+  await expect(page.getByLabel('文件名')).toHaveValue('未命名')
+  await openDesignSample(page)
   const width = page.getByLabel('width', { exact: true })
   await expect(width).toHaveValue('336')
   await width.fill('401')
@@ -61,6 +70,7 @@ test('draw and generate HTML, React, Vue archives', async ({ page }) => {
 })
 
 test('SVG insertion and invalid document preserve the design', async ({ page }) => {
+  await openDesignSample(page)
   const picker = page.locator('input[type=file]').first()
   await picker.setInputFiles({
     name: 'art.svg',
@@ -127,6 +137,7 @@ test('open minimal pen and Sketch archives and insert a bitmap', async ({ page }
 })
 
 test('live code follows selection and contains sample artwork', async ({ page }) => {
+  await openDesignSample(page)
   await page.getByText('生成代码', { exact: true }).click()
   await expect(page.locator('pre')).toContainText('Distant Peaks')
   const download = page.waitForEvent('download')

@@ -25,7 +25,7 @@ async function visualOnly(page: Page) {
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (d) => d.accept())
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 })
 test('designer can edit a real Vue folder, review, export and reopen without loading CodeMirror', async ({
   page
@@ -135,7 +135,7 @@ test('project center keeps independent drafts, resumes after reload and removes 
   await expect(live(page).locator('p')).toHaveText('Second project')
   await expect(page.getByText('网页已保存到本地')).toBeVisible()
   await page.reload()
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await mode(page, '可视化')
   await expect(live(page).locator('p')).toHaveText('Second project')
   await page.getByTitle('项目中心').click()
@@ -186,7 +186,7 @@ test('upgrades the previous web draft, keeps its original and opens the selected
       })
   )
   await page.reload()
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await mode(page, '可视化')
   await visualOnly(page)
   await live(page).getByText('Draft').click()

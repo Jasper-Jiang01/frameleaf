@@ -16,7 +16,7 @@ const html = async (page: Page, source: string) => {
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (d) => d.accept())
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 })
 test('fold, search with context, keyboard traversal and reveal from the canvas', async ({
   page

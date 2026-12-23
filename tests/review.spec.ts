@@ -3,7 +3,10 @@ import { readFile } from 'node:fs/promises'
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  await page.getByRole('button', { name: '项目中心' }).click()
+  await page.getByRole('button', { name: '音乐播放器 · 设计示例' }).click()
+  await expect(page.getByText('示例文件')).toBeVisible()
 })
 function button(page: Page, name: string) {
   return page.getByRole('button', { name, exact: true })

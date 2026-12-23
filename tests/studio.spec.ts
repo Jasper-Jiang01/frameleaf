@@ -19,11 +19,14 @@ async function type(page: Page, text: string) {
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (dialog) => dialog.accept())
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 })
 test('design conversion, selection, live editing, compare and independent draft', async ({
   page
 }) => {
+  await page.getByRole('button', { name: '项目中心' }).click()
+  await page.getByRole('button', { name: '音乐播放器 · 设计示例' }).click()
+  await expect(page.getByText('示例文件')).toBeVisible()
   await mode(page, '分屏').click()
   await expect(live(page).getByText('Distant Peaks')).toBeVisible()
   expect(
@@ -48,7 +51,7 @@ test('design conversion, selection, live editing, compare and independent draft'
   await expect(page.locator('.cm-content')).toContainText('Frameleaf test')
   await expect(page.getByText('网页已保存到本地')).toBeVisible()
   await page.reload()
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText(/空白项目|已保存到本地/)).toBeVisible({ timeout: 18000 })
   await mode(page, '分屏').click()
   await expect(live(page).getByText('Frameleaf test')).toBeVisible()
 })

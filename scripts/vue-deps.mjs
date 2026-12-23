@@ -8,7 +8,16 @@ const [directory, ...names] = process.argv.slice(2)
 if (!directory || !names.length)
   throw Error('用法：npm run vue:deps -- <已安装依赖的项目目录> <包名> [更多包名]')
 const root = resolve(directory)
-const shared = ['vue', 'vue-router', 'pinia']
+const shared = [
+  'vue',
+  'vue-router',
+  'pinia',
+  'react',
+  'react/jsx-runtime',
+  'react/jsx-dev-runtime',
+  'react-dom',
+  'react-dom/client'
+]
 const modules = Object.create(null)
 for (const name of new Set(names)) {
   if (!/^@?[a-z0-9_][\w.-]*(?:\/[a-z0-9_][\w.-]*)*$/i.test(name) || shared.includes(name))
@@ -20,6 +29,7 @@ for (const name of new Set(names)) {
     envDir: false,
     publicDir: false,
     logLevel: 'warn',
+    define: { 'process.env.NODE_ENV': '"production"' },
     css: { postcss: { plugins: [] } },
     plugins: [
       {

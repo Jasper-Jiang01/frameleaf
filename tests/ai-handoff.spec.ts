@@ -7,7 +7,7 @@ test('generates structured AI handoff prompt with source location, component pat
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 
   await page.locator('input[webkitdirectory]').setInputFiles(resolve('examples/react-notes'))
   await page.locator('.modebar').getByText('分屏').click()

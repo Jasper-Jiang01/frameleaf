@@ -7,7 +7,7 @@ const field = (p: Page, name: string) => p.locator('.property [data-property="' 
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (d) => d.accept())
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 })
 
 test('highlights shared template peers, blocks un-isolatable single-instance edits, and edits parent gap cleanly', async ({

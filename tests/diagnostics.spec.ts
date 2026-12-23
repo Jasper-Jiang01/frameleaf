@@ -9,7 +9,7 @@ test('surfaces pre-run project diagnostics for Tailwind, missing deps, Sass, and
   page
 }) => {
   await page.goto('/')
-  await expect(page.getByText('示例文件')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
 
   const archive = Buffer.from(
     zipSync({
