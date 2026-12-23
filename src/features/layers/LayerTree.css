@@ -1,5 +1,5 @@
 .layerTools {
-  padding: 6px 10px 9px;
+  padding: 8px 8px 8px;
 }
 .layerTools .treeHead,
 .layerTools .layerSearch,
@@ -7,40 +7,49 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .layerTools .treeHead {
-  color: #71778c;
+  color: var(--muted);
   margin-bottom: 6px;
 }
 .layerTools .treeHead button {
   padding: 0 6px;
   gap: 3px;
-  font-weight: 550;
+  min-height: 24px;
+  font-weight: 500;
+  font-size: 11.5px;
   transition:
-    background 0.16s var(--ease-ui),
-    color 0.16s var(--ease-ui),
+    background 0.14s var(--ease-ui),
+    color 0.14s var(--ease-ui),
     transform 0.12s var(--ease-ui);
 }
 .layerTools .treeHead button:active {
   transform: scale(0.97);
 }
 .layerTools .treeHead strong {
-  padding-left: 5px;
+  padding-left: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
 }
 .layerTools .treeHead button[aria-pressed='true'] {
-  color: var(--purple);
-  background: var(--tint);
+  color: var(--ink);
+  background: var(--wash);
+  font-weight: 600;
 }
 .layerTools .treeHead small {
   margin-right: auto;
+  font-size: 10.5px;
+  color: var(--muted);
 }
 .layerTools .layerSearch {
   padding: 0 8px;
   background: var(--wash);
   border: 1px solid transparent;
   border-radius: 6px;
-  color: #787e91;
+  color: var(--muted);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
 .layerTools .layerSearch:hover {
   border-color: var(--line-strong);
@@ -48,10 +57,10 @@
 .layerTools .layerSearch:focus-within {
   border-color: var(--purple);
   background: white;
-  box-shadow: 0 0 0 2px rgba(99, 91, 255, 0.14);
+  box-shadow: 0 0 0 2px rgba(13, 153, 255, 0.15);
 }
 .layerTools .layerSearch input {
-  height: 28px;
+  height: 26px;
   flex: 1;
   outline: 0;
   font-size: 11.5px;
@@ -82,20 +91,21 @@
   border-radius: 6px;
   padding-right: 6px;
   cursor: pointer;
-  color: #3f4354;
-  font-size: 12px;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
 }
 .outlineList .treeRow:hover,
 .outlineList .linked {
-  background: #f3f1ff;
+  background: var(--wash);
+  color: var(--ink);
 }
 .outlineList .treeRow.selected {
-  background: #ede9ff;
-  color: #5939cf;
+  background: var(--tint);
+  color: var(--tint-ink);
   font-weight: 600;
 }
 .outlineList .treeRow:focus-visible {
-  outline: 1px solid var(--purple);
+  outline: 1.5px solid var(--purple);
   outline-offset: -1px;
 }
 .outlineList .treeRow span,
@@ -107,21 +117,26 @@
 .outlineList .treeRow small {
   margin-left: auto;
   max-width: 40%;
-  color: #8186a0;
+  color: var(--muted);
   font-size: 10px;
 }
 .outlineList .treeRow svg,
 .layerTools .layerSearch svg,
 .layerTools .treeHead svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 .outlineList .treeRow svg {
-  color: #7e859c;
+  color: #8c8c96;
 }
-.outlineList .treeRow .diamond,
+.outlineList .treeRow .diamond {
+  color: var(--component);
+}
 .outlineList .selected svg {
   color: var(--purple);
+}
+.outlineList .selected .diamond {
+  color: var(--component);
 }
 .outlineList .disclose,
 .outlineList .treeRow i {

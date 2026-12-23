@@ -1,28 +1,52 @@
 :root {
-  --ink: #1e202b;
-  --muted: #6e7387;
-  --line: #e5e7ee;
-  --line-strong: #d5d9e4;
-  --wash: #f5f6f9;
-  --canvas: #f4f5f7;
+  --ink: #1e1e1e;
+  --ink-secondary: #4a4a4f;
+  --muted: #76767e;
+  --line: #e6e6e9;
+  --line-strong: #d4d4d9;
+  --wash: #f3f3f5;
+  --wash-hover: #ebebee;
+  --canvas: #e8eaef;
   --surface: #ffffff;
-  --purple: #635bff;
-  --purple-hover: #5248e5;
-  --tint: #f0efff;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(15, 23, 42, 0.05);
+  --purple: #0d99ff;
+  --purple-hover: #007be5;
+  --component: #9747ff;
+  --tint: #e5f4ff;
+  --tint-ink: #0066cc;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.06);
   --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
   color: var(--ink);
   font:
     12px/1.4 'Inter Variable',
     -apple-system,
+    BlinkMacSystemFont,
     'PingFang SC',
     'Microsoft YaHei',
     sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.16) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
 }
 body,
 main {
@@ -68,7 +92,7 @@ button {
     box-shadow 0.14s ease;
 }
 button:hover {
-  background: #1319330c;
+  background: rgba(0, 0, 0, 0.055);
 }
 button:disabled {
   opacity: 0.35;
@@ -83,8 +107,8 @@ textarea:focus-visible {
   outline-offset: -1px;
 }
 svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   stroke-width: 1.75;
   flex-shrink: 0;
   vertical-align: middle;
@@ -108,20 +132,29 @@ footer,
 header {
   height: 46px;
   flex: none;
-  padding: 0 12px;
-  gap: 12px;
+  padding: 0 10px;
+  gap: 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   position: relative;
 }
 .brand {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 650;
-  letter-spacing: -0.4px;
-  gap: 7px;
+  letter-spacing: -0.3px;
+  gap: 6px;
+  padding: 0 6px;
+  min-height: 28px;
+  border-radius: 6px;
 }
 .brand img {
-  width: 24px;
+  width: 20px;
+  height: 20px;
+}
+.brand svg {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
 }
 .projectLabel input:hover,
 .name:hover {
@@ -129,7 +162,7 @@ header {
 }
 .fileActions {
   margin-left: auto;
-  gap: 6px;
+  gap: 4px;
 }
 .primary,
 .outline {
@@ -137,13 +170,14 @@ header {
   padding: 0 10px;
   font-weight: 500;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .primary,
 .toolbar .active,
 .toolbar .active:hover {
   color: white;
   background: var(--purple);
+  box-shadow: 0 1px 2px rgba(13, 153, 255, 0.25);
 }
 .primary:hover {
   background: var(--purple-hover);
@@ -152,11 +186,24 @@ header {
 .actions button {
   border: 1px solid var(--line-strong);
   background: var(--surface);
+  color: var(--ink-secondary);
 }
 .outline:hover,
 .actions button:hover {
-  border-color: #c5cbd9;
-  background: #fafbfe;
+  border-color: #c2c2ca;
+  background: var(--wash);
+  color: var(--ink);
+}
+.fileActions .outline {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  padding: 0 8px;
+}
+.fileActions .outline:hover {
+  border-color: transparent;
+  background: var(--wash);
+  color: var(--ink);
 }
 .workspace {
   display: flex;
@@ -223,17 +270,17 @@ nav {
 }
 .layer {
   border-radius: 6px;
-  font-size: 12.5px;
-  height: 34px;
+  font-size: 12px;
+  height: 28px;
   margin: 1px 0;
-  color: #464957;
+  color: var(--ink-secondary);
 }
 .layer:hover {
   background: var(--wash);
 }
 .layer.selected {
   background: var(--tint);
-  color: #5c3ad5;
+  color: var(--tint-ink);
   font-weight: 550;
 }
 .layer button {
@@ -665,21 +712,23 @@ kbd {
   }
 }
 .mainHead {
-  height: 62px;
-  gap: 16px;
+  height: 46px;
+  gap: 10px;
 }
 .projectLabel {
   border-left: 1px solid var(--line);
-  padding-left: 12px;
-  max-width: 17vw;
+  padding-left: 10px;
+  max-width: 16vw;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-weight: 550;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--ink-secondary);
 }
 .projectLabel input {
-  padding: 6px;
+  padding: 4px 6px;
   width: 100%;
   border-radius: 6px;
   text-overflow: ellipsis;
@@ -695,29 +744,36 @@ kbd {
   gap: 2px;
   border-radius: 8px;
   background: var(--wash);
-  border: 1px solid #eceef4;
+  border: 1px solid var(--line);
 }
 .modebar button {
-  padding: 0 11px;
-  color: #5f6478;
+  padding: 0 10px;
+  color: var(--muted);
   font-weight: 500;
-  min-height: 26px;
-  font-size: 12px;
+  min-height: 24px;
+  font-size: 11.5px;
   border-radius: 6px;
   transition:
-    background 0.18s var(--ease-ui),
-    color 0.18s var(--ease-ui),
-    box-shadow 0.18s var(--ease-ui),
+    background 0.16s var(--ease-ui),
+    color 0.16s var(--ease-ui),
+    box-shadow 0.16s var(--ease-ui),
     transform 0.12s var(--ease-ui);
+}
+.modebar button:hover {
+  color: var(--ink);
+  background: rgba(0, 0, 0, 0.03);
 }
 .modebar button:active {
   transform: scale(0.97);
 }
 .modebar button[aria-pressed='true'] {
-  color: var(--purple);
-  background: #fff;
+  color: var(--ink);
+  background: #ffffff;
   box-shadow: var(--shadow-sm);
   font-weight: 600;
+}
+.modebar button[aria-pressed='true'] svg {
+  color: var(--purple);
 }
 .fileActions .primary svg {
   fill: currentColor;
@@ -872,32 +928,58 @@ kbd {
   min-height: 36px;
 }
 .projectHub {
-  width: min(560px, 94vw);
+  width: min(540px, 94vw);
   max-height: 84vh;
-  border: 0;
-  border-radius: 16px;
-  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px 22px;
   color: inherit;
+  box-shadow: var(--shadow-lg);
 }
 .projectHub::backdrop {
-  background: #18133352;
+  background: rgba(15, 18, 28, 0.36);
+  backdrop-filter: blur(4px);
 }
 .hubHead,
 .recentItem,
 .hubActions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .hubHead {
-  font-size: 19px;
+  font-size: 15px;
+  font-weight: 600;
   justify-content: space-between;
 }
 .hubActions {
   flex-wrap: wrap;
 }
+.projectHub input {
+  height: 30px;
+  padding: 0 9px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.projectHub input:focus {
+  border-color: var(--purple);
+  background: #fff;
+  box-shadow: 0 0 0 2px rgba(13, 153, 255, 0.16);
+}
+.projectHub code {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--wash);
+  font-size: 11px;
+  color: var(--ink);
+}
 .projectHub h4 {
-  margin: 24px 0 10px;
+  margin: 18px 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
 }
 .projectHub p,
 .recentItem small {
@@ -961,14 +1043,14 @@ kbd {
 }
 .welcomeCard {
   pointer-events: auto;
-  max-width: 520px;
+  max-width: 480px;
   width: 100%;
   padding: 28px 28px 24px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(12px);
-  border: 1px solid #e3e6f0;
-  box-shadow: 0 14px 40px rgba(24, 28, 46, 0.08);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lg);
   text-align: center;
   display: grid;
   gap: 12px;
@@ -976,16 +1058,17 @@ kbd {
 }
 .welcomeCard h2 {
   margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-  color: #1c1f2b;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+  color: var(--ink);
 }
 .welcomeCard p {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: #5b6175;
-  max-width: 420px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+  max-width: 400px;
 }
 .welcomeActions {
   display: flex;
@@ -998,15 +1081,16 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 13px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  padding: 0 14px;
+  min-height: 32px;
+  border-radius: 7px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 .welcomeActions button svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 .welcomeDemos {
   display: flex;
@@ -1014,21 +1098,22 @@ kbd {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 6px;
   font-size: 11.5px;
-  color: #7c8296;
+  color: var(--muted);
 }
 .welcomeDemos button {
-  border: 1px solid #e2e5ef;
-  background: #f8f9fc;
-  color: #3f4456;
+  border: 1px solid var(--line);
+  background: var(--wash);
+  color: var(--ink-secondary);
   border-radius: 999px;
-  padding: 3px 10px;
-  font-size: 11.5px;
+  min-height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
   cursor: pointer;
 }
 .welcomeDemos button:hover {
-  border-color: #6849e8;
-  color: #4f35c2;
-  background: #f3efff;
+  border-color: var(--purple);
+  color: var(--tint-ink);
+  background: var(--tint);
 }
