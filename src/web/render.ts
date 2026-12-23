@@ -63,16 +63,27 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
   const layers: Layer[] = []
   const missing = new Set<string>()
   const used = new Set<string>()
+  const rootPrefix = project.vue?.root ?? project.react?.root ?? ''
   function resolve(raw: string, base: string) {
     if (!raw || raw.startsWith('#') || /^data:/i.test(raw)) return raw
+    const stripped = raw.split(/[?#]/)[0]
+    if (!stripped) return ''
     try {
       const url = new URL(
-        raw,
+        stripped,
         'https://local.invalid/' + base.split('/').map(encodeURIComponent).join('/')
       )
       if (url.origin === 'https://local.invalid') {
         const name = decodeURIComponent(url.pathname.slice(1))
-        if (sources.has(name) || urls.has(name)) return name
+        const candidates = [
+          name,
+          rootPrefix ? rootPrefix + name : '',
+          rootPrefix ? rootPrefix + 'public/' + name : '',
+          'public/' + name
+        ].filter(Boolean)
+        for (const cand of candidates) {
+          if (sources.has(cand) || urls.has(cand)) return cand
+        }
       }
     } catch {
       /* Report unresolved references in the status bar. */
@@ -188,6 +199,11 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
           if (!snapshot) a.value = css(styles.annotate(a.value, path, 0, true), path)
           else if (target?.inline && !target.bound)
             a.value = css(styles.annotate(target.inline.css, target.path!, 0, true), target.path!)
+          else if (/url\(/i.test(a.value))
+            a.value = a.value.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (_, __, ref: string) => {
+              const url = asset(ref, target?.path ?? path)
+              return url ? 'url("' + url.replaceAll('"', '%22') + '")' : 'none'
+            })
         }
       }
       node.attrs = node.attrs.filter(
