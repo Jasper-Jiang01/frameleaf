@@ -245,7 +245,7 @@ function append(text: string, end: number, decl: string, inline = false) {
   const space = multiline ? '\n' + indent + (line.endsWith('{') ? '  ' : '') : before ? ' ' : ''
   return { from: at, to: at, insert: semi + space + decl }
 }
-function escapeAttribute(s: string) {
+export function escapeAttribute(s: string) {
   return s.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
 }
 export function stylePatch(
@@ -309,7 +309,7 @@ export function stylePatch(
 
 // Update or insert multiple declarations inside an HTML/Vue inline `style="..."` string
 // using PostCSS so existing declarations are replaced in-place with zero duplicates.
-function mergeInlineCss(origCss: string, updates: [Property, string][]): string {
+export function mergeInlineCss(origCss: string, updates: [Property, string][]): string {
   let ast: ReturnType<typeof postcss.parse>
   try {
     ast = postcss.parse(origCss, { from: undefined })

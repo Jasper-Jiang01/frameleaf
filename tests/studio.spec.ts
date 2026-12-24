@@ -275,3 +275,59 @@ test('editing in code mode syncs immediately on returning to design mode and all
   await widthInput.press('Enter')
   await expect(box).toHaveCSS('width', '240px')
 })
+
+test('static design mode keeps iframe untouched across edits and auto-writes net diff on switching to code mode', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  const html = `<!doctype html><style>#card{width:140px;height:80px;border-radius:8px;background:#2563eb;color:#fff;}</style><div id="card">Initial</div>`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
+
+  const card = page.frameLocator('.livePaper iframe').locator('#card')
+  await expect(card).toBeVisible()
+
+  // Stamp a marker on the static iframe window to prove ZERO iframe reloads occur during visual edits.
+  await card.evaluate(() => {
+    ;(window as unknown as { __staticStamp?: string }).__staticStamp = 'alive-1'
+  })
+
+  await card.click()
+  const widthInput = page.locator('[data-property="width"]')
+  await widthInput.fill('180')
+  await widthInput.press('Enter')
+  await widthInput.fill('220')
+  await widthInput.press('Enter')
+  await expect(card).toHaveCSS('width', '220px')
+
+  const textInput = page.locator('.property').getByLabel('文本内容')
+  await textInput.fill('Final Title')
+  await textInput.press('Enter')
+  await expect(card).toHaveText('Final Title')
+
+  // Verify static iframe was NEVER reloaded across multiple style + text edits!
+  const stamp = await card.evaluate(
+    () => (window as unknown as { __staticStamp?: string }).__staticStamp
+  )
+  expect(stamp).toBe('alive-1')
+
+  // Switch to Code mode -> automatically compiles net diff into source code.
+  await mode(page, '代码').click()
+  await expect(page.locator('.cm-content')).toContainText('width:220px')
+  await expect(page.locator('.cm-content')).toContainText('>Final Title<')
+
+  // Switch to Split mode -> canvas edits stay deferred until clicking "同步到代码".
+  await mode(page, '分屏').click()
+  await expect(card).toHaveCSS('width', '220px')
+  await card.click()
+  const radiusInput = page.locator('[data-property="border-radius"]')
+  await radiusInput.fill('24')
+  await radiusInput.press('Enter')
+  await expect(card).toHaveCSS('border-radius', '24px')
+  await expect(page.locator('.cm-content')).toContainText('border-radius:8px')
+  await page.getByRole('button', { name: '同步到代码' }).click()
+  await expect(page.locator('.cm-content')).toContainText('border-radius:24px')
+})

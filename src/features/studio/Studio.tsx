@@ -68,16 +68,26 @@ import {
   type Row
 } from '../../web/layers'
 import {
-  applyStyleEdits,
-  applyStylePair,
   normalize,
   readStyles,
   stylePatch,
   type Fields,
   type Property,
-  type Scope,
-  type Patch
+  type Scope
 } from '../../web/styleSource'
+import {
+  applyDraftToStaticDom,
+  coalesceDraftAction,
+  compileDraftActions,
+  countDraftTouchedFiles,
+  createDraftDomCache,
+  overlayDraftFields,
+  overlayDraftText,
+  readUntouchedStyles,
+  restoreStaticDom,
+  type DraftAction,
+  type DraftStyleEdit
+} from '../../web/visualDraft'
 import {
   filename,
   importProject,
@@ -143,6 +153,7 @@ export interface StudioHandle {
   compare: () => void
   showFiles: (tab: 'files' | 'assets' | 'layers') => void
   openChanges: () => void
+  flushDraft: (refreshAfter?: boolean) => boolean
 }
 
 const devices = [
@@ -165,6 +176,7 @@ export const Studio = forwardRef<
     dirHandle?: FsDirectoryHandle
     onBindDir?: (dir: FsDirectoryHandle) => void
     onTouch: () => void
+    onPendingChange?: (count: number) => void
     onNotice: (message: string) => void
     onFolder: () => void
     onExport: () => void
@@ -183,6 +195,7 @@ export const Studio = forwardRef<
     dirHandle,
     onBindDir,
     onTouch,
+    onPendingChange,
     onNotice,
     onFolder,
     onExport,
@@ -514,7 +527,46 @@ export const Studio = forwardRef<
     transform: `scale(${zoom})`
   }
 
-  const index = useMemo(() => indexLayers(frame.layers), [frame.layers])
+  const baseIndex = useMemo(() => indexLayers(frame.layers), [frame.layers])
+  const baseIndexRef = useRef(baseIndex)
+  baseIndexRef.current = baseIndex
+
+  const [draftPast, setDraftPast] = useState<DraftAction[]>([])
+  const [draftFuture, setDraftFuture] = useState<DraftAction[]>([])
+  const draftPastRef = useRef(draftPast)
+  draftPastRef.current = draftPast
+  const draftFutureRef = useRef(draftFuture)
+  draftFutureRef.current = draftFuture
+  const draftCacheRef = useRef(createDraftDomCache())
+  const flushDraftRef = useRef<(refreshAfter?: boolean) => boolean>(() => false)
+
+  const index = useMemo(() => {
+    if (!draftPast.some((a) => a.kind === 'text')) return baseIndex
+    const overlaid = frame.layers.map((l) => {
+      const txt = overlayDraftText(l, draftPast)
+      if (txt === undefined || !l.text) return l
+      return {
+        ...l,
+        text: { ...l.text, value: txt },
+        caption: txt.trim().replace(/\s+/g, ' ').slice(0, 80) || l.caption
+      }
+    })
+    return indexLayers(overlaid)
+  }, [baseIndex, draftPast, frame.layers])
+
+  const effectiveChanged = useMemo(() => {
+    const paths = new Set(project.sources.filter((f) => f.text !== f.original).map((f) => f.path))
+    if (draftPast.length > 0) {
+      for (const p of countDraftTouchedFiles(project, baseIndex, draftPast)) {
+        paths.add(p)
+      }
+    }
+    return paths.size
+  }, [baseIndex, changed, draftPast, project])
+
+  useEffect(() => {
+    onPendingChange?.(effectiveChanged)
+  }, [effectiveChanged, onPendingChange])
   const selectedRow = index.elements.get(selection)
   const layer = selectedRow?.layer
   const layerRef = useRef(layer)
@@ -603,7 +655,21 @@ export const Studio = forwardRef<
     setBounds(nextBounds)
     let currentFields = fieldsRef.current
     if (!restoreRef.current) {
-      currentFields = readStyles(target, frameRef.current.styles, project)
+      const doc = target.ownerDocument
+      const selId = selectionRef.current
+      const base =
+        readUntouchedStyles(
+          doc,
+          selId,
+          frameRef.current.styles,
+          project,
+          draftCacheRef.current
+        ) ?? readStyles(target, frameRef.current.styles, project)
+      const curBaseLayer = baseIndexRef.current.elements.get(selId)?.layer
+      currentFields =
+        curBaseLayer && draftPastRef.current.length > 0
+          ? overlayDraftFields(base, target, curBaseLayer, draftPastRef.current)
+          : base
       fieldsRef.current = currentFields
       setFields(currentFields)
     }
@@ -679,6 +745,11 @@ export const Studio = forwardRef<
       const page = buildPage(project, urlsRef.current, snapshot)
       if (page.srcdoc !== frameRef.current.srcdoc) {
         cancelPreview()
+        draftPastRef.current = []
+        draftFutureRef.current = []
+        draftCacheRef.current = createDraftDomCache()
+        setDraftPast([])
+        setDraftFuture([])
         const win = iframeRef.current?.contentWindow
         if (win && readyRef.current) {
           scrollPositionRef.current = { x: win.scrollX, y: win.scrollY }
@@ -812,6 +883,7 @@ export const Studio = forwardRef<
       project.active = path
       bump()
       if (!app && isHtml(path) && path !== project.entry) {
+        flushDraftRef.current(false)
         project.entry = path
         selectionRef.current = '0'
         setSelection('0')
@@ -933,8 +1005,20 @@ export const Studio = forwardRef<
   }, [])
 
   useEffect(() => {
+    const doc = iframeRef.current?.contentDocument
+    if (readyRef.current && doc) {
+      if (draftPastRef.current.length > 0) {
+        applyDraftToStaticDom(doc, baseIndexRef.current, draftPastRef.current, draftCacheRef.current)
+      } else {
+        restoreStaticDom(doc, draftCacheRef.current)
+      }
+    }
     requestAnimationFrame(measure)
-  }, [project.width, project.height, size.width, size.height, zoom, mode, inspecting, measure])
+  }, [project.width, project.height, measure])
+
+  useEffect(() => {
+    requestAnimationFrame(measure)
+  }, [size.width, size.height, zoom, mode, inspecting, measure])
 
   useEffect(() => {
     if (!canvas) return
@@ -976,7 +1060,135 @@ export const Studio = forwardRef<
     setLeft(true)
   }, [])
 
+  const pushDraftAction = useCallback(
+    (action: DraftAction) => {
+      const doc = iframeRef.current?.contentDocument
+      if (!doc) return
+      const nextPast = coalesceDraftAction(draftPastRef.current, action)
+      draftPastRef.current = nextPast
+      draftFutureRef.current = []
+      setDraftPast(nextPast)
+      setDraftFuture([])
+      applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
+      measure()
+    },
+    [measure]
+  )
+
+  const flushDraft = useCallback(
+    (refreshAfter = true): boolean => {
+      const actions = draftPastRef.current
+      const undone = draftFutureRef.current
+      if (!actions.length && !undone.length) return false
+      cancelPreview()
+      const doc = iframeRef.current?.contentDocument
+      if (doc) restoreStaticDom(doc, draftCacheRef.current)
+      let pastUpdates: ReturnType<typeof compileDraftActions> = []
+      let allUpdates: ReturnType<typeof compileDraftActions> = []
+      try {
+        pastUpdates = actions.length
+          ? compileDraftActions(project, baseIndexRef.current, actions)
+          : []
+        allUpdates = undone.length
+          ? compileDraftActions(project, baseIndexRef.current, [
+              ...actions,
+              ...[...undone].reverse()
+            ])
+          : []
+      } catch (err) {
+        onNotice((err as Error).message)
+        if (doc && actions.length) {
+          applyDraftToStaticDom(doc, baseIndexRef.current, actions, draftCacheRef.current)
+        }
+        return false
+      }
+
+      draftPastRef.current = []
+      draftFutureRef.current = []
+      draftCacheRef.current = createDraftDomCache()
+      setDraftPast([])
+      setDraftFuture([])
+
+      if (pastUpdates.length > 0) {
+        const batchId = pastUpdates.length > 1 ? ++batchSeqRef.current : undefined
+        for (const u of pastUpdates) {
+          const file = project.sources.find((f) => f.path === u.path)
+          if (!file) continue
+          const note: EditNote =
+            u.notes.length === 1
+              ? u.notes[0]
+              : {
+                  target: u.notes[0].target,
+                  label: `${u.notes.length} 项属性`,
+                  before: u.notes[0].before,
+                  after: u.notes[u.notes.length - 1].after
+                }
+          rawWrite(file, u.text, note, batchId)
+        }
+      }
+
+      if (allUpdates.length > 0) {
+        const futureDeltas = allUpdates.filter((u) => {
+          const file = project.sources.find((f) => f.path === u.path)
+          return !!file && file.text !== u.text
+        })
+        if (futureDeltas.length > 0) {
+          const fBatch = futureDeltas.length > 1 ? ++batchSeqRef.current : undefined
+          for (const u of futureDeltas) {
+            const file = project.sources.find((f) => f.path === u.path)!
+            const note: EditNote =
+              u.notes.length === 1
+                ? u.notes[0]
+                : {
+                    target: u.notes[0].target,
+                    label: `${u.notes.length} 项属性`,
+                    before: u.notes[0].before,
+                    after: u.notes[u.notes.length - 1].after
+                  }
+            rawWrite(file, u.text, note, fBatch)
+          }
+          step(false)
+        }
+      }
+
+      if (pastUpdates.length > 0 || allUpdates.length > 0) {
+        bump()
+      }
+
+      if (pastUpdates.length > 0) {
+        const primary = pastUpdates[0]
+        openFile(primary.path)
+        if (primary.highlightRange) {
+          const { from, to } = primary.highlightRange
+          requestAnimationFrame(() => highlight(from, to))
+        }
+        if (refreshAfter && canvasRef.current) {
+          refresh()
+        } else {
+          dirtyWhileHiddenRef.current = true
+        }
+        return true
+      }
+      return false
+    },
+    [bump, cancelPreview, highlight, onNotice, openFile, project, rawWrite, refresh, step]
+  )
+  flushDraftRef.current = flushDraft
+
+  useEffect(() => {
+    const onPageHide = () => {
+      flushDraftRef.current(false)
+    }
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('beforeunload', onPageHide)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('beforeunload', onPageHide)
+    }
+  }, [])
+
   const saveFile = useCallback(() => {
+    flushDraftRef.current(true)
     const currentFile =
       project.sources.find((f) => f.path === project.active) ?? project.sources[0]!
     download(filename(project.active), strToU8(currentFile.text))
@@ -985,6 +1197,36 @@ export const Studio = forwardRef<
   const history = useCallback(
     (redo = false) => {
       cancelPreview()
+      if (!redo && draftPastRef.current.length > 0) {
+        const doc = iframeRef.current?.contentDocument
+        const popped = draftPastRef.current[draftPastRef.current.length - 1]
+        const nextPast = draftPastRef.current.slice(0, -1)
+        const nextFuture = [...draftFutureRef.current, popped]
+        draftPastRef.current = nextPast
+        draftFutureRef.current = nextFuture
+        setDraftPast(nextPast)
+        setDraftFuture(nextFuture)
+        if (doc) {
+          applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
+        }
+        measure()
+        return
+      }
+      if (redo && draftFutureRef.current.length > 0) {
+        const doc = iframeRef.current?.contentDocument
+        const popped = draftFutureRef.current[draftFutureRef.current.length - 1]
+        const nextFuture = draftFutureRef.current.slice(0, -1)
+        const nextPast = [...draftPastRef.current, popped]
+        draftPastRef.current = nextPast
+        draftFutureRef.current = nextFuture
+        setDraftPast(nextPast)
+        setDraftFuture(nextFuture)
+        if (doc) {
+          applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
+        }
+        measure()
+        return
+      }
       try {
         const range = step(redo)
         if (!range) return
@@ -996,7 +1238,7 @@ export const Studio = forwardRef<
         onNotice((err as Error).message)
       }
     },
-    [bump, cancelPreview, highlight, onNotice, openFile, refresh, step]
+    [bump, cancelPreview, highlight, measure, onNotice, openFile, project, refresh, step]
   )
 
   const structureOpRef = useRef<(action: 'duplicate' | 'delete' | 'up' | 'down') => void>(() => {})
@@ -1094,29 +1336,39 @@ export const Studio = forwardRef<
     ref,
     () => ({
       run() {
+        flushDraft(true)
         if (app && (!compiledRef.current || problemRef.current || buildingRef.current)) {
           onNotice('请先启用 ' + framework + ' 预览')
           return
         }
-        if (!app) refresh()
+        if (!app && dirtyWhileHiddenRef.current) {
+          dirtyWhileHiddenRef.current = false
+          refresh()
+        }
         setRunning(true)
       },
       compare() {
+        flushDraft(true)
         if (app && (!compiledRef.current || buildingRef.current || problemRef.current)) {
           onNotice('请先启用 ' + framework + ' 预览')
           return
         }
-        if (!app) refresh()
+        if (!app && dirtyWhileHiddenRef.current) {
+          dirtyWhileHiddenRef.current = false
+          refresh()
+        }
         onCompare(frameRef.current.srcdoc)
       },
       showFiles,
       openChanges() {
+        flushDraft(true)
         setExcludedEdits(new Set())
         setSummary(visualRef.current)
         setChangesOpen(true)
-      }
+      },
+      flushDraft
     }),
-    [app, framework, onCompare, onNotice, refresh, showFiles]
+    [app, flushDraft, framework, onCompare, onNotice, refresh, showFiles]
   )
 
   function loaded() {
@@ -1139,49 +1391,44 @@ export const Studio = forwardRef<
     void doc.fonts.ready.then(measure)
   }
 
-  function applyPatch(patch: Patch, note: EditNote): boolean {
-    const { path, from, to, insert } = patch
-    const file = project.sources.find((f) => f.path === path)
-    if (
-      !readyRef.current ||
-      buildingRef.current ||
-      problemRef.current ||
-      !file ||
-      file.text !== frameRef.current.sources.get(file.path)
-    ) {
-      onNotice('正在刷新预览，请稍后再试')
-      return false
-    }
-    if (from < 0 || to < from || to > file.text.length) {
-      onNotice('源码位置已变化，请重新选中元素')
-      return false
-    }
-    write(file, file.text.slice(0, from) + insert + file.text.slice(to), note)
-    openFile(path)
-    refresh()
-    requestAnimationFrame(() => highlight(from, from + insert.length))
-    return true
-  }
-
   function changeStyle(name: Property, value: string, scope: Scope) {
     const curLayer = layerRef.current
     const curFields = fieldsRef.current
-    if (!curLayer || !curFields) return
+    const doc = iframeRef.current?.contentDocument
+    if (!curLayer || !curFields || !doc || !readyRef.current || buildingRef.current || problemRef.current)
+      return
     if (scope === 'isolate' && (curLayer.instances ?? 1) > 1) {
       onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或独立样式区分。')
       return
     }
-    const field = curFields[name]
-    if (curLayer.bound && currentNode()?.style.getPropertyValue(name)) {
+    const origInline = draftCacheRef.current.origStyles.has(curLayer.id)
+      ? (draftCacheRef.current.origStyles.get(curLayer.id) ?? '')
+      : (currentNode()?.getAttribute('style') ?? '')
+    const boundProp = new RegExp(`(?:^|;)\\s*${name}\\s*:`, 'i').test(origInline)
+    if (curLayer.bound && boundProp) {
       onNotice('此属性由动态样式控制，请在模板或脚本中修改绑定')
       return
     }
+    const baseLayer = baseIndexRef.current.elements.get(curLayer.id)?.layer ?? curLayer
+    const baseFields =
+      readUntouchedStyles(
+        doc,
+        curLayer.id,
+        frameRef.current.styles,
+        project,
+        draftCacheRef.current
+      ) ?? curFields
+    const baseField = baseFields[name]
     try {
-      applyPatch(stylePatch(project, curLayer, name, value, field, scope), {
-        target: layerTitle(curLayer),
-        label: propertyLabel(name),
-        before: field.css || field.computed,
-        after: value
+      // Dry-run validate against baseline source offsets so errors surface immediately
+      stylePatch(project, baseLayer, name, value, baseField, scope)
+      pushDraftAction({
+        kind: 'style',
+        layerId: curLayer.id,
+        templateId: templateKey(baseLayer),
+        scope,
+        edits: [{ prop: name, value, field: baseField }],
+        label: propertyLabel(name)
       })
     } catch (e) {
       onNotice((e as Error).message)
@@ -1189,32 +1436,28 @@ export const Studio = forwardRef<
   }
 
   function changeText(value: string, explicitItem?: Layer): boolean {
-    const item = explicitItem ?? layerRef.current
-    const text = item?.text
-    if (!item || !text || value === text.value) return false
-    if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
+    const rawItem = explicitItem ?? layerRef.current
+    if (!rawItem || !readyRef.current || buildingRef.current || problemRef.current) return false
+    const baseLayer = baseIndexRef.current.elements.get(rawItem.id)?.layer ?? rawItem
+    if (!baseLayer.text) return false
+    const currentVal = overlayDraftText(baseLayer, draftPastRef.current) ?? baseLayer.text.value
+    if (value === currentVal) return false
+    if (activeScopeRef.current === 'isolate' && (baseLayer.instances ?? 1) > 1) {
       onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或条件逻辑区分。')
       return false
     }
-    return applyPatch(
-      {
-        path: item.path ?? project.entry,
-        from: text.from,
-        to: text.to,
-        insert: value
-          .replaceAll('&', '&amp;')
-          .replaceAll('<', '&lt;')
-          .replaceAll('>', '&gt;')
-          .replaceAll('{{', project.vue ? '&#123;&#123;' : '{{')
-          .replaceAll('{', project.react ? '&#123;' : '{')
-          .replaceAll('}', project.react ? '&#125;' : '}')
-      },
-      { target: layerTitle(item), label: '文本', before: text.value, after: value }
-    )
+    pushDraftAction({
+      kind: 'text',
+      layerId: baseLayer.id,
+      templateId: templateKey(baseLayer),
+      value
+    })
+    return true
   }
   changeTextRef.current = changeText
 
   function locate(name?: Property) {
+    flushDraft(true)
     if (visual) onMode('split')
     const item = layerRef.current
     if (!item) return
@@ -1299,49 +1542,46 @@ export const Studio = forwardRef<
       return
     }
     const doc = iframeRef.current?.contentDocument
-    const freshFields = doc?.defaultView
-      ? readStyles(st.el, frameRef.current.styles, project)
-      : fieldsRef.current
-    if (!freshFields) {
+    if (!doc?.defaultView) {
       measure()
       return
     }
-    const edits: [Property, string][] = []
-    if (st.basePos === 'static') edits.push(['position', 'relative'])
+    const baseFields = readUntouchedStyles(
+      doc,
+      item.id,
+      frameRef.current.styles,
+      project,
+      draftCacheRef.current
+    )
+    if (!baseFields) {
+      measure()
+      return
+    }
+    const rawPairs: [Property, string][] = []
+    if (st.basePos === 'static') rawPairs.push(['position', 'relative'])
     const nextLeft = Math.round(st.baseLeft + dx)
     const nextTop = Math.round(st.baseTop + dy)
-    if (dx !== 0 || st.hadStaticLeft) edits.push(['left', nextLeft + 'px'])
-    if (dy !== 0 || st.hadStaticTop) edits.push(['top', nextTop + 'px'])
-    if (!edits.length) {
+    if (dx !== 0 || st.hadStaticLeft) rawPairs.push(['left', nextLeft + 'px'])
+    if (dy !== 0 || st.hadStaticTop) rawPairs.push(['top', nextTop + 'px'])
+    if (!rawPairs.length) {
       measure()
       return
     }
+    const baseLayer = baseIndexRef.current.elements.get(item.id)?.layer ?? item
     try {
-      const updates = applyStyleEdits(project, item, edits, freshFields, activeScopeRef.current)
-      if (!updates.length) {
-        onNotice('无法移动此元素，已取消本次拖拽')
-        measure()
-        return
-      }
-      const batchId = updates.length > 1 ? ++batchSeqRef.current : undefined
-      for (let i = 0; i < updates.length; i++) {
-        const u = updates[i]
-        const file = project.sources.find((f) => f.path === u.path)
-        if (!file) continue
-        write(
-          file,
-          u.text,
-          {
-            target: layerTitle(item),
-            label: '位置',
-            before: `${Math.round(st.baseLeft)}px, ${Math.round(st.baseTop)}px`,
-            after: `${nextLeft}px, ${nextTop}px`
-          },
-          batchId
-        )
-      }
-      openFile(updates[0].path)
-      refresh()
+      const edits: DraftStyleEdit[] = rawPairs.map(([prop, val]) => {
+        const field = baseFields[prop]
+        stylePatch(project, baseLayer, prop, val, field, activeScopeRef.current)
+        return { prop, value: val, field }
+      })
+      pushDraftAction({
+        kind: 'style',
+        layerId: item.id,
+        templateId: templateKey(baseLayer),
+        scope: activeScopeRef.current,
+        edits,
+        label: '位置'
+      })
     } catch (err) {
       onNotice((err as Error).message)
       measure()
@@ -1408,42 +1648,30 @@ export const Studio = forwardRef<
       return
     }
     try {
-      const updates = applyStylePair(
-        project,
-        curLayer,
-        edits[0],
-        edits[1],
-        curFields,
-        activeScopeRef.current
-      )
-      if (!updates.length) {
-        onNotice('无法同时修改宽和高，已取消本次拖拽')
-        return
-      }
-      const batchId = updates.length > 1 ? ++batchSeqRef.current : undefined
-      for (let i = 0; i < updates.length; i++) {
-        const u = updates[i]
-        const file = project.sources.find((f) => f.path === u.path)
-        if (!file) continue
-        write(
-          file,
-          u.text,
-          {
-            target: layerTitle(curLayer),
-            label: updates.length === 1 ? '尺寸' : propertyLabel(edits[i][0]),
-            before:
-              updates.length === 1
-                ? Math.round(boundsRef.current?.width ?? 0) +
-                  '×' +
-                  Math.round(boundsRef.current?.height ?? 0)
-                : curFields[edits[i][0]].css || curFields[edits[i][0]].computed,
-            after: updates.length === 1 ? edits[0][1] + ' × ' + edits[1][1] : edits[i][1]
-          },
-          batchId
-        )
-      }
-      openFile(updates[0].path)
-      refresh()
+      const doc = iframeRef.current?.contentDocument
+      if (!doc) return
+      const baseLayer = baseIndexRef.current.elements.get(curLayer.id)?.layer ?? curLayer
+      const baseFields =
+        readUntouchedStyles(
+          doc,
+          curLayer.id,
+          frameRef.current.styles,
+          project,
+          draftCacheRef.current
+        ) ?? curFields
+      const draftEdits: DraftStyleEdit[] = edits.map(([prop, val]) => {
+        const field = baseFields[prop]
+        stylePatch(project, baseLayer, prop, val, field, activeScopeRef.current)
+        return { prop, value: val, field }
+      })
+      pushDraftAction({
+        kind: 'style',
+        layerId: curLayer.id,
+        templateId: templateKey(baseLayer),
+        scope: activeScopeRef.current,
+        edits: draftEdits,
+        label: '尺寸'
+      })
     } catch (err) {
       onNotice((err as Error).message)
     }
@@ -1489,6 +1717,7 @@ export const Studio = forwardRef<
   }
 
   function structureOp(action: 'duplicate' | 'delete' | 'up' | 'down') {
+    flushDraft(false)
     const cur = layerRef.current
     if (!cur || !canEditStructure(cur)) return
     const targetPath = cur.path ?? project.entry
@@ -1658,12 +1887,14 @@ export const Studio = forwardRef<
   }
 
   function showChanges() {
+    flushDraft(true)
     setExcludedEdits(new Set())
     setSummary(visual)
     setChangesOpen(true)
   }
 
   function showFile(path: string) {
+    flushDraft(true)
     if (visual) onMode('split')
     openFile(path)
     setChangesOpen(false)
@@ -2142,10 +2373,18 @@ export const Studio = forwardRef<
               </button>
               {visual && (
                 <div className="visualHistory">
-                  <button title="撤销修改" disabled={!past.length} onClick={() => history()}>
+                  <button
+                    title="撤销修改"
+                    disabled={!past.length && !draftPast.length}
+                    onClick={() => history()}
+                  >
                     <Undo2 />
                   </button>
-                  <button title="重做修改" disabled={!future.length} onClick={() => history(true)}>
+                  <button
+                    title="重做修改"
+                    disabled={!future.length && !draftFuture.length}
+                    onClick={() => history(true)}
+                  >
                     <Redo2 />
                   </button>
                 </div>
@@ -2268,6 +2507,7 @@ export const Studio = forwardRef<
                   aria-label={(project.vue ? 'Vue' : 'React') + ' 预览入口'}
                   value={app.component}
                   onChange={(e) => {
+                    flushDraft(false)
                     app.component = e.target.value
                     bump()
                     if (trusted) previewApp()
@@ -2303,7 +2543,10 @@ export const Studio = forwardRef<
                   <button
                     disabled={!!problem || building}
                     aria-pressed={!inspecting}
-                    onClick={() => setInspecting((v) => !v)}
+                    onClick={() => {
+                      if (inspecting) flushDraft(true)
+                      setInspecting((v) => !v)
+                    }}
                   >
                     <MousePointer2 />
                     {inspecting ? t('交互预览', 'Interact') : t('返回选取', 'Select')}
@@ -2743,6 +2986,17 @@ export const Studio = forwardRef<
                   </button>
                 )}
               </div>
+              {split && draftPast.length > 0 && (
+                <div className="unused draftSyncBar">
+                  {t(
+                    `画布有 ${draftPast.length} 项静态修改待写入代码`,
+                    `${draftPast.length} static canvas edits pending sync`
+                  )}
+                  <button onClick={() => flushDraft(true)}>
+                    {t('同步到代码', 'Sync to Code')}
+                  </button>
+                </div>
+              )}
               {!liveBridge && !app && !isHtml(active.path) && !frame.used.has(active.path) && (
                 <div className="unused">
                   当前页面未引用此样式表
@@ -2760,14 +3014,21 @@ export const Studio = forwardRef<
                   </button>
                 </div>
               )}
-              <Suspense fallback={<div className="sourceHost" />}>
-                <SourceEditor
-                  ref={editorRef}
-                  file={active}
-                  onEdit={editCode}
-                  onPosition={setPosition}
-                />
-              </Suspense>
+              <div
+                style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}
+                onPointerDownCapture={() => {
+                  if (draftPastRef.current.length > 0) flushDraftRef.current(true)
+                }}
+              >
+                <Suspense fallback={<div className="sourceHost" />}>
+                  <SourceEditor
+                    ref={editorRef}
+                    file={active}
+                    onEdit={editCode}
+                    onPosition={setPosition}
+                  />
+                </Suspense>
+              </div>
             </div>
           )}
         </div>
@@ -3212,7 +3473,7 @@ export const Studio = forwardRef<
               <button className="outline" onClick={showChanges}>
                 <FileDiff />
                 {visual ? t('查看修改', 'Review Edits') : t('查看代码变更', 'Review Diff')} (
-                {changed})
+                {effectiveChanged})
               </button>
             </div>
           </aside>
@@ -3271,7 +3532,10 @@ export const Studio = forwardRef<
         )}
         <button onClick={showChanges}>
           <FileDiff />
-          {t(`${changed} 项变更`, `${changed} ${changed === 1 ? 'edit' : 'edits'}`)}
+          {t(
+            `${effectiveChanged} 项变更`,
+            `${effectiveChanged} ${effectiveChanged === 1 ? 'edit' : 'edits'}`
+          )}
         </button>
       </div>
 

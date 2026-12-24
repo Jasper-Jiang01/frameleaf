@@ -133,6 +133,7 @@ function AppShell({ ed }: { ed: Editor }) {
   const studioRef = useRef<StudioHandle>(null)
 
   const [hubOpen, setHubOpen] = useState(false)
+  const [pendingTotal, setPendingTotal] = useState(0)
   const [bridgeUrl, setBridgeUrl] = useState('http://127.0.0.1:5390')
   const [bridgeToken, setBridgeToken] = useState('')
   const [resourceTab, setResourceTab] = useState(false)
@@ -469,6 +470,7 @@ function AppShell({ ed }: { ed: Editor }) {
   }
 
   function startVisual(action?: ProjectAction) {
+    if (action) studioRef.current?.flushDraft(false)
     hubRef.current?.close()
     setHubOpen(false)
     void open('visual', action)
@@ -514,6 +516,7 @@ function AppShell({ ed }: { ed: Editor }) {
           notify('所选目录中未找到可导入的前端源码文件')
           return
         }
+        studioRef.current?.flushDraft(false)
         await open('visual', files, dir)
       } catch (err) {
         notify(err instanceof Error ? err.message : '无法读取本地目录')
@@ -638,11 +641,23 @@ function AppShell({ ed }: { ed: Editor }) {
             <MousePointer2 />
             {t('设计', 'Design')}
           </button>
-          <button aria-pressed={mode === 'split'} onClick={() => void open('split')}>
+          <button
+            aria-pressed={mode === 'split'}
+            onClick={() => {
+              if (mode === 'visual') studioRef.current?.flushDraft(true)
+              void open('split')
+            }}
+          >
             <Rows2 />
             {t('分屏', 'Split')}
           </button>
-          <button aria-pressed={mode === 'code'} onClick={() => void open('code')}>
+          <button
+            aria-pressed={mode === 'code'}
+            onClick={() => {
+              studioRef.current?.flushDraft(false)
+              void open('code')
+            }}
+          >
             <CodeXml />
             {t('代码', 'Code')}
           </button>
@@ -696,7 +711,10 @@ function AppShell({ ed }: { ed: Editor }) {
                     ? t('下载 React 工程 ZIP', 'Download React project ZIP')
                     : t('下载网页 ZIP', 'Download website ZIP')
               }
-              onClick={exportWeb}
+              onClick={() => {
+                studioRef.current?.flushDraft(true)
+                exportWeb()
+              }}
             >
               <Download />
               <span>
@@ -715,7 +733,7 @@ function AppShell({ ed }: { ed: Editor }) {
               <span>{t('下载设计', 'Export .fig')}</span>
             </button>
           )}
-          {web && changed > 0 && (
+          {web && Math.max(changed, pendingTotal) > 0 && (
             <button
               className="applyCta"
               title={t(
@@ -725,7 +743,12 @@ function AppShell({ ed }: { ed: Editor }) {
               onClick={() => studioRef.current?.openChanges()}
             >
               <Check />
-              <span>{t(`应用变更 · ${changed}`, `Apply · ${changed}`)}</span>
+              <span>
+                {t(
+                  `应用变更 · ${Math.max(changed, pendingTotal)}`,
+                  `Apply · ${Math.max(changed, pendingTotal)}`
+                )}
+              </span>
             </button>
           )}
           <button
@@ -1156,11 +1179,22 @@ function AppShell({ ed }: { ed: Editor }) {
               dirHandle={dirHandle}
               onBindDir={setDirHandle}
               onTouch={touchProject}
-              onOpen={(action) => void open(mode === 'visual' ? 'visual' : 'split', action)}
-              onExport={exportWeb}
+              onPendingChange={setPendingTotal}
+              onOpen={(action) => {
+                studioRef.current?.flushDraft(false)
+                void open(mode === 'visual' ? 'visual' : 'split', action)
+              }}
+              onExport={() => {
+                studioRef.current?.flushDraft(true)
+                exportWeb()
+              }}
               onRefreshAssets={() => void refreshAssets()}
               onFolder={() => void openLocalFolder()}
-              onMode={(m) => void open(m)}
+              onMode={(m) => {
+                if (m === 'code') studioRef.current?.flushDraft(false)
+                else if (mode === 'visual' && m === 'split') studioRef.current?.flushDraft(true)
+                void open(m)
+              }}
               onCompare={(html) => review(html)}
               onNotice={notify}
             />

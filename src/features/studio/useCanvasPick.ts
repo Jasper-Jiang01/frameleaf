@@ -365,9 +365,9 @@ export function useCanvasPick(
           hover()
           pickRef.current(item, false)
           if (canEditTextRef.current && !canEditTextRef.current(item)) return
-          const original = item.text.value
           const ws = doc.defaultView?.getComputedStyle(el).whiteSpace ?? 'normal'
           const allowsMultiline = /pre/.test(ws)
+          const original = extractEditableText(el, allowsMultiline)
           editingElRef.current = el
           el.setAttribute('data-fl-editing', 'true')
           el.contentEditable = 'true'
