@@ -333,7 +333,8 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
           if (depCss) return depCss
           try {
             const file = resolve(ref, path)
-            if (parents.includes(file) || ++cssImports > 300) throw Error('样式表循环引用或导入过多')
+            if (parents.includes(file) || ++cssImports > 300)
+              throw Error('样式表循环引用或导入过多')
             return css(style.annotate(files.get(file)!, file, 0), file, [...parents, file])
           } catch {
             // Bare npm CSS packages (e.g. tw-animate-css, @fontsource/*) live in node_modules
@@ -413,7 +414,16 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
         const aliased = resolveAlias(ref)
         if (aliased) {
           try {
-            const next = visit(resolve('/' + aliased.replace(new RegExp('^' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), ''), path))
+            const next = visit(
+              resolve(
+                '/' +
+                  aliased.replace(
+                    new RegExp('^' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+                    ''
+                  ),
+                path
+              )
+            )
             output +=
               code.slice(offset, link.start) +
               (link.type !== 'dynamic' ? next : JSON.stringify(next))

@@ -16,7 +16,8 @@ export interface DesignTokens {
 }
 
 const colorValueRe = /^(#[0-9a-f]{3,8}|rgba?\(|hsla?\(|oklch\(|oklab\(|lch\(|lab\(|color-mix\()/i
-const colorNameRe = /(color|bg|background|fg|foreground|surface|primary|secondary|accent|muted|border|ring|brand|danger|destructive|success|warning|text)/i
+const colorNameRe =
+  /(color|bg|background|fg|foreground|surface|primary|secondary|accent|muted|border|ring|brand|danger|destructive|success|warning|text)/i
 const radiusNameRe = /radius/i
 const spacingNameRe = /(space|spacing|gap|pad|gutter)/i
 const fontSizeNameRe = /(font-size|text-size|text-(xs|sm|base|md|lg|xl|\d))/i

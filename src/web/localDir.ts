@@ -28,10 +28,16 @@ const maxFiles = 1000
 const maxSize = 40 * 1024 * 1024
 
 export function supportsLocalDir(): boolean {
-  return typeof window !== 'undefined' && typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
+  return (
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker ===
+      'function'
+  )
 }
 
-export async function pickLocalDir(mode: 'read' | 'readwrite' = 'read'): Promise<FsDirectoryHandle | undefined> {
+export async function pickLocalDir(
+  mode: 'read' | 'readwrite' = 'read'
+): Promise<FsDirectoryHandle | undefined> {
   const picker = (
     window as unknown as {
       showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FsDirectoryHandle>
@@ -111,7 +117,10 @@ function isNotFoundError(err: unknown): boolean {
   )
 }
 
-async function checkPathExists(root: FsDirectoryHandle, relPath: string): Promise<'missing' | 'exists'> {
+async function checkPathExists(
+  root: FsDirectoryHandle,
+  relPath: string
+): Promise<'missing' | 'exists'> {
   let parent: FsDirectoryHandle
   let name: string
   try {
@@ -128,7 +137,12 @@ async function checkPathExists(root: FsDirectoryHandle, relPath: string): Promis
   } catch (err) {
     if (!isNotFoundError(err)) {
       // TypeMismatchError means a directory exists at this exact path.
-      if (typeof err === 'object' && err !== null && 'name' in err && (err as { name?: string }).name === 'TypeMismatchError') {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'name' in err &&
+        (err as { name?: string }).name === 'TypeMismatchError'
+      ) {
         return 'exists'
       }
       throw err
@@ -139,7 +153,12 @@ async function checkPathExists(root: FsDirectoryHandle, relPath: string): Promis
     return 'exists'
   } catch (err) {
     if (isNotFoundError(err)) return 'missing'
-    if (typeof err === 'object' && err !== null && 'name' in err && (err as { name?: string }).name === 'TypeMismatchError') {
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err as { name?: string }).name === 'TypeMismatchError'
+    ) {
       return 'exists'
     }
     throw err
@@ -170,7 +189,12 @@ export async function applyChangesToLocalDir(
     }
   }
 
-  const plan: { file: Project['sources'][number]; next: string; created: boolean; prevText: string }[] = []
+  const plan: {
+    file: Project['sources'][number]
+    next: string
+    created: boolean
+    prevText: string
+  }[] = []
   const conflicts: string[] = []
 
   for (const file of project.sources) {

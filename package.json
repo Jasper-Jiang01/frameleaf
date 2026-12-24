@@ -19,7 +19,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "playwright test",
-    "format": "prettier --write src tests *.ts index.html",
+    "format": "prettier --write src tests bin scripts *.ts index.html",
     "vue:deps": "node scripts/vue-deps.mjs",
     "bridge": "node scripts/bridge.mjs"
   },

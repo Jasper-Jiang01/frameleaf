@@ -9,15 +9,35 @@ import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs
 import { basename, dirname, relative, resolve, sep } from 'node:path'
 
 const args = process.argv.slice(2)
-const dirArg = args.find((a) => !a.startsWith('--'))
+const flagValues = new Set(['--port', '--url'])
+let dirArg = ''
+for (let i = 0; i < args.length; i++) {
+  if (flagValues.has(args[i])) {
+    i++
+    continue
+  }
+  if (!args[i].startsWith('-')) {
+    dirArg = args[i]
+    break
+  }
+}
 if (!dirArg) {
-  console.error('用法：npm run bridge -- <本地项目目录> [--port 5390] [--url http://localhost:5174]')
+  console.error(
+    '用法：npm run bridge -- <本地项目目录> [--port 5390] [--url http://localhost:5174]'
+  )
   process.exit(1)
 }
 const portFlag = args.indexOf('--port')
 const urlFlag = args.indexOf('--url')
-const port = portFlag >= 0 ? Number(args[portFlag + 1]) : Number(process.env.PORT || 5390)
-const rawTargetUrl = urlFlag >= 0 ? args[urlFlag + 1] : ''
+const port =
+  portFlag >= 0 && args[portFlag + 1] !== undefined
+    ? Number(args[portFlag + 1])
+    : Number(process.env.PORT || 5390)
+if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  console.error('无效端口号：' + String(portFlag >= 0 ? args[portFlag + 1] : process.env.PORT))
+  process.exit(1)
+}
+const rawTargetUrl = urlFlag >= 0 ? args[urlFlag + 1] || '' : ''
 let targetOrigin = ''
 if (rawTargetUrl) {
   const parsed = new URL(rawTargetUrl)
@@ -62,19 +82,33 @@ function safeTarget(relPath) {
 
 function readJson(req) {
   return new Promise((resolveBody, rejectBody) => {
-    let raw = ''
+    const chunks = []
+    let totalBytes = 0
+    let aborted = false
     req.on('data', (chunk) => {
-      raw += chunk
-      if (raw.length > 10 * 1024 * 1024) rejectBody(Error('Body too large'))
+      if (aborted) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      totalBytes += buf.length
+      if (totalBytes > 10 * 1024 * 1024) {
+        aborted = true
+        req.destroy()
+        rejectBody(Error('Body too large'))
+        return
+      }
+      chunks.push(buf)
     })
     req.on('end', () => {
+      if (aborted) return
       try {
+        const raw = Buffer.concat(chunks).toString('utf8')
         resolveBody(raw ? JSON.parse(raw) : {})
       } catch {
         rejectBody(Error('Invalid JSON'))
       }
     })
-    req.on('error', rejectBody)
+    req.on('error', (err) => {
+      if (!aborted) rejectBody(err)
+    })
   })
 }
 
@@ -174,11 +208,27 @@ const overlayScript = `(() => {
     for (const [id, el] of nodeMap) if (el === selectedEl) return id
     return ''
   }
+  const isLoopback = (origin) =>
+    typeof origin === 'string' &&
+    /^https?:\\/\\/(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?$/i.test(origin)
+  let parentOrigin = ''
+  let blockedParent = false
+  if (document.referrer) {
+    try {
+      const refOrigin = new URL(document.referrer).origin
+      if (isLoopback(refOrigin)) parentOrigin = refOrigin
+      else blockedParent = true
+    } catch {}
+  }
+  function postToParent(payload) {
+    if (blockedParent || window.parent === window) return
+    window.parent.postMessage(payload, parentOrigin || '*')
+  }
   let treeTimer = null
   function sendTree() {
     clearTimeout(treeTimer)
     treeTimer = setTimeout(() => {
-      window.parent.postMessage({ flBridge: true, type: 'tree', nodes: buildTree(), selectedId: selectedIdOf(), route: location.pathname + location.search }, '*')
+      postToParent({ flBridge: true, type: 'tree', nodes: buildTree(), selectedId: selectedIdOf(), route: location.pathname + location.search })
     }, 60)
   }
   document.addEventListener('pointermove', (e) => {
@@ -198,13 +248,16 @@ const overlayScript = `(() => {
     e.stopPropagation()
     selectedEl = target
     paint(selectBox, target)
-    window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(target), selectedId: selectedIdOf(), route: location.pathname + location.search }, '*')
+    postToParent({ flBridge: true, type: 'picked', element: describe(target), selectedId: selectedIdOf(), route: location.pathname + location.search })
   }, true)
   window.addEventListener('scroll', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) }, true)
   window.addEventListener('resize', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) })
   window.addEventListener('message', (e) => {
+    if (!isLoopback(e.origin)) return
     const d = e.data
     if (!d || !d.flBridge) return
+    parentOrigin = e.origin
+    blockedParent = false
     if (d.type === 'mode') {
       mode = d.mode === 'interact' ? 'interact' : 'pick'
       if (mode !== 'pick') { hoverBox.style.display = 'none'; selectBox.style.display = 'none' }
@@ -212,36 +265,49 @@ const overlayScript = `(() => {
     } else if (d.type === 'previewStyle' && selectedEl && d.prop) {
       selectedEl.style.setProperty(d.prop, d.value, 'important')
       paint(selectBox, selectedEl)
-      window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(selectedEl), route: location.pathname + location.search }, '*')
+      postToParent({ flBridge: true, type: 'picked', element: describe(selectedEl), route: location.pathname + location.search })
     } else if (d.type === 'previewText' && selectedEl && typeof d.text === 'string') {
       selectedEl.textContent = d.text
       paint(selectBox, selectedEl)
-      window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(selectedEl), selectedId: selectedIdOf(), route: location.pathname + location.search }, '*')
+      postToParent({ flBridge: true, type: 'picked', element: describe(selectedEl), selectedId: selectedIdOf(), route: location.pathname + location.search })
     } else if (d.type === 'selectById' && typeof d.id === 'string') {
       const target = nodeMap.get(d.id)
       if (target && target.isConnected) {
         selectedEl = target
         target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
         paint(selectBox, target)
-        window.parent.postMessage({ flBridge: true, type: 'picked', element: describe(target), selectedId: d.id, route: location.pathname + location.search }, '*')
+        postToParent({ flBridge: true, type: 'picked', element: describe(target), selectedId: d.id, route: location.pathname + location.search })
       }
     }
   })
   if (document.body) {
     new MutationObserver(sendTree).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] })
   }
-  window.parent.postMessage({ flBridge: true, type: 'ready', route: location.pathname + location.search }, '*')
+  postToParent({ flBridge: true, type: 'ready', route: location.pathname + location.search })
   sendTree()
 })();`
+
+const frameAncestorsCsp =
+  'frame-ancestors http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:*'
+
+function injectOverlayHtml(html) {
+  const inject = '<script src="/__frameleaf_overlay.js"></script>'
+  if (/<\/head\s*>/i.test(html)) return html.replace(/<\/head\s*>/i, (m) => inject + m)
+  if (/<body\b[^>]*>/i.test(html)) return html.replace(/<body\b[^>]*>/i, (m) => m + inject)
+  if (/<!doctype\b[^>]*>/i.test(html)) return html.replace(/<!doctype\b[^>]*>/i, (m) => m + inject)
+  return inject + html
+}
 
 async function proxyDevServer(req, res, url) {
   const upstreamUrl = new URL(url.pathname + url.search, targetOrigin)
   const headers = { ...req.headers, host: upstreamUrl.host }
   delete headers['accept-encoding']
+  const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
   const upstream = await fetch(upstreamUrl, {
     method: req.method,
     headers,
-    redirect: 'manual'
+    redirect: 'manual',
+    ...(hasBody ? { body: req, duplex: 'half' } : {})
   })
   const outHeaders = {}
   upstream.headers.forEach((v, k) => {
@@ -251,16 +317,18 @@ async function proxyDevServer(req, res, url) {
       low === 'content-security-policy' ||
       low === 'content-encoding' ||
       low === 'content-length' ||
-      low === 'transfer-encoding'
+      low === 'transfer-encoding' ||
+      low === 'set-cookie'
     )
       return
     outHeaders[k] = v
   })
+  const cookies = upstream.headers.getSetCookie?.()
+  if (cookies?.length) outHeaders['set-cookie'] = cookies
+  outHeaders['content-security-policy'] = frameAncestorsCsp
   const ct = upstream.headers.get('content-type') || ''
   if (ct.includes('text/html')) {
-    let html = await upstream.text()
-    const inject = `<script src="/__frameleaf_overlay.js"></script>`
-    html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, inject + '</head>') : inject + html
+    const html = injectOverlayHtml(await upstream.text())
     res.writeHead(upstream.status, { ...outHeaders, 'content-type': ct })
     res.end(html)
   } else {
@@ -290,15 +358,19 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/health') {
       const files = await scanFiles(root)
+      const authed = req.headers['x-frameleaf-token'] === token
       return send(200, {
         ok: true,
         project: basename(root),
-        root,
+        ...(authed ? { root } : {}),
         targetUrl: targetOrigin,
         filesCount: files.length
       })
     }
     if (req.method === 'GET' && url.pathname === '/files') {
+      if (req.headers['x-frameleaf-token'] !== token) {
+        return send(401, { error: 'Missing or invalid X-Frameleaf-Token' })
+      }
       const files = await scanFiles(root)
       return send(200, { files })
     }
@@ -348,7 +420,9 @@ const server = createServer(async (req, res) => {
           verified.push({ path: item.path, full, next: item.next, created: true, prevText: '' })
         } else {
           if (typeof item.expected !== 'string') {
-            return send(400, { error: 'Missing expected baseline for update: ' + String(item.path) })
+            return send(400, {
+              error: 'Missing expected baseline for update: ' + String(item.path)
+            })
           }
           try {
             const disk = await readFile(full, 'utf8')
@@ -356,7 +430,13 @@ const server = createServer(async (req, res) => {
               conflicts.push(item.path)
               continue
             }
-            verified.push({ path: item.path, full, next: item.next, created: false, prevText: disk })
+            verified.push({
+              path: item.path,
+              full,
+              next: item.next,
+              created: false,
+              prevText: disk
+            })
           } catch {
             conflicts.push(item.path)
             continue
@@ -409,7 +489,9 @@ const server = createServer(async (req, res) => {
         const status = err?.code === 'EEXIST' ? 409 : 500
         return send(status, {
           error: err instanceof Error ? err.message : String(err),
-          ...(err?.code === 'EEXIST' ? { conflicts: [verified[committed.length]?.path].filter(Boolean) } : {}),
+          ...(err?.code === 'EEXIST'
+            ? { conflicts: [verified[committed.length]?.path].filter(Boolean) }
+            : {}),
           rolledBack,
           unrecovered
         })
@@ -447,10 +529,12 @@ const server = createServer(async (req, res) => {
 })
 
 server.listen(port, '127.0.0.1', () => {
+  const addr = server.address()
+  const actualPort = typeof addr === 'object' && addr ? addr.port : port
   console.log(
     JSON.stringify({
       ready: true,
-      url: `http://127.0.0.1:${port}`,
+      url: `http://127.0.0.1:${actualPort}`,
       project: basename(root),
       targetUrl: targetOrigin,
       token

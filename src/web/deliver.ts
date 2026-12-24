@@ -10,7 +10,10 @@ export interface SelectiveResult {
 // Reconstruct the pre-session base text of a file by reversing in-session edits
 // backwards from `file.text`. This preserves edits already saved in a restored
 // IndexedDB draft instead of dropping them when replaying a subset of new edits.
-function reconstructSessionBase(currentText: string, entries: { edit: Edit }[]): string | undefined {
+function reconstructSessionBase(
+  currentText: string,
+  entries: { edit: Edit }[]
+): string | undefined {
   let text = currentText
   for (let i = entries.length - 1; i >= 0; i--) {
     const { start, removed, inserted } = entries[i].edit
@@ -78,20 +81,31 @@ export function buildSelectiveTexts(
       const delta = edit.inserted.length - edit.removed.length
 
       if (excluded.has(index)) {
-        // Transform existing skipped ranges into post-edit full-history coordinates.
-        let merged = false
+        // Partition existing skipped spans into before, overlapping/bridged, and after,
+        // coalescing all bridged spans into a single disjoint span so deltas never double-count.
+        const before: typeof skipped = []
+        const after: typeof skipped = []
+        let minStart = editStart
+        let maxEnd = editEnd
+        let sumDelta = 0
         for (const s of skipped) {
-          if (s.start >= editEnd) {
-            s.start += delta
-            s.end += delta
-          } else if (s.end > editStart || (s.start === s.end && s.start === editStart)) {
-            s.start = Math.min(s.start, editStart)
-            s.end = Math.max(s.end, editEnd) + delta
-            s.delta += delta
-            merged = true
+          const isPointBoth = s.start === s.end && editStart === editEnd && s.start === editStart
+          if (!isPointBoth && s.end <= editStart) {
+            before.push(s)
+          } else if (!isPointBoth && s.start >= editEnd) {
+            after.push({ start: s.start + delta, end: s.end + delta, delta: s.delta })
+          } else {
+            minStart = Math.min(minStart, s.start)
+            maxEnd = Math.max(maxEnd, s.end)
+            sumDelta += s.delta
           }
         }
-        if (!merged) skipped.push({ start: editStart, end: editStart + edit.inserted.length, delta })
+        skipped.length = 0
+        skipped.push(
+          ...before,
+          { start: minStart, end: maxEnd + delta, delta: sumDelta + delta },
+          ...after
+        )
         continue
       }
 
@@ -195,4 +209,122 @@ export function createDeliverySummary(
     lines.push('')
   }
   return lines.join('\n').trim() + '\n'
+}
+
+function diffSingleEdit(path: string, base: string, target: string, note?: Edit['note']): Edit {
+  let start = 0
+  let suffix = 0
+  const min = Math.min(base.length, target.length)
+  while (start < min && base[start] === target[start]) start++
+  while (
+    suffix < min - start &&
+    base[base.length - 1 - suffix] === target[target.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+  return {
+    path,
+    start,
+    removed: base.slice(start, base.length - suffix),
+    inserted: target.slice(start, target.length - suffix),
+    time: Date.now(),
+    ...(note ? { note } : {})
+  }
+}
+
+// Rebase in-memory undo history after writing a subset (or all) of edits to disk
+// so `file.original` + remaining `past` edits always reconstruct `file.text` cleanly
+// without ever reverting already-committed edits on subsequent selective deliveries.
+export function rebaseHistoryAfterApply(
+  project: Project,
+  past: Edit[],
+  future: Edit[],
+  excluded: ReadonlySet<number>
+): void {
+  future.length = 0
+  if (excluded.size === 0) {
+    past.length = 0
+    return
+  }
+
+  const byFile = new Map<string, { index: number; edit: Edit }[]>()
+  past.forEach((edit, index) => {
+    const list = byFile.get(edit.path) ?? []
+    list.push({ index, edit })
+    byFile.set(edit.path, list)
+  })
+
+  // Track each excluded edit's start offset shifted by all LATER kept edits in the same file
+  // that occurred earlier in the document.
+  const rebasedByIndex = new Map<number, Edit>()
+
+  for (const [path, entries] of byFile) {
+    const file = project.sources.find((f) => f.path === path)
+    if (!file || file.text === file.original) continue
+
+    const excludedEntries = entries.filter((e) => excluded.has(e.index))
+    if (!excludedEntries.length) continue
+
+    const keptEntries = entries.filter((e) => !excluded.has(e.index))
+    if (!keptEntries.length) {
+      for (const e of excludedEntries) rebasedByIndex.set(e.index, e.edit)
+      continue
+    }
+
+    const candidateEdits: { index: number; edit: Edit }[] = []
+    // Compute exact position of each excluded edit in post-kept coordinates by propagating
+    // its anchor across steps > j and accumulating shifts solely from later kept edits.
+    for (let j = 0; j < entries.length; j++) {
+      if (!excluded.has(entries[j].index)) continue
+      const pos = entries[j].edit.start
+      let cursorInFull = pos
+      let shiftFromLaterKept = 0
+      for (let k = j + 1; k < entries.length; k++) {
+        const stepEdit = entries[k].edit
+        const stepEnd = stepEdit.start + stepEdit.removed.length
+        const stepDelta = stepEdit.inserted.length - stepEdit.removed.length
+        if (stepEnd <= cursorInFull) {
+          cursorInFull += stepDelta
+          if (!excluded.has(entries[k].index)) {
+            shiftFromLaterKept += stepDelta
+          }
+        }
+      }
+      candidateEdits.push({
+        index: entries[j].index,
+        edit: { ...entries[j].edit, start: pos + shiftFromLaterKept }
+      })
+    }
+
+    // Verify replaying candidateEdits onto `file.original` yields `file.text` byte-for-byte.
+    let sim = file.original
+    let valid = true
+    for (const { edit } of candidateEdits) {
+      if (
+        edit.start < 0 ||
+        edit.start + edit.removed.length > sim.length ||
+        sim.slice(edit.start, edit.start + edit.removed.length) !== edit.removed
+      ) {
+        valid = false
+        break
+      }
+      sim = sim.slice(0, edit.start) + edit.inserted + sim.slice(edit.start + edit.removed.length)
+    }
+    if (valid && sim === file.text) {
+      for (const c of candidateEdits) rebasedByIndex.set(c.index, c.edit)
+    } else {
+      const firstIdx = candidateEdits[0].index
+      rebasedByIndex.set(
+        firstIdx,
+        diffSingleEdit(path, file.original, file.text, candidateEdits.at(-1)?.edit.note)
+      )
+    }
+  }
+
+  const nextPast: Edit[] = []
+  past.forEach((_, idx) => {
+    const keptRebased = rebasedByIndex.get(idx)
+    if (keptRebased) nextPast.push(keptRebased)
+  })
+  past.splice(0, past.length, ...nextPast)
 }

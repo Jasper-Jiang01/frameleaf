@@ -72,9 +72,23 @@ export { React, jsxRuntime, ReactDOM, ReactDOMClient }`
   }
 }
 
+function ignoreNodeOnlyPackages(): Plugin {
+  const stubId = '\0frameleaf-empty-node-pkg'
+  return {
+    name: 'frameleaf-ignore-node-only',
+    enforce: 'pre',
+    resolveId(id) {
+      if (id === 'undici') return stubId
+    },
+    load(id) {
+      if (id === stubId) return 'export default {}\n'
+    }
+  }
+}
+
 export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
-  plugins: [react(), vue(), openPencil(), reactRuntime()],
+  plugins: [ignoreNodeOnlyPackages(), react(), vue(), openPencil(), reactRuntime()],
   // Discover lazy editor/runtime dependencies before the first project import.
   optimizeDeps: {
     include: [

@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { threeWayMerge, applyProjectSync, planProjectSync } from '../src/web/mergeProject'
 import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../src/web/deliver'
-import { applyChangesToLocalDir, type FsDirectoryHandle, type FsFileHandle } from '../src/web/localDir'
+import {
+  applyChangesToLocalDir,
+  type FsDirectoryHandle,
+  type FsFileHandle
+} from '../src/web/localDir'
 import type { Project, Source } from '../src/web/project'
 import { projectHistory } from '../src/web/history'
 
@@ -80,9 +84,7 @@ test('P1-1 & P1-3: selective patch preserves pre-session draft edits and formats
     expect(await readFile(join(work, 'style.css'), 'utf8')).toBe(
       'a { color: blue; }\nb { gap: 16px; }\n'
     )
-    expect(await readFile(join(work, 'extra.css'), 'utf8')).toBe(
-      '.badge { border-radius: 8px; }\n'
-    )
+    expect(await readFile(join(work, 'extra.css'), 'utf8')).toBe('.badge { border-radius: 8px; }\n')
     expect(await readFile(join(work, 'empty.css'), 'utf8')).toBe('body { margin: 0; }\n')
   } finally {
     await rm(work, { recursive: true, force: true })
@@ -118,7 +120,8 @@ test('P0-2: SE corner drag updates both width and height cleanly without corrupt
   await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await page.locator('.modebar').getByText('分屏').click()
 
-  const html = '<!doctype html><html><head><link rel="stylesheet" href="s.css"></head><body><button>Go</button></body></html>'
+  const html =
+    '<!doctype html><html><head><link rel="stylesheet" href="s.css"></head><body><button>Go</button></body></html>'
   const css = 'button { width: 90px; height: 40px; }\n'
   await page
     .locator('input[type=file]')
@@ -176,9 +179,15 @@ test('P0-3 & P0-4: React numeric style preserves px units, dynamic style blocks 
 `
   const archive = Buffer.from(
     zipSync({
-      'package.json': strToU8(JSON.stringify({ name: 'react-safety', dependencies: { react: '^19.0.0' } })),
-      'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
-      'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
+      'package.json': strToU8(
+        JSON.stringify({ name: 'react-safety', dependencies: { react: '^19.0.0' } })
+      ),
+      'index.html': strToU8(
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
+      ),
+      'src/main.tsx': strToU8(
+        "import { createRoot } from 'react-dom/client'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"
+      ),
       'src/App.tsx': strToU8(appSrc)
     })
   )
@@ -300,9 +309,15 @@ test('review-v1.0.1 P0-1 & P0-3: React SE drag updates width/height without dupl
 `
   const archive = Buffer.from(
     zipSync({
-      'package.json': strToU8(JSON.stringify({ name: 'jsx-exact', dependencies: { react: '^19.0.0' } })),
-      'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
-      'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
+      'package.json': strToU8(
+        JSON.stringify({ name: 'jsx-exact', dependencies: { react: '^19.0.0' } })
+      ),
+      'index.html': strToU8(
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
+      ),
+      'src/main.tsx': strToU8(
+        "import { createRoot } from 'react-dom/client'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"
+      ),
       'src/App.tsx': strToU8(appSrc)
     })
   )
@@ -424,8 +439,10 @@ test('audit: HTML inline double SE drag deduplicates declarations, and live asse
   await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
   await page.locator('.modebar').getByText('分屏').click()
 
-  const svg100 = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#12634e"/></svg>'
-  const svg200 = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><rect width="200" height="50" fill="#087e72"/></svg>'
+  const svg100 =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#12634e"/></svg>'
+  const svg200 =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><rect width="200" height="50" fill="#087e72"/></svg>'
   const html =
     '<!doctype html><html><body><img src="logo.svg"><button style="width:90px;height:40px;color:navy">Go</button></body></html>'
 
@@ -444,7 +461,11 @@ test('audit: HTML inline double SE drag deduplicates declarations, and live asse
 
   // Verify initial logo.svg naturalWidth is 100.
   await expect
-    .poll(() => paper(page).locator('img').evaluate((e) => (e as HTMLImageElement).naturalWidth))
+    .poll(() =>
+      paper(page)
+        .locator('img')
+        .evaluate((e) => (e as HTMLImageElement).naturalWidth)
+    )
     .toBe(100)
 
   // Drag HTML inline-styled button SE corner twice and verify zero duplicate width/height declarations.
@@ -477,7 +498,11 @@ test('audit: HTML inline double SE drag deduplicates declarations, and live asse
 
   // Studio must NOT crash when active file old.css was deleted, AND canvas image must update to naturalWidth 200!
   await expect
-    .poll(() => paper(page).locator('img').evaluate((e) => (e as HTMLImageElement).naturalWidth))
+    .poll(() =>
+      paper(page)
+        .locator('img')
+        .evaluate((e) => (e as HTMLImageElement).naturalWidth)
+    )
     .toBe(200)
 
   const dl = page.waitForEvent('download')
@@ -504,11 +529,18 @@ test('audit: Tailwind replaces full color families (bg-sky-500) and directional 
   const archive = Buffer.from(
     zipSync({
       'package.json': strToU8(
-        JSON.stringify({ name: 'tw-audit', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } })
+        JSON.stringify({
+          name: 'tw-audit',
+          dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' }
+        })
       ),
-      'index.html': strToU8('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'),
+      'index.html': strToU8(
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
+      ),
       'src/index.css': strToU8('@import "tailwindcss";\n@import "tw-animate-css";\n'),
-      'src/main.tsx': strToU8("import { createRoot } from 'react-dom/client'\nimport App from './App'\nimport './index.css'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"),
+      'src/main.tsx': strToU8(
+        "import { createRoot } from 'react-dom/client'\nimport App from './App'\nimport './index.css'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"
+      ),
       'src/App.tsx': strToU8(src)
     })
   )
@@ -778,7 +810,8 @@ export default function App() {
   )
 }
 `
-  const iconSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#12634e"/></svg>'
+  const iconSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#12634e"/></svg>'
   const archive = Buffer.from(
     zipSync({
       'package.json': strToU8(
@@ -791,7 +824,9 @@ export default function App() {
         '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
       ),
       'public/icons/org.svg': strToU8(iconSvg),
-      'src/global.css': strToU8('@import "tailwindcss";\n@import "tw-animate-css";\n.title { font-size: 20px; }\n'),
+      'src/global.css': strToU8(
+        '@import "tailwindcss";\n@import "tw-animate-css";\n.title { font-size: 20px; }\n'
+      ),
       'src/main.tsx': strToU8(
         "import { createRoot } from 'react-dom/client'\nimport './global.css'\nimport App from './App'\ncreateRoot(document.getElementById('root')!).render(<App />)\n"
       ),
@@ -810,14 +845,21 @@ export default function App() {
   await expect(paper(page).locator('button.cta')).toContainText('Sign in')
   await expect(paper(page).locator('button.cta svg')).toBeVisible()
   await expect
-    .poll(() => paper(page).locator('img.dyn-icon').evaluate((e) => (e as HTMLImageElement).naturalWidth))
+    .poll(() =>
+      paper(page)
+        .locator('img.dyn-icon')
+        .evaluate((e) => (e as HTMLImageElement).naturalWidth)
+    )
     .toBe(48)
 })
 
 test('M1: applyChangesToLocalDir writes minimal diffs safely and blocks stale external conflicts', async () => {
   const disk = new Map<string, string>([
     ['src/styles.css', '.btn { border-radius: 12px; }\n'],
-    ['src/App.tsx', 'export default function App() { return <button className="btn">Go</button> }\n']
+    [
+      'src/App.tsx',
+      'export default function App() { return <button className="btn">Go</button> }\n'
+    ]
   ])
   function mkDir(prefix = ''): FsDirectoryHandle {
     return {
@@ -926,7 +968,9 @@ test('M3.1: StyleInspector surfaces project CSS design tokens and applies var(--
 
   // Focus background-color -> --brand-primary token pill appears and writes var(--brand-primary).
   await field(page, 'background-color').focus()
-  const colorPill = page.getByLabel('设计系统 Token').getByRole('button', { name: '--brand-primary' })
+  const colorPill = page
+    .getByLabel('设计系统 Token')
+    .getByRole('button', { name: '--brand-primary' })
   await expect(colorPill).toBeVisible()
   await colorPill.click()
   await expect(btn).toHaveCSS('background-color', 'rgb(8, 126, 114)')
@@ -1010,7 +1054,8 @@ test('BUG-01 & BUG-10: applyChangesToLocalDir blocks overwriting existing paths 
   let failPath = ''
 
   const makeNotFound = () => Object.assign(Error('not found'), { name: 'NotFoundError' })
-  const makeTypeMismatch = () => Object.assign(Error('type mismatch'), { name: 'TypeMismatchError' })
+  const makeTypeMismatch = () =>
+    Object.assign(Error('type mismatch'), { name: 'TypeMismatchError' })
 
   const mockDir: Parameters<typeof applyChangesToLocalDir>[0] = {
     kind: 'directory',

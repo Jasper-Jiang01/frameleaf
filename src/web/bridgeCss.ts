@@ -35,6 +35,47 @@ function matchesDirectSelector(
   return true
 }
 
+const bridgeLengthProps = new Set([
+  'width',
+  'height',
+  'border-radius',
+  'padding',
+  'margin',
+  'gap',
+  'font-size',
+  'letter-spacing',
+  'top',
+  'left'
+])
+
+export function normalizeBridgeCssValue(prop: string, rawValue: string): string | undefined {
+  const cleanProp = prop.trim().toLowerCase()
+  let cleanValue = rawValue.trim()
+  if (!/^[a-z-]+$/.test(cleanProp) || !cleanValue) return undefined
+  // Strip any explicit trailing `!important` so callers never duplicate `!important !important`.
+  cleanValue = cleanValue.replace(/\s*!\s*important\s*$/i, '').trim()
+  if (bridgeLengthProps.has(cleanProp) && !cleanValue.includes('(')) {
+    cleanValue = cleanValue.replace(/(^|\s)(-?(?:\d+\.?\d*|\.\d+))(?=\s|$)/g, '$1$2px')
+  }
+  if (
+    !cleanValue ||
+    /[;{}<>]/.test(cleanValue) ||
+    cleanValue.includes('/*') ||
+    cleanValue.includes('*/') ||
+    /!\s*important/i.test(cleanValue)
+  ) {
+    return undefined
+  }
+  if (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    !CSS.supports(cleanProp, cleanValue)
+  ) {
+    return undefined
+  }
+  return cleanValue
+}
+
 // Pure PostCSS-based rule matcher & minimal in-place patcher for Bridge live CSS edits.
 // Zero browser/asset imports so it can be unit-tested directly in Node.
 export function patchBridgeCssSources(
@@ -44,8 +85,9 @@ export function patchBridgeCssSources(
   value: string
 ): { path: string; next: string; before: string } | undefined {
   const cleanProp = prop.trim().toLowerCase()
-  const cleanValue = value.trim()
-  if (!/^[a-z-]+$/.test(cleanProp) || !cleanValue || /[;{}<>]/.test(cleanValue)) return undefined
+  const hadExplicitImportant = /!\s*important\s*$/i.test(value.trim())
+  const cleanValue = normalizeBridgeCssValue(cleanProp, value)
+  if (!cleanValue) return undefined
 
   const targetIds = new Set(el.id ? [el.id] : [])
   const targetClasses = new Set(
@@ -97,7 +139,11 @@ export function patchBridgeCssSources(
     if (decl.prop.toLowerCase() === cleanProp) existing = decl
   })
 
-  if (existing && existing.source?.start?.offset !== undefined && existing.source?.end?.offset !== undefined) {
+  if (
+    existing &&
+    existing.source?.start?.offset !== undefined &&
+    existing.source?.end?.offset !== undefined
+  ) {
     const dStart = existing.source.start.offset
     const dEnd = existing.source.end.offset
     const declSlice = file.text.slice(dStart, dEnd + 1)
@@ -105,7 +151,7 @@ export function patchBridgeCssSources(
     if (colon < 0) return undefined
     const hasSemi = declSlice.trimEnd().endsWith(';')
     const trailingWs = declSlice.match(/\s*$/)?.[0] ?? ''
-    const important = existing.important ? ' !important' : ''
+    const important = existing.important || hadExplicitImportant ? ' !important' : ''
     const replacement = `${declSlice.slice(0, colon + 1)} ${cleanValue}${important}${hasSemi ? ';' : ''}${trailingWs}`
     const next = file.text.slice(0, dStart) + replacement + file.text.slice(dEnd + 1)
     return { path: file.path, next, before: existing.value }
@@ -118,9 +164,10 @@ export function patchBridgeCssSources(
   const needsSemi = trimmed.length > 0 && !trimmed.endsWith(';')
   const multiline = body.includes('\n')
   const sep = needsSemi ? ';' : ''
+  const impSuffix = hadExplicitImportant ? ' !important' : ''
   const nextBody = multiline
-    ? `${trimmed}${sep}\n  ${cleanProp}: ${cleanValue};\n`
-    : `${trimmed}${sep}${trimmed ? ' ' : ''}${cleanProp}: ${cleanValue};`
+    ? `${trimmed}${sep}\n  ${cleanProp}: ${cleanValue}${impSuffix};\n`
+    : `${trimmed}${sep}${trimmed ? ' ' : ''}${cleanProp}: ${cleanValue}${impSuffix};`
   const next = file.text.slice(0, bodyStart) + nextBody + file.text.slice(bodyEnd)
   return { path: file.path, next, before: '' }
 }

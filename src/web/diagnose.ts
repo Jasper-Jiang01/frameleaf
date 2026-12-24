@@ -25,7 +25,8 @@ const reactBuiltins = new Set([
 
 function extractBareImports(code: string): string[] {
   const found: string[] = []
-  const re = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g
+  const re =
+    /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g
   for (const match of code.matchAll(re)) {
     const spec = match[1] || match[2]
     if (!spec || /^(\.\.?\/|[@~]?\/|https?:|data:)/.test(spec)) continue

@@ -51,9 +51,13 @@ test('local dev bridge applies verified minimal patches and rejects stale confli
   const work = await mkdtemp(join(tmpdir(), 'frameleaf-bridge-'))
   await cp(resolve('examples/react-notes'), work, { recursive: true })
   const port = 5395
-  const child = spawn(process.execPath, [resolve('scripts/bridge.mjs'), work, '--port', String(port)], {
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
+  const child = spawn(
+    process.execPath,
+    [resolve('scripts/bridge.mjs'), work, '--port', String(port)],
+    {
+      stdio: ['ignore', 'pipe', 'pipe']
+    }
+  )
   try {
     const info = await new Promise<{ url: string; token: string }>((ok, fail) => {
       let buf = ''

@@ -265,7 +265,9 @@
   border-radius: 6px;
   padding: 0 4px;
   height: 24px;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease;
 }
 .dimensions:hover {
   border-color: var(--line-strong);

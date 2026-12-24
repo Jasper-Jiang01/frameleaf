@@ -92,11 +92,7 @@ export function AiHandoffDialog({
           </strong>
           {checks.map((item) => (
             <label key={item.id} className="stepCheck">
-              <input
-                type="checkbox"
-                checked={item.done}
-                onChange={() => onToggleCheck(item.id)}
-              />
+              <input type="checkbox" checked={item.done} onChange={() => onToggleCheck(item.id)} />
               <span>{item.label}</span>
             </label>
           ))}

@@ -54,7 +54,15 @@ export function projectHistory(project: Project) {
       previous.time = time
       bytes += inserted.length * 2
     } else {
-      const edit = { path: file.path, start, removed, inserted, note, time, ...(batch ? { batch } : {}) }
+      const edit = {
+        path: file.path,
+        start,
+        removed,
+        inserted,
+        note,
+        time,
+        ...(batch ? { batch } : {})
+      }
       past.push(edit)
       bytes += cost(edit)
     }

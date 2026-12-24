@@ -66,9 +66,7 @@ import { CodePanel } from './features/design/CodePanel'
 import { useProject, type ProjectAction } from './features/studio/useProject'
 import type { StudioHandle } from './features/studio/Studio'
 
-const Studio = lazy(() =>
-  import('./features/studio/Studio').then((m) => ({ default: m.Studio }))
-)
+const Studio = lazy(() => import('./features/studio/Studio').then((m) => ({ default: m.Studio })))
 
 const tools = [
   ['SELECT', MousePointer2, '选择', 'V'],
@@ -720,7 +718,10 @@ function AppShell({ ed }: { ed: Editor }) {
           {web && changed > 0 && (
             <button
               className="applyCta"
-              title={t('查看 Diff 并应用到本地源码或导出补丁', 'Review diff & apply to local source')}
+              title={t(
+                '查看 Diff 并应用到本地源码或导出补丁',
+                'Review diff & apply to local source'
+              )}
               onClick={() => studioRef.current?.openChanges()}
             >
               <Check />
@@ -776,7 +777,12 @@ function AppShell({ ed }: { ed: Editor }) {
               {t('打开文件或 ZIP', 'Open Files or ZIP')}
             </button>
           </div>
-          <h4>{t('连接本地 Dev Server（100% 真实渲染）', 'Connect Local Dev Server (100% Real Render)')}</h4>
+          <h4>
+            {t(
+              '连接本地 Dev Server（100% 真实渲染）',
+              'Connect Local Dev Server (100% Real Render)'
+            )}
+          </h4>
           <p>
             {t(
               '适合含私有 UI 库、Tailwind v4 或自定义插件的真实工程：先在终端运行 ',
@@ -930,7 +936,11 @@ function AppShell({ ed }: { ed: Editor }) {
                   <button title="新建设计" onClick={blank}>
                     <FilePlus2 />
                   </button>
-                  <button title="撤销 ⌘Z" disabled={!ed.undo.canUndo} onClick={() => ed.undoAction()}>
+                  <button
+                    title="撤销 ⌘Z"
+                    disabled={!ed.undo.canUndo}
+                    onClick={() => ed.undoAction()}
+                  >
                     <Undo2 />
                   </button>
                   <button
@@ -1026,7 +1036,12 @@ function AppShell({ ed }: { ed: Editor }) {
             <div className="emptyWelcome" aria-label={t('快速开始', 'Quick start')}>
               <div className="welcomeCard">
                 <img src={`${import.meta.env.BASE_URL}leaf.svg`} width={36} height={36} alt="" />
-                <h2>{t('打开你的前端项目，在画布中直接编辑', 'Open your frontend project and edit visually')}</h2>
+                <h2>
+                  {t(
+                    '打开你的前端项目，在画布中直接编辑',
+                    'Open your frontend project and edit visually'
+                  )}
+                </h2>
                 <p>
                   {t(
                     '支持 React 19、Vue 3、Tailwind CSS 与静态 HTML/CSS。编辑后按最小 Diff 直接写回本地源码或导出补丁。',

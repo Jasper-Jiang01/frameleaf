@@ -145,11 +145,7 @@ export function StyleInspector({
   function commit(name: Property, explicitValue?: string) {
     const cur = draftRef.current
     const input =
-      explicitValue !== undefined
-        ? explicitValue
-        : cur?.name === name
-          ? cur.value
-          : undefined
+      explicitValue !== undefined ? explicitValue : cur?.name === name ? cur.value : undefined
     if (input === undefined) return
     draftRef.current = undefined
     setDraft(undefined)
@@ -220,9 +216,7 @@ export function StyleInspector({
       <div className="head">
         <div className="elementName">
           {visual ? <MousePointer2 /> : <CodeXml />}
-          <strong title={layer.name}>
-            {visual && layer.caption ? layer.caption : layer.name}
-          </strong>
+          <strong title={layer.name}>{visual && layer.caption ? layer.caption : layer.name}</strong>
           <button
             onClick={() => onLocate()}
             title={entry + t(' · 第 ' + layer.line + ' 行', ' · Line ' + layer.line)}
@@ -382,7 +376,11 @@ export function StyleInspector({
             <span>{fields.gap.css || '0'}</span>
           </button>
         )}
-        <button type="button" title={t('当前渲染尺寸', 'Rendered size')} onClick={() => begin('width')}>
+        <button
+          type="button"
+          title={t('当前渲染尺寸', 'Rendered size')}
+          onClick={() => begin('width')}
+        >
           <small>{t('尺寸', 'Size')}</small>
           <span>
             {Math.round(size.width)}×{Math.round(size.height)}

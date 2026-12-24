@@ -75,7 +75,7 @@ export function useCanvasPick(
     const item = hoveredRef.current
     setHoverBounds(
       item && enabledRef.current && item.id !== selectionRef.current
-        ? node(item.id)?.getBoundingClientRect() ?? undefined
+        ? (node(item.id)?.getBoundingClientRect() ?? undefined)
         : undefined
     )
   }, [node])
@@ -86,7 +86,7 @@ export function useCanvasPick(
       setHovered(item)
       setHoverBounds(
         item && enabledRef.current && item.id !== selectionRef.current
-          ? node(item.id)?.getBoundingClientRect() ?? undefined
+          ? (node(item.id)?.getBoundingClientRect() ?? undefined)
           : undefined
       )
     },
@@ -300,7 +300,12 @@ export function useCanvasPick(
       doc.addEventListener(
         'pointerover',
         (e) => {
-          if (enabledRef.current && !menuRef.current && !panningRef?.current && !editingElRef.current)
+          if (
+            enabledRef.current &&
+            !menuRef.current &&
+            !panningRef?.current &&
+            !editingElRef.current
+          )
             hover(rowAt(e.target)?.layer)
         },
         true
@@ -396,7 +401,9 @@ export function useCanvasPick(
               if (!allowsMultiline) {
                 ke.preventDefault()
                 ke.stopPropagation()
-                onNoticeRef.current?.('当前元素为单行文本（white-space: normal），不支持软换行；如需多行请设置 white-space: pre-wrap')
+                onNoticeRef.current?.(
+                  '当前元素为单行文本（white-space: normal），不支持软换行；如需多行请设置 white-space: pre-wrap'
+                )
               }
             } else if (ke.key === 'Enter' && !ke.shiftKey && !ke.isComposing) {
               ke.preventDefault()
@@ -459,18 +466,15 @@ export function useCanvasPick(
     }
   }, [closeOutside, dismiss, iframeRef])
 
-  const rectStyle = useCallback(
-    (rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>) => {
-      const scale = zoomRef.current
-      return {
-        left: rect.left * scale + 'px',
-        top: rect.top * scale + 'px',
-        width: rect.width * scale + 'px',
-        height: rect.height * scale + 'px'
-      }
-    },
-    []
-  )
+  const rectStyle = useCallback((rect: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>) => {
+    const scale = zoomRef.current
+    return {
+      left: rect.left * scale + 'px',
+      top: rect.top * scale + 'px',
+      width: rect.width * scale + 'px',
+      height: rect.height * scale + 'px'
+    }
+  }, [])
 
   const hoverStyle = hoverBounds ? rectStyle(hoverBounds) : undefined
 

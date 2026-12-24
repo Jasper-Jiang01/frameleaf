@@ -136,35 +136,305 @@ const positionMap: Record<string, string> = {
   sticky: 'sticky'
 }
 
+const shadeSteps = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900', '950']
+const twPaletteRows: Record<string, string[]> = {
+  slate: [
+    '#f8fafc',
+    '#f1f5f9',
+    '#e2e8f0',
+    '#cbd5e1',
+    '#94a3b8',
+    '#64748b',
+    '#475569',
+    '#334155',
+    '#1e293b',
+    '#0f172a',
+    '#020617'
+  ],
+  gray: [
+    '#f9fafb',
+    '#f3f4f6',
+    '#e5e7eb',
+    '#d1d5db',
+    '#9ca3af',
+    '#6b7280',
+    '#4b5563',
+    '#374151',
+    '#1f2937',
+    '#111827',
+    '#030712'
+  ],
+  zinc: [
+    '#fafafa',
+    '#f4f4f5',
+    '#e4e4e7',
+    '#d4d4d8',
+    '#a1a1aa',
+    '#71717a',
+    '#52525b',
+    '#3f3f46',
+    '#27272a',
+    '#18181b',
+    '#09090b'
+  ],
+  neutral: [
+    '#fafafa',
+    '#f5f5f5',
+    '#e5e5e5',
+    '#d4d4d4',
+    '#a3a3a3',
+    '#737373',
+    '#525252',
+    '#404040',
+    '#262626',
+    '#171717',
+    '#0a0a0a'
+  ],
+  stone: [
+    '#fafaf9',
+    '#f5f5f4',
+    '#e7e5e4',
+    '#d6d3d1',
+    '#a8a29e',
+    '#78716c',
+    '#57534e',
+    '#44403c',
+    '#292524',
+    '#1c1917',
+    '#0c0a09'
+  ],
+  red: [
+    '#fef2f2',
+    '#fee2e2',
+    '#fecaca',
+    '#fca5a5',
+    '#f87171',
+    '#ef4444',
+    '#dc2626',
+    '#b91c1c',
+    '#991b1b',
+    '#7f1d1d',
+    '#450a0a'
+  ],
+  orange: [
+    '#fff7ed',
+    '#ffedd5',
+    '#fed7aa',
+    '#fdba74',
+    '#fb923c',
+    '#f97316',
+    '#ea580c',
+    '#c2410c',
+    '#9a3412',
+    '#7c2d12',
+    '#431407'
+  ],
+  amber: [
+    '#fffbeb',
+    '#fef3c7',
+    '#fde68a',
+    '#fcd34d',
+    '#fbbf24',
+    '#f59e0b',
+    '#d97706',
+    '#b45309',
+    '#92400e',
+    '#78350f',
+    '#451a03'
+  ],
+  yellow: [
+    '#fefce8',
+    '#fef9c3',
+    '#fef08a',
+    '#fde047',
+    '#facc15',
+    '#eab308',
+    '#ca8a04',
+    '#a16207',
+    '#854d0e',
+    '#713f12',
+    '#422006'
+  ],
+  lime: [
+    '#f7fee7',
+    '#ecfccb',
+    '#d9f99d',
+    '#bef264',
+    '#a3e635',
+    '#84cc16',
+    '#65a30d',
+    '#4d7c0f',
+    '#3f6212',
+    '#365314',
+    '#1a2e05'
+  ],
+  green: [
+    '#f0fdf4',
+    '#dcfce7',
+    '#bbf7d0',
+    '#86efac',
+    '#4ade80',
+    '#22c55e',
+    '#16a34a',
+    '#15803d',
+    '#166534',
+    '#14532d',
+    '#052e16'
+  ],
+  emerald: [
+    '#ecfdf5',
+    '#d1fae5',
+    '#a7f3d0',
+    '#6ee7b7',
+    '#34d399',
+    '#10b981',
+    '#059669',
+    '#047857',
+    '#065f46',
+    '#064e3b',
+    '#022c22'
+  ],
+  teal: [
+    '#f0fdfa',
+    '#ccfbf1',
+    '#99f6e4',
+    '#5eead4',
+    '#2dd4bf',
+    '#14b8a6',
+    '#0d9488',
+    '#0f766e',
+    '#115e59',
+    '#134e4a',
+    '#042f2e'
+  ],
+  cyan: [
+    '#ecfeff',
+    '#cffafe',
+    '#a5f3fc',
+    '#67e8f9',
+    '#22d3ee',
+    '#06b6d4',
+    '#0891b2',
+    '#0e7490',
+    '#155e75',
+    '#164e63',
+    '#083344'
+  ],
+  sky: [
+    '#f0f9ff',
+    '#e0f2fe',
+    '#bae6fd',
+    '#7dd3fc',
+    '#38bdf8',
+    '#0ea5e9',
+    '#0284c7',
+    '#0369a1',
+    '#075985',
+    '#0c4a6e',
+    '#082f49'
+  ],
+  blue: [
+    '#eff6ff',
+    '#dbeafe',
+    '#bfdbfe',
+    '#93c5fd',
+    '#60a5fa',
+    '#3b82f6',
+    '#2563eb',
+    '#1d4ed8',
+    '#1e40af',
+    '#1e3a8a',
+    '#172554'
+  ],
+  indigo: [
+    '#eef2ff',
+    '#e0e7ff',
+    '#c7d2fe',
+    '#a5b4fc',
+    '#818cf8',
+    '#6366f1',
+    '#4f46e5',
+    '#4338ca',
+    '#3730a3',
+    '#312e81',
+    '#1e1b4b'
+  ],
+  violet: [
+    '#f5f3ff',
+    '#ede9fe',
+    '#ddd6fe',
+    '#c4b5fd',
+    '#a78bfa',
+    '#8b5cf6',
+    '#7c3aed',
+    '#6d28d9',
+    '#5b21b6',
+    '#4c1d95',
+    '#2e1065'
+  ],
+  purple: [
+    '#faf5ff',
+    '#f3e8ff',
+    '#e9d5ff',
+    '#d8b4fe',
+    '#c084fc',
+    '#a855f7',
+    '#9333ea',
+    '#7e22ce',
+    '#6b21a8',
+    '#581c87',
+    '#3b0764'
+  ],
+  fuchsia: [
+    '#fdf4ff',
+    '#fae8ff',
+    '#f5d0fe',
+    '#f0abfc',
+    '#e879f9',
+    '#d946ef',
+    '#c026d3',
+    '#a21caf',
+    '#86198f',
+    '#701a75',
+    '#4a044e'
+  ],
+  pink: [
+    '#fdf2f8',
+    '#fce7f3',
+    '#fbcfe8',
+    '#f9a8d4',
+    '#f472b6',
+    '#ec4899',
+    '#db2777',
+    '#be185d',
+    '#9d174d',
+    '#831843',
+    '#500724'
+  ],
+  rose: [
+    '#fff1f2',
+    '#ffe4e6',
+    '#fecdd3',
+    '#fda4af',
+    '#fb7185',
+    '#f43f5e',
+    '#e11d48',
+    '#be123c',
+    '#9f1239',
+    '#881337',
+    '#4c0519'
+  ]
+}
 const colorPalette: Record<string, string> = {
   white: '#ffffff',
   black: '#000000',
   transparent: 'transparent',
-  'slate-50': '#f8fafc',
-  'slate-100': '#f1f5f9',
-  'slate-200': '#e2e8f0',
-  'slate-500': '#64748b',
-  'slate-600': '#475569',
-  'slate-700': '#334155',
-  'slate-800': '#1e293b',
-  'slate-900': '#0f172a',
-  'gray-50': '#f9fafb',
-  'gray-100': '#f3f4f6',
-  'gray-200': '#e5e7eb',
-  'gray-500': '#6b7280',
-  'gray-600': '#4b5563',
-  'gray-700': '#374151',
-  'gray-900': '#111827',
-  'emerald-50': '#ecfdf5',
-  'emerald-600': '#059669',
-  'emerald-700': '#047857',
-  'emerald-800': '#065f46',
-  'teal-600': '#0d9488',
-  'teal-700': '#0f766e',
-  'indigo-500': '#6366f1',
-  'indigo-600': '#4f46e5',
-  'blue-600': '#2563eb',
-  'rose-600': '#e11d48'
+  current: 'currentColor',
+  ...Object.fromEntries(
+    Object.entries(twPaletteRows).flatMap(([family, hexes]) =>
+      shadeSteps.map((step, idx) => [`${family}-${step}`, hexes[idx]])
+    )
+  )
 }
 
 const shadowMap: Record<string, string> = {
@@ -214,10 +484,37 @@ function colorToken(prefix: 'bg' | 'text', value: string): string {
   return prefix + '-[' + value.trim().replaceAll(' ', '_') + ']'
 }
 
-function resolveColor(raw: string): string | undefined {
-  if (Object.hasOwn(colorPalette, raw)) return colorPalette[raw]
+const arbFontSizeInnerRe =
+  /^(?:length:|(?:\d|\.\d)|(?:clamp|calc|min|max)\(|var\(--[^)]*(?:size|font|text|fs)[^)]*\)|(?:xx?-small|small|medium|large|x{1,3}-large|smaller|larger)$)/i
+const arbColorInnerRe =
+  /^(?:color:|#[0-9a-f]{3,8}$|(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb|color|color-mix)\(|transparent$|currentcolor$|inherit$)/i
+
+function isArbFontSize(bracketed: string): boolean {
+  const m = bracketed.match(/^\[([^\]]+)\]$/)
+  if (!m) return false
+  return arbFontSizeInnerRe.test(m[1]) && !arbColorInnerRe.test(m[1])
+}
+
+function resolveColor(raw: string, strictText = false): string | undefined {
+  const slashIdx = raw.indexOf('/')
+  const baseName = slashIdx > 0 && !raw.startsWith('[') ? raw.slice(0, slashIdx) : raw
+  const alphaPart = slashIdx > 0 && !raw.startsWith('[') ? raw.slice(slashIdx + 1) : ''
+  if (Object.hasOwn(colorPalette, baseName)) {
+    const hex = colorPalette[baseName]
+    if (alphaPart && /^\d+$/.test(alphaPart) && /^#[0-9a-f]{6}$/i.test(hex)) {
+      const r = parseInt(hex.slice(1, 3), 16)
+      const g = parseInt(hex.slice(3, 5), 16)
+      const b = parseInt(hex.slice(5, 7), 16)
+      return `rgb(${r} ${g} ${b} / ${Number(alphaPart) / 100})`
+    }
+    return hex
+  }
   const arb = raw.match(/^\[([^\]]+)\]$/)
-  if (arb) return arb[1].replaceAll('_', ' ')
+  if (arb) {
+    if (strictText && isArbFontSize(raw)) return undefined
+    const inner = arb[1].replace(/^color:/i, '')
+    return inner.replaceAll('_', ' ')
+  }
   return undefined
 }
 
@@ -254,7 +551,10 @@ function matchesProperty(token: string, prop: Property): boolean {
     case 'height':
       return /^h-(?:\d+(?:\.5)?|px|full|auto|fit|screen|\d+\/\d+|\[.+\])$/.test(token)
     case 'font-size':
-      return Object.hasOwn(textSizeScale, token) || /^text-\[(?:\d|\.).+\]$/.test(token)
+      return (
+        Object.hasOwn(textSizeScale, token) ||
+        (token.startsWith('text-[') && isArbFontSize(token.slice(5)))
+      )
     case 'font-weight':
       return Object.hasOwn(weightScale, token) || /^font-\[\d+\]$/.test(token)
     case 'text-align':
@@ -269,13 +569,18 @@ function matchesProperty(token: string, prop: Property): boolean {
       )
     }
     case 'color': {
-      if (!token.startsWith('text-') || Object.hasOwn(textSizeScale, token) || Object.hasOwn(textAlignMap, token))
+      if (
+        !token.startsWith('text-') ||
+        Object.hasOwn(textSizeScale, token) ||
+        Object.hasOwn(textAlignMap, token)
+      )
         return false
       const rest = token.slice(5)
+      if (isArbFontSize(rest)) return false
       return (
         Object.hasOwn(colorPalette, rest) ||
         twColorFamily.test(rest) ||
-        /^\[(?:#|rgb|hsl|oklch)/.test(rest)
+        arbColorInnerRe.test(rest.replace(/^\[|\]$/g, ''))
       )
     }
     case 'opacity':
@@ -295,8 +600,22 @@ function matchesProperty(token: string, prop: Property): boolean {
   }
 }
 
+const twLengthProps = new Set<Property>([
+  'border-radius',
+  'padding',
+  'margin',
+  'gap',
+  'width',
+  'height',
+  'font-size'
+])
+
 export function toTailwindToken(prop: Property, value: string): string | undefined {
-  const v = value.trim()
+  let v = value.trim()
+  if (twLengthProps.has(prop) && !v.includes('(')) {
+    v = v.replace(/(^|\s)(-?(?:\d+\.?\d*|\.\d+))(?=\s|$)/g, '$1$2px')
+  }
+  if (!v || /[;{}<>"]/.test(v) || v.includes('/*')) return undefined
   switch (prop) {
     case 'border-radius':
       return radiusToToken[v] ?? 'rounded-[' + v.replaceAll(' ', '_') + ']'
@@ -407,7 +726,13 @@ function utilityDecls(base: string): string | undefined {
     const [fs, lh] = textSizeScale[base]
     return `font-size: ${fs}; line-height: ${lh}`
   }
-  if (/^text-\[(\d[^\]]*)\]$/.test(base)) return `font-size: ${base.slice(6, -1)}`
+  if (base.startsWith('text-[') && isArbFontSize(base.slice(5))) {
+    const rawFs = base
+      .slice(6, -1)
+      .replace(/^length:/i, '')
+      .replaceAll('_', ' ')
+    return `font-size: ${rawFs}`
+  }
   if (Object.hasOwn(weightScale, base)) return `font-weight: ${weightScale[base]}`
   if (/^font-\[(\d+)\]$/.test(base)) return `font-weight: ${base.slice(6, -1)}`
   if (Object.hasOwn(displayMap, base)) return `display: ${displayMap[base]}`
@@ -429,13 +754,13 @@ function utilityDecls(base: string): string | undefined {
   const gridCols = base.match(/^grid-cols-(\d+)$/)
   if (gridCols) return `grid-template-columns: repeat(${gridCols[1]}, minmax(0, 1fr))`
   const maxW = base.match(/^max-w-\[([^\]]+)\]$/)
-  if (maxW) return `max-width: ${maxW[1]}`
+  if (maxW) return `max-width: ${maxW[1].replaceAll('_', ' ')}`
   if (base === 'max-w-4xl') return 'max-width: 56rem'
   if (base === 'max-w-5xl') return 'max-width: 64rem'
   const op = base.match(/^opacity-(\d+)$/)
   if (op) return `opacity: ${Number(op[1]) / 100}`
   const opArb = base.match(/^opacity-\[([^\]]+)\]$/)
-  if (opArb) return `opacity: ${opArb[1]}`
+  if (opArb) return `opacity: ${opArb[1].replaceAll('_', ' ')}`
 
   const spacing = base.match(/^(p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|w|h)-(.+)$/)
   if (spacing) {
@@ -466,7 +791,7 @@ function utilityDecls(base: string): string | undefined {
     if (color) return `background-color: ${color}`
   }
   if (base.startsWith('text-')) {
-    const color = resolveColor(base.slice(5))
+    const color = resolveColor(base.slice(5), true)
     if (color) return `color: ${color}`
   }
   if (base.startsWith('border-')) {
@@ -485,28 +810,36 @@ export function tailwindPreviewCss(project: Project): string {
     'body{margin:0;font-family:system-ui,-apple-system,sans-serif}'
   ]
   const mediaRules: Record<string, string[]> = {}
-  const tokenRe = /(?:class|className)\s*=\s*["']([^"']+)["']/g
+  const staticRe = /(?:class|className)\s*=\s*["']([^"']+)["']/g
+  const dynamicRe =
+    /(?::class|v-bind:class)\s*=\s*["']([^"']+)["']|className\s*=\s*\{([^{}]+(?:\{[^{}]*\}[^{}]*)*)\}/g
+  const stringLitRe = /["'`]([^"'`]+)["'`]/g
+  const collectTokens = (chunk: string) => {
+    for (const raw of chunk.trim().split(/\s+/)) {
+      if (!raw || seen.has(raw)) continue
+      seen.add(raw)
+      const parts = raw.split(':')
+      const base = parts.pop()!
+      const decls = utilityDecls(base)
+      if (!decls) continue
+      let pseudo = ''
+      let media = ''
+      for (const variant of parts) {
+        if (Object.hasOwn(breakpoints, variant)) media = breakpoints[variant]
+        else if (variant === 'hover' || variant === 'focus' || variant === 'active')
+          pseudo += ':' + variant
+      }
+      const rule = `.${escapeClass(raw)}${pseudo}{${decls}}`
+      if (media) (mediaRules[media] ??= []).push(rule)
+      else baseRules.push(rule)
+    }
+  }
   for (const file of project.sources) {
     if (!/\.(html?|vue|[cm]?[jt]sx)$/i.test(file.path)) continue
-    for (const match of file.text.matchAll(tokenRe)) {
-      for (const raw of match[1].trim().split(/\s+/)) {
-        if (!raw || seen.has(raw)) continue
-        seen.add(raw)
-        const parts = raw.split(':')
-        const base = parts.pop()!
-        const decls = utilityDecls(base)
-        if (!decls) continue
-        let pseudo = ''
-        let media = ''
-        for (const variant of parts) {
-          if (Object.hasOwn(breakpoints, variant)) media = breakpoints[variant]
-          else if (variant === 'hover' || variant === 'focus' || variant === 'active')
-            pseudo += ':' + variant
-        }
-        const rule = `.${escapeClass(raw)}${pseudo}{${decls}}`
-        if (media) (mediaRules[media] ??= []).push(rule)
-        else baseRules.push(rule)
-      }
+    for (const match of file.text.matchAll(staticRe)) collectTokens(match[1])
+    for (const match of file.text.matchAll(dynamicRe)) {
+      const expr = match[1] ?? match[2] ?? ''
+      for (const lit of expr.matchAll(stringLitRe)) collectTokens(lit[1])
     }
   }
   for (const [query, list] of Object.entries(mediaRules)) {

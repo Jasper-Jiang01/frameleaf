@@ -153,10 +153,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
   }, [])
 
   const remove = useCallback(async (item: Recent) => {
-    if (
-      loadingRef.current ||
-      !confirm('删除「' + item.name + '」的本地草稿？未导出的修改将丢失。')
-    )
+    if (loadingRef.current || !confirm('删除「' + item.name + '」的本地草稿？未导出的修改将丢失。'))
       return
     loadingRef.current = true
     setLoading(true)

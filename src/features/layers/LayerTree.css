@@ -49,7 +49,10 @@
   border: 1px solid transparent;
   border-radius: 6px;
   color: var(--muted);
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease,
+    box-shadow 0.14s ease;
 }
 .layerTools .layerSearch:hover {
   border-color: var(--line-strong);

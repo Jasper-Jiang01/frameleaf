@@ -2,6 +2,9 @@ import type { Editor } from '@open-pencil/core'
 import { layerCode } from '@open-pencil/core/io'
 import { exportBounds, rasterSize, renderNodesToPixels } from '@open-pencil/core/io/formats/raster'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?inline'
+import { dataUrl } from './files'
+
+export { dataUrl }
 
 export function designPixels(ed: Editor, id: string) {
   const bounds = exportBounds(ed.graph, [id], true)
@@ -18,15 +21,6 @@ export function designPixels(ed: Editor, id: string) {
   })
   if (!image) throw Error('无法渲染设计，请尝试其他图层')
   return new ImageData(new Uint8ClampedArray(image.data), image.width, image.height)
-}
-
-export function dataUrl(bytes: Uint8Array, type: string) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = reject
-    reader.readAsDataURL(new Blob([new Uint8Array(bytes)], { type }))
-  })
 }
 
 // Use the same HTML export as the Code panel. Keep imported text and filenames

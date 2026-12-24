@@ -121,9 +121,7 @@ export const LayerTree = forwardRef<
   const hasBranches = rows.some((r) => r.branch)
   const collapsed = rows.some((r) => r.branch && folded.has(r.id))
   const tabStop =
-    rows.find((r) => r.id === focusId)?.id ??
-    rows.find((r) => r.id === current)?.id ??
-    rows[0]?.id
+    rows.find((r) => r.id === focusId)?.id ?? rows.find((r) => r.id === current)?.id ?? rows[0]?.id
 
   const reveal = useCallback(
     (clear = false) => {
@@ -317,7 +315,9 @@ export const LayerTree = forwardRef<
           <Search />
           <input
             ref={searchRef}
-            aria-label={componentMode ? t('搜索组件', 'Search components') : t('搜索图层', 'Search layers')}
+            aria-label={
+              componentMode ? t('搜索组件', 'Search components') : t('搜索图层', 'Search layers')
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
@@ -346,7 +346,9 @@ export const LayerTree = forwardRef<
         className="outlineList"
         ref={listRef}
         role="tree"
-        aria-label={componentMode ? t('组件层级', 'Component hierarchy') : t('页面图层', 'Page layers')}
+        aria-label={
+          componentMode ? t('组件层级', 'Component hierarchy') : t('页面图层', 'Page layers')
+        }
         onPointerLeave={() => onHover()}
         onBlur={() => onHover()}
       >
@@ -397,7 +399,10 @@ export const LayerTree = forwardRef<
                       tabIndex={-1}
                       className="disclose"
                       disabled={!!term}
-                      title={(folded.has(row.id) ? t('展开 ', 'Expand ') : t('折叠 ', 'Collapse ')) + row.title}
+                      title={
+                        (folded.has(row.id) ? t('展开 ', 'Expand ') : t('折叠 ', 'Collapse ')) +
+                        row.title
+                      }
                       onMouseDown={(e) => e.preventDefault()}
                       onDoubleClick={(e) => e.stopPropagation()}
                       onClick={(e) => {
@@ -416,7 +421,10 @@ export const LayerTree = forwardRef<
                     <small>
                       {row.number} / {row.total}
                     </small>
-                  ) : !row.path && visual && row.layer.caption && row.layer.name !== row.layer.tag ? (
+                  ) : !row.path &&
+                    visual &&
+                    row.layer.caption &&
+                    row.layer.name !== row.layer.tag ? (
                     <small>{row.layer.name}</small>
                   ) : !row.path && !visual && row.layer.path ? (
                     <small>{filename(row.layer.path)}</small>

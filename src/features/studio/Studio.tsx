@@ -70,6 +70,7 @@ import {
 import {
   applyStyleEdits,
   applyStylePair,
+  normalize,
   readStyles,
   stylePatch,
   type Fields,
@@ -97,7 +98,12 @@ import {
   swapSiblingElements
 } from '../../web/elementOps'
 import { diagnoseProject } from '../../web/diagnose'
-import { buildSelectiveTexts, createDeliverySummary, createUnifiedPatch } from '../../web/deliver'
+import {
+  buildSelectiveTexts,
+  createDeliverySummary,
+  createUnifiedPatch,
+  rebaseHistoryAfterApply
+} from '../../web/deliver'
 import {
   applyChangesToLocalDir,
   pickLocalDir,
@@ -106,6 +112,7 @@ import {
 } from '../../web/localDir'
 import {
   applyChangesToBridge,
+  matchBridgeComponentFile,
   patchBridgeCss,
   patchBridgeInlineStyle,
   patchBridgeTailwind,
@@ -129,9 +136,7 @@ import { SyncDialog, type MergeChoice, type SyncState } from '../sync/SyncDialog
 import { useI18n } from '../../i18n'
 import '../../web/studio.css'
 
-const SourceEditor = lazy(() =>
-  import('./SourceEditor').then((m) => ({ default: m.SourceEditor }))
-)
+const SourceEditor = lazy(() => import('./SourceEditor').then((m) => ({ default: m.SourceEditor })))
 
 export interface StudioHandle {
   run: () => void
@@ -215,8 +220,7 @@ export const Studio = forwardRef<
     [rawWrite, bump]
   )
 
-  const active =
-    project.sources.find((f) => f.path === project.active) ?? project.sources[0]!
+  const active = project.sources.find((f) => f.path === project.active) ?? project.sources[0]!
 
   const editorRef = useRef<SourceEditorHandle>(null)
   const pendingRangeRef = useRef<{ path: string; from: number; to: number } | undefined>(undefined)
@@ -311,7 +315,12 @@ export const Studio = forwardRef<
   const [selection, setSelection] = useState('0')
   const [ownerFocus, setOwnerFocus] = useState('')
   const [fields, setFields] = useState<Fields>()
-  const [bounds, setBounds] = useState<{ left: number; top: number; width: number; height: number }>()
+  const [bounds, setBounds] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  }>()
   const [peerBounds, setPeerBounds] = useState<
     { left: number; top: number; width: number; height: number }[]
   >([])
@@ -339,9 +348,7 @@ export const Studio = forwardRef<
     { id: 'interact', label: '交互操作后状态与文案更新正确', done: false },
     { id: 'mobile', label: '手机端（390px）布局无溢出', done: false }
   ])
-  const [syncState, setSyncState] = useState<
-    (SyncState & { incoming: Project }) | undefined
-  >()
+  const [syncState, setSyncState] = useState<(SyncState & { incoming: Project }) | undefined>()
 
   const [opened, setOpened] = useState<Set<string>>(() => new Set([project.active]))
   const [filter, setFilter] = useState('')
@@ -513,8 +520,7 @@ export const Studio = forwardRef<
     const targetPath = selectedRow.layer.path ?? project.entry
     return [...index.elements.values()].filter(
       (r) =>
-        r.parent?.id === selectedRow.parent?.id &&
-        (r.layer.path ?? project.entry) === targetPath
+        r.parent?.id === selectedRow.parent?.id && (r.layer.path ?? project.entry) === targetPath
     )
   }, [index, project.entry, selectedRow])
   const siblingIdx = selectedRow ? sameFileSiblings.findIndex((r) => r.id === selectedRow.id) : -1
@@ -532,8 +538,7 @@ export const Studio = forwardRef<
     () => ancestors(index.components.get(layer?.owners?.at(-1)?.id ?? '')),
     [index, layer]
   )
-  const owner =
-    componentTrail.find((row) => row.id === ownerFocus) ?? componentTrail.at(-1)
+  const owner = componentTrail.find((row) => row.id === ownerFocus) ?? componentTrail.at(-1)
   const instances = useMemo(
     () => (layer ? (index.repeats.get(templateKey(layer)) ?? []) : []),
     [index, layer]
@@ -572,7 +577,9 @@ export const Studio = forwardRef<
     (phase, item, dx, dy) => moveDragRef.current(phase, item, dx, dy),
     (item) => {
       if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
-        onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请切换为「当前模板」或通过 props 区分。')
+        onNotice(
+          '无法单独隔离共享模板中的单个实例，已停止写入。请切换为「当前模板」或通过 props 区分。'
+        )
         return false
       }
       return true
@@ -764,9 +771,7 @@ export const Studio = forwardRef<
   const openFile = useCallback(
     (path: string) => {
       if (app) {
-        setFilter((prev) =>
-          !path.toLowerCase().includes(prev.trim().toLowerCase()) ? '' : prev
-        )
+        setFilter((prev) => (!path.toLowerCase().includes(prev.trim().toLowerCase()) ? '' : prev))
         setFolders((prev) => {
           let changedDir = false
           for (const dir of prev) {
@@ -989,13 +994,23 @@ export const Studio = forwardRef<
           structureOpRef.current('duplicate')
           return
         }
-        if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (
+          e.altKey &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+        ) {
           e.preventDefault()
           e.stopPropagation()
           structureOpRef.current(e.key === 'ArrowUp' ? 'up' : 'down')
           return
         }
-        if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Delete' || e.key === 'Backspace')) {
+        if (
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          (e.key === 'Delete' || e.key === 'Backspace')
+        ) {
           e.preventDefault()
           e.stopPropagation()
           structureOpRef.current('delete')
@@ -1004,12 +1019,7 @@ export const Studio = forwardRef<
       }
 
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return
-      if (
-        key === 'f' &&
-        e.shiftKey &&
-        canvasRef.current &&
-        !targetEl?.closest?.('.cm-editor')
-      ) {
+      if (key === 'f' && e.shiftKey && canvasRef.current && !targetEl?.closest?.('.cm-editor')) {
         e.preventDefault()
         showFiles('layers')
         if (narrowRef.current?.matches) setRight(false)
@@ -1191,7 +1201,10 @@ export const Studio = forwardRef<
     }
     openFile(rule.path)
     requestAnimationFrame(() =>
-      highlight(field.entry?.start ?? rule.start, field.entry?.end ?? rule.start + rule.selector.length)
+      highlight(
+        field.entry?.start ?? rule.start,
+        field.entry?.end ?? rule.start + rule.selector.length
+      )
     )
   }
 
@@ -1679,15 +1692,16 @@ export const Studio = forwardRef<
         if (typeof e.data.selectedId === 'string') setBridgeSelectedId(e.data.selectedId)
         const classes = el.className.split(/\s+/).filter((c) => c.length > 2)
         const matched =
-          (el.component &&
-            project.sources.find((f) =>
-              new RegExp(`(^|/)${el.component}\\.(tsx|jsx|vue)$`, 'i').test(f.path)
-            )) ||
+          matchBridgeComponentFile(project.sources, el.component) ||
           (el.text &&
             el.text.length >= 2 &&
-            project.sources.find((f) => /\.(tsx|jsx|vue|html?)$/i.test(f.path) && f.text.includes(el.text))) ||
+            project.sources.find(
+              (f) => /\.(tsx|jsx|vue|html?)$/i.test(f.path) && f.text.includes(el.text)
+            )) ||
           (classes[0] &&
-            project.sources.find((f) => /\.(css|tsx|jsx|vue|html?)$/i.test(f.path) && f.text.includes(classes[0])))
+            project.sources.find(
+              (f) => /\.(css|tsx|jsx|vue|html?)$/i.test(f.path) && f.text.includes(classes[0])
+            ))
         if (matched) {
           setBridgeMatchedFile(matched.path)
           project.active = matched.path
@@ -1720,10 +1734,7 @@ export const Studio = forwardRef<
           onNotice(res.error || '通过本地桥接写回失败')
           return
         }
-        if (excludedEdits.size === 0) {
-          past.length = 0
-          future.length = 0
-        }
+        rebaseHistoryAfterApply(project, past, future, excludedEdits)
         setExcludedEdits(new Set())
         setChangesOpen(false)
         bump()
@@ -1741,10 +1752,7 @@ export const Studio = forwardRef<
         onNotice(res.error || '写回本地源码失败')
         return
       }
-      if (excludedEdits.size === 0) {
-        past.length = 0
-        future.length = 0
-      }
+      rebaseHistoryAfterApply(project, past, future, excludedEdits)
       setExcludedEdits(new Set())
       setChangesOpen(false)
       bump()
@@ -1881,15 +1889,24 @@ export const Studio = forwardRef<
         {left && (
           <aside className="navigator">
             <div className="railTabs">
-              <button className={side === 'layers' ? 'chosen' : undefined} onClick={() => setSide('layers')}>
+              <button
+                className={side === 'layers' ? 'chosen' : undefined}
+                onClick={() => setSide('layers')}
+              >
                 <Layers />
                 {t('图层', 'Layers')}
               </button>
-              <button className={side === 'files' ? 'chosen' : undefined} onClick={() => setSide('files')}>
+              <button
+                className={side === 'files' ? 'chosen' : undefined}
+                onClick={() => setSide('files')}
+              >
                 <Folder />
                 {t('文件', 'Files')}
               </button>
-              <button className={side === 'assets' ? 'chosen' : undefined} onClick={() => setSide('assets')}>
+              <button
+                className={side === 'assets' ? 'chosen' : undefined}
+                onClick={() => setSide('assets')}
+              >
                 <Boxes />
                 {t('资源', 'Assets')}
               </button>
@@ -1914,22 +1931,21 @@ export const Studio = forwardRef<
                   </button>
                 </div>
                 {liveBridge && bridge && (
-              <div className="vueBar">
-                <strong>
-                  <CodeXml /> Dev Server
-                </strong>
-                <span title={bridge.targetUrl}>{bridge.targetUrl} · {route}</span>
-                <button
-                  aria-pressed={!inspecting}
-                  onClick={() => setInspecting((v) => !v)}
-                >
-                  <MousePointer2 />
-                  {inspecting ? t('交互预览', 'Interact') : t('返回选取', 'Select')}
-                </button>
-              </div>
-            )}
+                  <div className="vueBar">
+                    <strong>
+                      <CodeXml /> Dev Server
+                    </strong>
+                    <span title={bridge.targetUrl}>
+                      {bridge.targetUrl} · {route}
+                    </span>
+                    <button aria-pressed={!inspecting} onClick={() => setInspecting((v) => !v)}>
+                      <MousePointer2 />
+                      {inspecting ? t('交互预览', 'Interact') : t('返回选取', 'Select')}
+                    </button>
+                  </div>
+                )}
 
-            {app && (
+                {app && (
                   <label className="findFile">
                     <Search />
                     <input
@@ -2013,7 +2029,9 @@ export const Studio = forwardRef<
             {liveBridge && bridge && side === 'layers' ? (
               <div className="treeList" aria-label={t('实时 DOM 图层树', 'Live DOM layer tree')}>
                 {!bridgeTree.length && (
-                  <p className="muted">{t('等待本地 Dev Server 页面渲染…', 'Waiting for Dev Server DOM…')}</p>
+                  <p className="muted">
+                    {t('等待本地 Dev Server 页面渲染…', 'Waiting for Dev Server DOM…')}
+                  </p>
                 )}
                 {bridgeTree.map((n) => (
                   <button
@@ -2039,17 +2057,17 @@ export const Studio = forwardRef<
               </div>
             ) : (
               <LayerTree
-              ref={layerListRef}
-              index={index}
-              visual={visual}
-              vueProject={!!app}
-              ready={ready && (!app || trusted)}
-              selected={selection}
-              owner={owner?.id}
-              hovered={hovered?.id}
-              onPick={(row: Row) => select(row.layer, true, row.path ? row.id : '', false)}
-              onHover={hover}
-            />
+                ref={layerListRef}
+                index={index}
+                visual={visual}
+                vueProject={!!app}
+                ready={ready && (!app || trusted)}
+                selected={selection}
+                owner={owner?.id}
+                hovered={hovered?.id}
+                onPick={(row: Row) => select(row.layer, true, row.path ? row.id : '', false)}
+                onHover={hover}
+              />
             )}
             <div className="quick">
               <button onClick={() => onOpen('example')}>
@@ -2073,7 +2091,9 @@ export const Studio = forwardRef<
         )}
 
         <div
-          className={'center' + (!vertical && split ? ' horizontal' : '') + (dragging ? ' dragging' : '')}
+          className={
+            'center' + (!vertical && split ? ' horizontal' : '') + (dragging ? ' dragging' : '')
+          }
           ref={centerRef}
           style={{ '--fraction': fraction * 100 + '%' } as CSSProperties}
         >
@@ -2182,7 +2202,9 @@ export const Studio = forwardRef<
                 <strong>
                   <CodeXml /> Dev Server
                 </strong>
-                <span title={bridge.targetUrl}>{bridge.targetUrl} · {route}</span>
+                <span title={bridge.targetUrl}>
+                  {bridge.targetUrl} · {route}
+                </span>
                 <button
                   title={t('刷新本地 Dev Server 画布', 'Reload local Dev Server canvas')}
                   onClick={() => {
@@ -2192,10 +2214,7 @@ export const Studio = forwardRef<
                   <RotateCcw />
                   {t('刷新', 'Reload')}
                 </button>
-                <button
-                  aria-pressed={!inspecting}
-                  onClick={() => setInspecting((v) => !v)}
-                >
+                <button aria-pressed={!inspecting} onClick={() => setInspecting((v) => !v)}>
                   <MousePointer2 />
                   {inspecting ? t('交互预览', 'Interact') : t('返回选取', 'Pick')}
                 </button>
@@ -2451,22 +2470,56 @@ export const Studio = forwardRef<
                     (() => {
                       const a = bounds
                       const b = hoverBounds
-                      const guides: { x1: number; y1: number; w: number; h: number; label: string }[] = []
+                      const guides: {
+                        x1: number
+                        y1: number
+                        w: number
+                        h: number
+                        label: string
+                      }[] = []
                       const midAx = (a.left + a.width / 2) * zoom
                       const midAy = (a.top + a.height / 2) * zoom
                       if (b.top >= a.top + a.height) {
                         const d = Math.round(b.top - (a.top + a.height))
-                        if (d > 0) guides.push({ x1: midAx, y1: (a.top + a.height) * zoom, w: 1, h: d * zoom, label: d + 'px' })
+                        if (d > 0)
+                          guides.push({
+                            x1: midAx,
+                            y1: (a.top + a.height) * zoom,
+                            w: 1,
+                            h: d * zoom,
+                            label: d + 'px'
+                          })
                       } else if (a.top >= b.top + b.height) {
                         const d = Math.round(a.top - (b.top + b.height))
-                        if (d > 0) guides.push({ x1: midAx, y1: (b.top + b.height) * zoom, w: 1, h: d * zoom, label: d + 'px' })
+                        if (d > 0)
+                          guides.push({
+                            x1: midAx,
+                            y1: (b.top + b.height) * zoom,
+                            w: 1,
+                            h: d * zoom,
+                            label: d + 'px'
+                          })
                       }
                       if (b.left >= a.left + a.width) {
                         const d = Math.round(b.left - (a.left + a.width))
-                        if (d > 0) guides.push({ x1: (a.left + a.width) * zoom, y1: midAy, w: d * zoom, h: 1, label: d + 'px' })
+                        if (d > 0)
+                          guides.push({
+                            x1: (a.left + a.width) * zoom,
+                            y1: midAy,
+                            w: d * zoom,
+                            h: 1,
+                            label: d + 'px'
+                          })
                       } else if (a.left >= b.left + b.width) {
                         const d = Math.round(a.left - (b.left + b.width))
-                        if (d > 0) guides.push({ x1: (b.left + b.width) * zoom, y1: midAy, w: d * zoom, h: 1, label: d + 'px' })
+                        if (d > 0)
+                          guides.push({
+                            x1: (b.left + b.width) * zoom,
+                            y1: midAy,
+                            w: d * zoom,
+                            h: 1,
+                            label: d + 'px'
+                          })
                       }
                       return guides.map((g, i) => (
                         <div
@@ -2507,59 +2560,61 @@ export const Studio = forwardRef<
                       : t('返回选取模式以编辑图层', 'Switch back to Select mode to edit layers')}
                   </span>
                 )}
-                {layer && inspecting && ready && bounds && bounds.width > 0 && bounds.height > 0 && (
-                  <div
-                    className="markBar"
-                    aria-label={t('画布快捷操作', 'Canvas quick actions')}
-                  >
-                    <span className="markTag">{layerTitle(layer)}</span>
-                    {canEditStructure(layer) && (
-                      <>
+                {layer &&
+                  inspecting &&
+                  ready &&
+                  bounds &&
+                  bounds.width > 0 &&
+                  bounds.height > 0 && (
+                    <div className="markBar" aria-label={t('画布快捷操作', 'Canvas quick actions')}>
+                      <span className="markTag">{layerTitle(layer)}</span>
+                      {canEditStructure(layer) && (
+                        <>
+                          <button
+                            type="button"
+                            title={t('上移 (Alt+↑)', 'Move up (Alt+↑)')}
+                            disabled={!prevSibling}
+                            onClick={() => structureOp('up')}
+                          >
+                            <ArrowUp />
+                          </button>
+                          <button
+                            type="button"
+                            title={t('下移 (Alt+↓)', 'Move down (Alt+↓)')}
+                            disabled={!nextSibling}
+                            onClick={() => structureOp('down')}
+                          >
+                            <ArrowDown />
+                          </button>
+                          <button
+                            type="button"
+                            title={t('复制 (⌘/Ctrl+D)', 'Duplicate (⌘/Ctrl+D)')}
+                            onClick={() => structureOp('duplicate')}
+                          >
+                            <Copy />
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            title={t('删除 (Delete)', 'Delete (Delete)')}
+                            disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
+                            onClick={() => structureOp('delete')}
+                          >
+                            <Trash2 />
+                          </button>
+                        </>
+                      )}
+                      {visual && (
                         <button
                           type="button"
-                          title={t('上移 (Alt+↑)', 'Move up (Alt+↑)')}
-                          disabled={!prevSibling}
-                          onClick={() => structureOp('up')}
+                          title={t('定位源码', 'Locate source')}
+                          onClick={() => showFile(layer.path ?? project.entry)}
                         >
-                          <ArrowUp />
+                          <CodeXml />
                         </button>
-                        <button
-                          type="button"
-                          title={t('下移 (Alt+↓)', 'Move down (Alt+↓)')}
-                          disabled={!nextSibling}
-                          onClick={() => structureOp('down')}
-                        >
-                          <ArrowDown />
-                        </button>
-                        <button
-                          type="button"
-                          title={t('复制 (⌘/Ctrl+D)', 'Duplicate (⌘/Ctrl+D)')}
-                          onClick={() => structureOp('duplicate')}
-                        >
-                          <Copy />
-                        </button>
-                        <button
-                          type="button"
-                          className="danger"
-                          title={t('删除 (Delete)', 'Delete (Delete)')}
-                          disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
-                          onClick={() => structureOp('delete')}
-                        >
-                          <Trash2 />
-                        </button>
-                      </>
-                    )}
-                    {visual && (
-                      <button
-                        type="button"
-                        title={t('定位源码', 'Locate source')}
-                        onClick={() => showFile(layer.path ?? project.entry)}
-                      >
-                        <CodeXml />
-                      </button>
-                    )}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  )}
               </nav>
             )}
           </div>
@@ -2697,12 +2752,20 @@ export const Studio = forwardRef<
                       &lt;{bridgePicked.tag}&gt;
                     </strong>
                     {bridgePicked.className && (
-                      <p style={{ fontSize: 11, color: '#6b7280', margin: '4px 0 0', wordBreak: 'break-all' }}>
+                      <p
+                        style={{
+                          fontSize: 11,
+                          color: '#6b7280',
+                          margin: '4px 0 0',
+                          wordBreak: 'break-all'
+                        }}
+                      >
                         .{bridgePicked.className.split(/\s+/).filter(Boolean).join('.')}
                       </p>
                     )}
                     <p style={{ fontSize: 11, color: '#6b7280', margin: '4px 0 0' }}>
-                      {Math.round(bridgePicked.bounds.width)} × {Math.round(bridgePicked.bounds.height)} px
+                      {Math.round(bridgePicked.bounds.width)} ×{' '}
+                      {Math.round(bridgePicked.bounds.height)} px
                     </p>
                   </div>
                   {bridgeMatchedFile && (
@@ -2765,7 +2828,10 @@ export const Studio = forwardRef<
                     const matchedTokens = tokensForProperty(designTokens, bridgeFocusProp)
                     if (!matchedTokens.length) return null
                     return (
-                      <div className="tokenTray" aria-label={t('设计系统 Token', 'Design system tokens')}>
+                      <div
+                        className="tokenTray"
+                        aria-label={t('设计系统 Token', 'Design system tokens')}
+                      >
                         <small>
                           {t('项目 Token', 'Tokens')} · {propertyLabel(bridgeFocusProp)}
                         </small>
@@ -2828,7 +2894,11 @@ export const Studio = forwardRef<
                       ['gap', t('间距', 'Gap'), bridgePicked.styles.gap],
                       ['font-size', t('字号', 'Font size'), bridgePicked.styles.fontSize],
                       ['color', t('文字色', 'Text color'), bridgePicked.styles.color],
-                      ['background-color', t('背景色', 'Background'), bridgePicked.styles.backgroundColor]
+                      [
+                        'background-color',
+                        t('背景色', 'Background'),
+                        bridgePicked.styles.backgroundColor
+                      ]
                     ] as const
                   ).map(([prop, label, val]) => (
                     <label key={prop} style={{ display: 'grid', gap: 4, fontSize: 12 }}>
@@ -2839,7 +2909,14 @@ export const Studio = forwardRef<
                         onFocus={() => setBridgeFocusProp(prop)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
-                            const next = (e.target as HTMLInputElement).value.trim()
+                            const rawInput = (e.target as HTMLInputElement).value.trim()
+                            let next: string
+                            try {
+                              next = normalize(prop, rawInput)
+                            } catch (err) {
+                              onNotice((err as Error).message)
+                              return
+                            }
                             const twPatched = patchBridgeTailwind(
                               project,
                               bridgePicked,
@@ -2916,7 +2993,10 @@ export const Studio = forwardRef<
                   {changed > 0 && (
                     <button className="primary" onClick={showChanges}>
                       <Check />
-                      {t(`查看并应用到本地源码（${changed}）`, `Review & apply to disk (${changed})`)}
+                      {t(
+                        `查看并应用到本地源码（${changed}）`,
+                        `Review & apply to disk (${changed})`
+                      )}
                     </button>
                   )}
                   <p style={{ fontSize: 11, color: '#6b7280', margin: 0 }}>
@@ -2989,7 +3069,10 @@ export const Studio = forwardRef<
                   </div>
                 )}
                 {canEditStructure(layer) && (
-                  <div className="structBar" aria-label={t('元素结构操作', 'Element structure actions')}>
+                  <div
+                    className="structBar"
+                    aria-label={t('元素结构操作', 'Element structure actions')}
+                  >
                     <button
                       type="button"
                       title={t('复制当前元素 (⌘/Ctrl+D)', 'Duplicate element (⌘/Ctrl+D)')}
@@ -3064,13 +3147,7 @@ export const Studio = forwardRef<
               </p>
             )}
             <div className="bottomControl">
-              <input
-                ref={syncInputRef}
-                type="file"
-                accept=".zip"
-                hidden
-                onChange={loadSyncFiles}
-              />
+              <input ref={syncInputRef} type="file" accept=".zip" hidden onChange={loadSyncFiles} />
               <button
                 className="outline"
                 title={t(
@@ -3088,7 +3165,8 @@ export const Studio = forwardRef<
               </button>
               <button className="outline" onClick={showChanges}>
                 <FileDiff />
-                {visual ? t('查看修改', 'Review Edits') : t('查看代码变更', 'Review Diff')} ({changed})
+                {visual ? t('查看修改', 'Review Edits') : t('查看代码变更', 'Review Diff')} (
+                {changed})
               </button>
             </div>
           </aside>

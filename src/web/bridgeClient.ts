@@ -1,8 +1,9 @@
 import { isReact, isVue, source, type Project } from './project'
-import type { Property } from './styleSource'
+import { normalize, properties, type Property } from './styleSource'
 import { hasTailwind, tailwindPatch, tailwindProperties } from './tailwindSource'
-import { patchJsxStyleAttr } from './reactComponent'
+import { patchJsxStyleAttr } from './jsxStyle'
 import type { Layer } from './render'
+import { normalizeBridgeCssValue, patchBridgeCssSources } from './bridgeCss'
 
 export interface BridgeTreeNode {
   id: string
@@ -12,7 +13,27 @@ export interface BridgeTreeNode {
   depth: number
   component: string
 }
-import { patchBridgeCssSources } from './bridgeCss'
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function safeTagName(tag: string | undefined): string | undefined {
+  if (!tag) return undefined
+  const clean = tag.trim().toLowerCase()
+  return /^[a-z][a-z0-9-]*$/.test(clean) ? clean : undefined
+}
+
+export function matchBridgeComponentFile<T extends { path: string }>(
+  sources: readonly T[],
+  componentName: string | undefined
+): T | undefined {
+  const clean = componentName?.trim()
+  if (!clean) return undefined
+  const escaped = escapeRegExp(clean)
+  const re = new RegExp(`(^|/)${escaped}\\.(tsx|jsx|vue)$`, 'i')
+  return sources.find((f) => re.test(f.path))
+}
 
 export interface BridgeConfig {
   url: string
@@ -30,7 +51,10 @@ export interface BridgePickedElement {
   styles: Record<string, string>
 }
 
-export async function connectBridge(rawUrl: string, token: string): Promise<{
+export async function connectBridge(
+  rawUrl: string,
+  token: string
+): Promise<{
   name: string
   project: Project
 }> {
@@ -102,11 +126,12 @@ export async function applyChangesToBridge(
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok || !data.ok) {
-    const detail = Array.isArray(data.conflicts) && data.conflicts.length
-      ? `以下本地路径存在冲突，已阻止覆盖：${data.conflicts.join('、')}`
-      : Array.isArray(data.unrecovered) && data.unrecovered.length
-        ? `写回中断，待人工核对：${data.unrecovered.join('、')}`
-        : data.error || `写回失败（HTTP ${res.status}）`
+    const detail =
+      Array.isArray(data.conflicts) && data.conflicts.length
+        ? `以下本地路径存在冲突，已阻止覆盖：${data.conflicts.join('、')}`
+        : Array.isArray(data.unrecovered) && data.unrecovered.length
+          ? `写回中断，待人工核对：${data.unrecovered.join('、')}`
+          : data.error || `写回失败（HTTP ${res.status}）`
     return { ok: false, written: [], error: detail }
   }
   for (const item of payload) {
@@ -149,16 +174,25 @@ export function patchBridgeTailwind(
   preferredPath?: string
 ): { path: string; next: string; before: string; after: string } | undefined {
   if (!hasTailwind(project) || !tailwindProperties.has(prop)) return undefined
+  const safeTag = safeTagName(el.tag)
+  if (!safeTag) return undefined
+  let cleanVal: string
+  try {
+    cleanVal = normalize(prop, value)
+  } catch {
+    return undefined
+  }
   const rawClass = el.className.trim().replace(/\s+/g, ' ')
   if (!rawClass) return undefined
   const wantedTokens = rawClass.split(' ')
-  const attrRe = /\b(className|class)\s*=\s*"([^"]+)"/g
+  const attrRe = /\b(className|class)\s*=\s*(["'])([^"']+)\2/g
 
   const candidates: {
     file: Project['sources'][number]
     from: number
     to: number
     attr: 'class' | 'className'
+    quote: '"' | "'"
     val: string
     score: number
   }[] = []
@@ -166,7 +200,8 @@ export function patchBridgeTailwind(
   for (const file of candidateTemplateFiles(project, preferredPath)) {
     for (const m of file.text.matchAll(attrRe)) {
       const attr = m[1] as 'class' | 'className'
-      const val = m[2]
+      const quote = m[2] as '"' | "'"
+      const val = m[3]
       const norm = val.trim().replace(/\s+/g, ' ')
       const from = m.index!
       const to = from + m[0].length
@@ -178,10 +213,10 @@ export function patchBridgeTailwind(
       }
       if (!score) continue
       const nearby = file.text.slice(Math.max(0, from - 120), Math.min(file.text.length, to + 160))
-      if (new RegExp(`<${el.tag}\\b`, 'i').test(nearby)) score += 20
+      if (new RegExp(`<${escapeRegExp(safeTag)}\\b`, 'i').test(nearby)) score += 20
       if (el.text && nearby.includes(el.text)) score += 20
       if (file.path === preferredPath) score += 10
-      candidates.push({ file, from, to, attr, val, score })
+      candidates.push({ file, from, to, attr, quote, val, score })
     }
   }
   if (!candidates.length) return undefined
@@ -192,19 +227,21 @@ export function patchBridgeTailwind(
   const stubLayer = {
     id: 'bridge',
     path: best.file.path,
-    tag: el.tag,
-    name: el.tag,
+    tag: safeTag,
+    name: safeTag,
     depth: 0,
     from: best.from,
     to: best.to,
     line: 1,
     classAttr: { from: best.from, to: best.to, value: best.val, attr: best.attr }
   } as Layer
-  const patch = tailwindPatch(project, stubLayer, prop, value)
+  const patch = tailwindPatch(project, stubLayer, prop, cleanVal)
   if (!patch) return undefined
-  const next = best.file.text.slice(0, patch.from) + patch.insert + best.file.text.slice(patch.to)
-  if (next === best.file.text) return undefined
   const nextVal = patch.insert.match(/"([^"]*)"/)?.[1] ?? best.val
+  const insertText =
+    best.quote === "'" && !nextVal.includes("'") ? `${best.attr}='${nextVal}'` : patch.insert
+  const next = best.file.text.slice(0, patch.from) + insertText + best.file.text.slice(patch.to)
+  if (next === best.file.text) return undefined
   return { path: best.file.path, next, before: best.val, after: nextVal }
 }
 
@@ -216,10 +253,11 @@ export function patchBridgeText(
   nextText: string,
   preferredPath?: string
 ): { path: string; next: string; before: string; after: string } | undefined {
+  const safeTag = safeTagName(el.tag)
   const oldText = el.text.trim()
-  if (!oldText || oldText === nextText) return undefined
-  const escaped = oldText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const re = new RegExp(`(>\\s*)(${escaped})(\\s*<\\/${el.tag}\\s*>)`, 'gi')
+  if (!safeTag || !oldText || oldText === nextText) return undefined
+  const escaped = escapeRegExp(oldText)
+  const re = new RegExp(`(>\\s*)(${escaped})(\\s*<\\/${escapeRegExp(safeTag)}\\s*>)`, 'gi')
 
   const candidates: {
     file: Project['sources'][number]
@@ -234,7 +272,10 @@ export function patchBridgeText(
       const end = start + m[2].length
       let score = 10
       const beforeCtx = file.text.slice(Math.max(0, m.index! - 200), m.index!)
-      if (el.className && el.className.split(/\s+/).some((c) => c.length > 2 && beforeCtx.includes(c))) {
+      if (
+        el.className &&
+        el.className.split(/\s+/).some((c) => c.length > 2 && beforeCtx.includes(c))
+      ) {
         score += 30
       }
       if (file.path === preferredPath) score += 10
@@ -246,7 +287,16 @@ export function patchBridgeText(
   if (candidates.length > 1 && candidates[0].score === candidates[1].score) return undefined
 
   const best = candidates[0]
-  const next = best.file.text.slice(0, best.start) + nextText + best.file.text.slice(best.end)
+  const jsxFile = isReact(best.file.path)
+  const vueFile = isVue(best.file.path)
+  const safeInsert = nextText
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('{{', vueFile ? '&#123;&#123;' : '{{')
+    .replaceAll('{', jsxFile ? '&#123;' : '{')
+    .replaceAll('}', jsxFile ? '&#125;' : '}')
+  const next = best.file.text.slice(0, best.start) + safeInsert + best.file.text.slice(best.end)
   return { path: best.file.path, next, before: oldText, after: nextText }
 }
 
@@ -259,6 +309,20 @@ export function patchBridgeInlineStyle(
   value: string,
   preferredPath?: string
 ): { path: string; next: string; before: string; after: string } | undefined {
+  const safeTag = safeTagName(el.tag)
+  if (!safeTag) return undefined
+  let cleanVal: string | undefined
+  if (properties.includes(prop as Property)) {
+    try {
+      cleanVal = normalize(prop as Property, value)
+    } catch {
+      return undefined
+    }
+  } else {
+    cleanVal = normalizeBridgeCssValue(prop, value)
+  }
+  if (!cleanVal) return undefined
+
   const jsxFiles = candidateTemplateFiles(project, preferredPath).filter((f) =>
     /\.[cm]?[jt]sx$/i.test(f.path)
   )
@@ -277,9 +341,12 @@ export function patchBridgeInlineStyle(
       const to = from + m[0].length
       const beforeTag = file.text.slice(Math.max(0, from - 160), from)
       const afterTag = file.text.slice(to, Math.min(file.text.length, to + 160))
-      if (!new RegExp(`<${el.tag}\\b[^>]*$`, 'i').test(beforeTag)) continue
+      if (!new RegExp(`<${escapeRegExp(safeTag)}\\b[^>]*$`, 'i').test(beforeTag)) continue
       let score = 20
-      if (el.className && el.className.split(/\s+/).some((c) => c.length > 2 && (beforeTag + afterTag).includes(c))) {
+      if (
+        el.className &&
+        el.className.split(/\s+/).some((c) => c.length > 2 && (beforeTag + afterTag).includes(c))
+      ) {
         score += 30
       }
       if (el.text && afterTag.includes(el.text)) score += 30
@@ -292,7 +359,7 @@ export function patchBridgeInlineStyle(
   if (candidates.length > 1 && candidates[0].score === candidates[1].score) return undefined
 
   const best = candidates[0]
-  const patchedAttr = patchJsxStyleAttr(best.raw, [[prop, value]])
+  const patchedAttr = patchJsxStyleAttr(best.raw, [[prop, cleanVal]])
   if (!patchedAttr || patchedAttr === best.raw) return undefined
   const next = best.file.text.slice(0, best.from) + patchedAttr + best.file.text.slice(best.to)
   return { path: best.file.path, next, before: best.raw, after: patchedAttr }

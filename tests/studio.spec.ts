@@ -217,7 +217,9 @@ test('BUG-07 & BUG-09: inline text edit blocks Shift+Enter on normal paragraphs 
   // 1) Drag target right so there is a layout edit on the project undo stack.
   await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
   await page.mouse.down()
-  await page.mouse.move(before.x + before.width / 2 + 35, before.y + before.height / 2, { steps: 5 })
+  await page.mouse.move(before.x + before.width / 2 + 35, before.y + before.height / 2, {
+    steps: 5
+  })
   await page.mouse.up()
   await expect(page.locator('[data-property="left"]')).toBeVisible()
   const movedBox = (await target.boundingBox())!

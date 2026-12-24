@@ -88,7 +88,10 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
     const radiusInput = page.locator('.property').getByLabel('圆角')
     await radiusInput.fill('24px')
     await radiusInput.press('Enter')
-    await page.locator('.property').getByRole('button', { name: /查看并应用到本地源码/ }).click()
+    await page
+      .locator('.property')
+      .getByRole('button', { name: /查看并应用到本地源码/ })
+      .click()
     await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
     await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
     expect(await readFile(cssPath, 'utf8')).toContain('border-radius: 24px;')
@@ -121,7 +124,10 @@ test('v1.1 Bridge: edits static Tailwind className and text directly from live D
   await mkdir(join(work, 'src'), { recursive: true })
   await writeFile(
     join(work, 'package.json'),
-    JSON.stringify({ name: 'tw-bridge', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } }),
+    JSON.stringify({
+      name: 'tw-bridge',
+      dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' }
+    }),
     'utf8'
   )
   const appPath = join(work, 'src/App.tsx')
@@ -192,7 +198,10 @@ test('v1.1 Bridge: edits static Tailwind className and text directly from live D
     await expect(liveFrame.locator('button')).toHaveText('Deploy now')
 
     // 3) Apply directly to local disk via bridge /write.
-    await page.locator('.property').getByRole('button', { name: /查看并应用到本地源码/ }).click()
+    await page
+      .locator('.property')
+      .getByRole('button', { name: /查看并应用到本地源码/ })
+      .click()
     await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
     await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
 
@@ -270,7 +279,10 @@ test('v1.1 Bridge: selects element via live DOM layer tree and patches JSX inlin
     await radiusInput.fill('24px')
     await radiusInput.press('Enter')
 
-    await page.locator('.property').getByRole('button', { name: /查看并应用到本地源码/ }).click()
+    await page
+      .locator('.property')
+      .getByRole('button', { name: /查看并应用到本地源码/ })
+      .click()
     await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
     await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
 

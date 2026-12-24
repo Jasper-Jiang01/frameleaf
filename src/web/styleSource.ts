@@ -1,6 +1,6 @@
 import postcss, { type Container } from 'postcss'
 import { isHtml, isReact, type Project } from './project'
-import { cssToJsxStyle, patchJsxStyleAttr } from './reactComponent'
+import { cssToJsxStyle, patchJsxStyleAttr } from './jsxStyle'
 import { hasTailwind, tailwindPatch, tailwindProperties } from './tailwindSource'
 import type { Layer } from './render'
 
@@ -224,7 +224,7 @@ export function normalize(prop: Property, input: string) {
     /[;{}<>]/.test(value) ||
     value.includes('/*') ||
     /!\s*important/i.test(value) ||
-    !CSS.supports(prop, value)
+    (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && !CSS.supports(prop, value))
   )
     throw Error('无效的 ' + prop + ' 值，原代码已保留')
   if (
@@ -482,6 +482,29 @@ export function applyStyleEdits(
       const { from, to } = group[0].patch
       const pairs = group.map((g) => g.edit)
       if (from < to) {
+        const isTw =
+          hasTailwind(project) &&
+          scope !== 'inline' &&
+          layer.classAttr &&
+          from === layer.classAttr.from &&
+          to === layer.classAttr.to
+        if (isTw && layer.classAttr) {
+          let curLayer: Layer = layer
+          let lastPatch: Patch | undefined
+          for (const [prop, val] of pairs) {
+            const nextPatch = tailwindPatch(project, curLayer, prop, val)
+            if (!nextPatch) break
+            lastPatch = nextPatch
+            const m = nextPatch.insert.match(/^(?:class|className)=["']([^"']*)["']$/)
+            if (m && curLayer.classAttr) {
+              curLayer = { ...curLayer, classAttr: { ...curLayer.classAttr, value: m[1] } }
+            }
+          }
+          if (lastPatch) {
+            merged.push({ from, to, insert: lastPatch.insert })
+            continue
+          }
+        }
         if (isReact(path)) {
           const patched = patchJsxStyleAttr(text.slice(from, to), pairs)
           if (!patched) throw Error('此 JSX 样式对象包含动态表达式，请在源码中修改')

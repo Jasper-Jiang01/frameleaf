@@ -106,14 +106,23 @@ export function isSingleJsxRoot(text: string, start: number): boolean {
 // Locate the complete element range [start, end) in HTML / Vue template / JSX
 // given the opening tag offsets [layer.from, layer.to]. Returns undefined if
 // the span cannot be determined unambiguously.
-export function findElementSpan(text: string, layer: Pick<Layer, 'tag' | 'from' | 'to'>): ElementSpan | undefined {
+export function findElementSpan(
+  text: string,
+  layer: Pick<Layer, 'tag' | 'from' | 'to'>
+): ElementSpan | undefined {
   const { tag, from, to } = layer
   if (from < 0 || to <= from || to > text.length) return undefined
   const openTag = text.slice(from, to)
   const tagLower = tag.toLowerCase()
   if (!openTag.startsWith('<') || !openTag.endsWith('>')) return undefined
-  const openName = openTag.slice(1).match(/^([A-Za-z][A-Za-z0-9:._-]*)/)?.[1]?.toLowerCase()
+  const openNameRaw = openTag.slice(1).match(/^([A-Za-z][A-Za-z0-9:._-]*)/)?.[1]
+  const openName = openNameRaw?.toLowerCase()
   if (openName !== tagLower) return undefined
+  // If the target tag in source is lowercase (e.g. `<header>`), never collide with a PascalCase
+  // JSX component of the same spelling (e.g. `<Header>` or `<Header<Props> />`).
+  const isLowerSourceTag = openNameRaw === tagLower
+  const matchesTargetTag = (rawTagName: string) =>
+    isLowerSourceTag ? rawTagName === tagLower : rawTagName.toLowerCase() === tagLower
 
   if (openTag.endsWith('/>') || voidTags.has(tagLower)) {
     return { start: from, end: to }
@@ -148,9 +157,9 @@ export function findElementSpan(text: string, layer: Pick<Layer, 'tag' | 'from' 
       if (text[i + 1] === '/') {
         const closeMatch = text.slice(i + 2).match(/^([A-Za-z][A-Za-z0-9:._-]*)\s*>/)
         if (closeMatch) {
-          const closeName = closeMatch[1].toLowerCase()
+          const closeNameRaw = closeMatch[1]
           const closeEnd = i + 2 + closeMatch[0].length
-          if (closeName === tagLower) {
+          if (matchesTargetTag(closeNameRaw)) {
             depth--
             if (depth === 0) return { start: from, end: closeEnd }
           }
@@ -158,31 +167,46 @@ export function findElementSpan(text: string, layer: Pick<Layer, 'tag' | 'from' 
           continue
         }
       } else if (/[A-Za-z]/.test(text[i + 1] ?? '')) {
-        // Opening tag <name ...>
+        // Opening tag <name ...> (including TSX generics like <Header<ItemProps> />)
         const nameMatch = text.slice(i + 1).match(/^([A-Za-z][A-Za-z0-9:._-]*)/)
         if (nameMatch) {
-          const name = nameMatch[1].toLowerCase()
+          const rawName = nameMatch[1]
+          const name = rawName.toLowerCase()
           let j = i + 1 + nameMatch[0].length
           let quote = ''
           let braceDepth = 0
+          let angleDepth = 0
           while (j < len) {
             const ch = text[j]
             if (quote) {
               if (ch === '\\') j++
               else if (ch === quote) quote = ''
+            } else if (braceDepth > 0 && ch === '/' && text[j + 1] === '/') {
+              const nl = text.indexOf('\n', j + 2)
+              j = nl < 0 ? len : nl
+              continue
+            } else if (braceDepth > 0 && ch === '/' && text[j + 1] === '*') {
+              const endC = text.indexOf('*/', j + 2)
+              j = endC < 0 ? len : endC + 1
             } else if (ch === '"' || ch === "'" || ch === '`') {
               quote = ch
             } else if (ch === '{') {
               braceDepth++
             } else if (ch === '}' && braceDepth > 0) {
               braceDepth--
+            } else if (ch === '<' && braceDepth === 0) {
+              angleDepth++
             } else if (ch === '>' && braceDepth === 0) {
-              const selfClosing = text[j - 1] === '/'
-              if (name === tagLower && !selfClosing && !voidTags.has(name)) {
-                depth++
+              if (angleDepth > 0) {
+                angleDepth--
+              } else {
+                const selfClosing = text[j - 1] === '/'
+                if (matchesTargetTag(rawName) && !selfClosing && !voidTags.has(name)) {
+                  depth++
+                }
+                j++
+                break
               }
-              j++
-              break
             }
             j++
           }
@@ -230,7 +254,10 @@ export function duplicateElement(
   return text.slice(0, span.end) + sep + snippet + text.slice(span.end)
 }
 
-export function deleteElement(text: string, layer: Pick<Layer, 'tag' | 'from' | 'to'>): string | undefined {
+export function deleteElement(
+  text: string,
+  layer: Pick<Layer, 'tag' | 'from' | 'to'>
+): string | undefined {
   if (!canEditStructure(layer)) return undefined
   const span = findElementSpan(text, layer)
   if (!span) return undefined

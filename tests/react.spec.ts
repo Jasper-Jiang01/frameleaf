@@ -132,7 +132,10 @@ export default function Card() {
   const archive = Buffer.from(
     zipSync({
       'package.json': strToU8(
-        JSON.stringify({ name: 'tw-react', dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' } })
+        JSON.stringify({
+          name: 'tw-react',
+          dependencies: { react: '^19.0.0', tailwindcss: '^4.0.0' }
+        })
       ),
       'index.html': strToU8(
         '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
@@ -166,9 +169,7 @@ export default function Card() {
   const exported = unzipSync(await download(page))
   const outCard = strFromU8(exported['src/Card.tsx'])
   expect(outCard).toBe(
-    cardSource
-      .replace('rounded-xl', 'rounded-3xl')
-      .replace('bg-emerald-700', 'bg-[#087e72]')
+    cardSource.replace('rounded-xl', 'rounded-3xl').replace('bg-emerald-700', 'bg-[#087e72]')
   )
 })
 

@@ -80,11 +80,7 @@ export function CodePanel({
     <div className="codePanel">
       <div className="modes">
         {modes.map((m) => (
-          <button
-            key={m}
-            className={mode === m ? 'active' : undefined}
-            onClick={() => setMode(m)}
-          >
+          <button key={m} className={mode === m ? 'active' : undefined} onClick={() => setMode(m)}>
             {m === 'html' ? 'HTML' : m === 'vue' ? 'Vue' : 'React'}
           </button>
         ))}
@@ -115,9 +111,7 @@ export function CodePanel({
             <Download />
             下载源码 ZIP
           </button>
-          <small>
-            含样式和资源的{mode === 'html' ? '页面片段' : '组件源码'}，需接入项目使用。
-          </small>
+          <small>含样式和资源的{mode === 'html' ? '页面片段' : '组件源码'}，需接入项目使用。</small>
         </>
       )}
     </div>

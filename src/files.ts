@@ -1,4 +1,3 @@
-import { figFormat, penFormat, sketchFormat } from '@open-pencil/core/io'
 import type { SceneGraph } from '@open-pencil/scene-graph'
 
 export interface Draft {
@@ -7,6 +6,7 @@ export interface Draft {
 }
 
 export async function parse(name: string, data: Uint8Array) {
+  const { figFormat, penFormat, sketchFormat } = await import('@open-pencil/core/io')
   const format = [figFormat, penFormat, sketchFormat].find((f) => f.matchesFile?.(name))
   if (!format?.readDocument) throw Error('无法识别文件格式')
   const { graph } = await format.readDocument({ name, data })
@@ -15,6 +15,7 @@ export async function parse(name: string, data: Uint8Array) {
 }
 
 export async function serialize(graph: SceneGraph, title: string): Promise<Draft> {
+  const { figFormat } = await import('@open-pencil/core/io')
   const { data } = await figFormat.writeDocument!(graph, { documentName: title })
   if (typeof data === 'string') throw Error('设计文件编码错误')
   return { title, bytes: data }
@@ -26,6 +27,15 @@ export function download(name: string, data: Uint8Array) {
   link.download = name
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+}
+
+export function dataUrl(bytes: Uint8Array, type: string) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = reject
+    reader.readAsDataURL(new Blob([new Uint8Array(bytes)], { type }))
+  })
 }
 
 export function localDraft(next?: Draft) {

@@ -8,14 +8,26 @@ const excluded = /\.(pem|key|p12|pfx|jks|keystore|crt|cer|env|zip|tar|gz|7z|db|s
 function check(count: number, bytes: number) {
   if (count > maxFiles || bytes > maxSize) throw Error('单次导入上限为 1000 个文件、40 MB')
 }
-function include(path: string) {
-  if (!path || path.endsWith('/') || path.endsWith('frameleaf-deps.json')) return false
+function normalizeArchivePath(raw: string) {
+  return raw.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
+}
+
+function include(rawPath: string) {
+  const path = normalizeArchivePath(rawPath)
+  if (!path) return false
+  const trimmed = path.endsWith('/') ? path.slice(0, -1) : path
+  if (!trimmed) return false
   if (
-    /[:\\\x00-\x1f]/.test(path) ||
-    path.split('/').some((n) => !n || ['.', '..', '__proto__'].includes(n))
+    path.startsWith('/') ||
+    /[\x00-\x1f]/.test(path) ||
+    /^[a-zA-Z]:\//.test(path) ||
+    trimmed.split('/').some((n) => !n || ['.', '..', '__proto__'].includes(n))
   )
     throw Error('项目文件路径无效')
-  return !skip.test(path) && !excluded.test(path)
+  if (path.endsWith('/') || path.endsWith('frameleaf-deps.json')) return false
+  if (skip.test(path) || excluded.test(path)) return false
+  if (path.includes(':')) throw Error('项目文件路径无效')
+  return true
 }
 
 // Count actual decompressed bytes as well as sizes declared in the archive.
@@ -25,7 +37,8 @@ async function unpack(file: File) {
   let total = 0,
     count = 0
   const archive = new Unzip((entry) => {
-    if (!include(entry.name)) return
+    const cleanName = normalizeArchivePath(entry.name)
+    if (!include(cleanName)) return
     check(++count, total + (entry.originalSize ?? 0))
     const chunks: Uint8Array<ArrayBuffer>[] = []
     entry.ondata = (err, data, final) => {
@@ -33,7 +46,7 @@ async function unpack(file: File) {
       total += data.length
       check(count, total)
       chunks.push(data.slice())
-      if (final) items.push({ path: entry.name, file: new Blob(chunks) })
+      if (final) items.push({ path: cleanName, file: new Blob(chunks) })
     }
     entry.start()
   })

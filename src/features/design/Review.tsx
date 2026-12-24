@@ -290,7 +290,11 @@ export function Review({
               移除截图
             </button>
           )}
-          <button className="outline" disabled={!design} onClick={() => fileInputRef.current?.click()}>
+          <button
+            className="outline"
+            disabled={!design}
+            onClick={() => fileInputRef.current?.click()}
+          >
             <ImagePlus />
             {shot ? '替换截图' : '导入截图'}
           </button>
@@ -427,10 +431,7 @@ export function Review({
           </div>
           {comparison ? (
             <div className="details">
-              <span
-                className="ratio"
-                title={comparison.count.toLocaleString() + ' 个像素超出容差'}
-              >
+              <span className="ratio" title={comparison.count.toLocaleString() + ' 个像素超出容差'}>
                 <b className="pink" />
                 差异像素 {((100 * comparison.count) / (width * height)).toFixed(2)}%
               </span>

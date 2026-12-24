@@ -1,9 +1,7 @@
 import { type Editor } from '@open-pencil/core'
-import { layerCode } from '@open-pencil/core/io'
 import { strToU8, zipSync } from 'fflate'
-import { download } from '../files'
+import { dataUrl, download } from '../files'
 import { importTree, checkTree } from './importTree'
-import { dataUrl } from '../preview'
 
 export interface Source {
   path: string
@@ -82,6 +80,7 @@ export async function fromDesign(ed: Editor) {
         .filter((n) => n.visible)
         .map((n) => n.id)
   if (!ids.length) return blankProject()
+  const { layerCode } = await import('@open-pencil/core/io')
   const [entry, ...files] = await layerCode(ed.graph, ids, { framework: 'html', styling: 'css' })
   if (typeof entry?.content !== 'string' || !entry.content.trim())
     throw Error('选区无法生成 HTML，请尝试其他图层')
