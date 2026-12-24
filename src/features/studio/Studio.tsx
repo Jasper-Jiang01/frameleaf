@@ -411,9 +411,9 @@ export const Studio = forwardRef<
   const moveStateRef = useRef<
     | {
         el: HTMLElement
-        origPos: string
-        origLeft: string
-        origTop: string
+        origTransform: string
+        origWillChange: string
+        baseTransform: string
         basePos: string
         baseLeft: number
         baseTop: number
@@ -422,6 +422,9 @@ export const Studio = forwardRef<
       }
     | undefined
   >(undefined)
+  const markElRef = useRef<HTMLDivElement>(null)
+  const sizeBadgeRef = useRef<HTMLSpanElement>(null)
+  const resizeRafRef = useRef(0)
   const wheelZoomRef = useRef<(e: WheelEvent) => void>(() => {})
   const spaceKeyRef = useRef<(e: globalThis.KeyboardEvent, down: boolean) => void>(() => {})
   const resizeStateRef = useRef<
@@ -1246,17 +1249,19 @@ export const Studio = forwardRef<
       const baseTop = basePos === 'static' ? 0 : parseFloat(cs.top) || 0
       const hadStaticLeft = basePos === 'static' && cs.left !== 'auto' && cs.left !== '0px'
       const hadStaticTop = basePos === 'static' && cs.top !== 'auto' && cs.top !== '0px'
+      const baseTransform = cs.transform && cs.transform !== 'none' ? cs.transform : ''
       moveStateRef.current = {
         el,
-        origPos: el.style.position,
-        origLeft: el.style.left,
-        origTop: el.style.top,
+        origTransform: el.style.transform,
+        origWillChange: el.style.willChange,
+        baseTransform,
         basePos,
         baseLeft,
         baseTop,
         hadStaticLeft,
         hadStaticTop
       }
+      el.style.willChange = 'transform'
       setDragDelta({ dx: 0, dy: 0 })
       return
     }
@@ -1264,28 +1269,31 @@ export const Studio = forwardRef<
     if (!st) return
     if (phase === 'cancel') {
       moveStateRef.current = undefined
+      st.el.style.transform = st.origTransform
+      st.el.style.willChange = st.origWillChange
+      if (markElRef.current) markElRef.current.style.transform = ''
       setDragDelta(null)
-      st.el.style.position = st.origPos
-      st.el.style.left = st.origLeft
-      st.el.style.top = st.origTop
       measure()
       return
     }
     if (phase === 'move') {
-      st.el.style.position = st.basePos === 'static' ? 'relative' : st.basePos
-      st.el.style.left = Math.round(st.baseLeft + dx) + 'px'
-      st.el.style.top = Math.round(st.baseTop + dy) + 'px'
-      setDragDelta({ dx, dy })
-      const rect = st.el.getBoundingClientRect()
-      setBounds({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })
+      const t = `translate3d(${dx}px, ${dy}px, 0)`
+      st.el.style.transform = st.baseTransform ? `${t} ${st.baseTransform}` : t
+      if (markElRef.current) {
+        const z = zoomRef.current
+        markElRef.current.style.transform = `translate3d(${dx * z}px, ${dy * z}px, 0)`
+      }
+      if (sizeBadgeRef.current) {
+        sizeBadgeRef.current.textContent = `${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}`
+      }
       return
     }
     // phase === 'end'
     moveStateRef.current = undefined
+    st.el.style.transform = st.origTransform
+    st.el.style.willChange = st.origWillChange
+    if (markElRef.current) markElRef.current.style.transform = ''
     setDragDelta(null)
-    st.el.style.position = st.origPos
-    st.el.style.left = st.origLeft
-    st.el.style.top = st.origTop
     if (dx === 0 && dy === 0) {
       measure()
       return
@@ -1361,22 +1369,26 @@ export const Studio = forwardRef<
   function moveResize(e: PointerEvent<HTMLSpanElement>) {
     const st = resizeStateRef.current
     if (!st) return
-    if (!currentNode()) return
-    const dx = (e.clientX - st.startX) / zoom
-    const dy = (e.clientY - st.startY) / zoom
-    if (st.axis === 'e' || st.axis === 'se') {
-      const w = Math.max(8, Math.round(st.startW + dx))
-      st.nextW = w
-      previewStyle('width', w + 'px')
-    }
-    if (st.axis === 's' || st.axis === 'se') {
-      const h = Math.max(8, Math.round(st.startH + dy))
-      st.nextH = h
-      previewStyle('height', h + 'px')
+    const dx = (e.clientX - st.startX) / zoomRef.current
+    const dy = (e.clientY - st.startY) / zoomRef.current
+    if (st.axis === 'e' || st.axis === 'se') st.nextW = Math.max(8, Math.round(st.startW + dx))
+    if (st.axis === 's' || st.axis === 'se') st.nextH = Math.max(8, Math.round(st.startH + dy))
+    if (!resizeRafRef.current) {
+      resizeRafRef.current = requestAnimationFrame(() => {
+        resizeRafRef.current = 0
+        const cur = resizeStateRef.current
+        if (!cur || !currentNode()) return
+        if (cur.nextW !== undefined) previewStyle('width', cur.nextW + 'px')
+        if (cur.nextH !== undefined) previewStyle('height', cur.nextH + 'px')
+      })
     }
   }
 
   function endResize() {
+    if (resizeRafRef.current) {
+      cancelAnimationFrame(resizeRafRef.current)
+      resizeRafRef.current = 0
+    }
     const st = resizeStateRef.current
     if (!st) return
     const { nextW, nextH } = st
@@ -1889,7 +1901,7 @@ export const Studio = forwardRef<
     project.vue ? isVue(f.path) : project.react ? isReact(f.path) : false
   )
 
-  const fileRows = (() => {
+  const fileRows = useMemo(() => {
     const rows: { path: string; folder: boolean; depth: number }[] = []
     const seen = new Set<string>()
     for (const file of [...project.sources].sort((a, b) => a.path.localeCompare(b.path))) {
@@ -1905,7 +1917,7 @@ export const Studio = forwardRef<
       }
     }
     return rows
-  })()
+  }, [project.sources.length, filter, folders])
 
   const outline = bounds ? rectStyle(bounds) : undefined
 
@@ -2430,7 +2442,7 @@ export const Studio = forwardRef<
                     <div className="peerMark" key={idx} style={rectStyle(peer)} />
                   ))}
                   {bounds && inspecting && ready && bounds.width > 0 && bounds.height > 0 && (
-                    <div className="mark" style={outline}>
+                    <div className="mark" ref={markElRef} style={outline}>
                       <span
                         className="resizeHandle e"
                         data-handle="e"
@@ -2460,6 +2472,7 @@ export const Studio = forwardRef<
                       />
                       {(visual || dragDelta) && (bounds.width * zoom > 68 || dragDelta) && (
                         <span
+                          ref={sizeBadgeRef}
                           className={
                             'sizeBadge' +
                             ((bounds.top + bounds.height) * zoom + 23 > project.height * zoom

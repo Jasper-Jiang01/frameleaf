@@ -39,6 +39,7 @@ export function useCanvasPick(
   const [menu, setMenu] = useState<{ x: number; y: number; items: Layer[] }>()
   const panelRef = useRef<HTMLDivElement>(null)
   const editingElRef = useRef<HTMLElement | null>(null)
+  const draggingRef = useRef(false)
   const justDraggedRef = useRef(false)
   const cancelDragRef = useRef<(() => void) | null>(null)
 
@@ -238,10 +239,16 @@ export function useCanvasPick(
           let finished = false
           let lastDx = 0
           let lastDy = 0
+          let rafId = 0
 
           const teardown = (commit: boolean) => {
             if (finished) return
             finished = true
+            draggingRef.current = false
+            if (rafId) {
+              cancelAnimationFrame(rafId)
+              rafId = 0
+            }
             if (cancelDragRef.current === abortDrag) cancelDragRef.current = null
             doc.removeEventListener('pointermove', onMove, true)
             doc.removeEventListener('pointerup', onUp, true)
@@ -262,6 +269,11 @@ export function useCanvasPick(
           const abortDrag = () => teardown(false)
           cancelDragRef.current = abortDrag
 
+          const flushMove = () => {
+            rafId = 0
+            if (!finished && moved) onMoveDragRef.current?.('move', row.layer, lastDx, lastDy)
+          }
+
           const onMove = (me: PointerEvent) => {
             if (finished || me.pointerId !== activePointerId) return
             const dx = Math.round(me.clientX - startX)
@@ -269,13 +281,14 @@ export function useCanvasPick(
             if (!moved) {
               if (Math.hypot(dx, dy) < 6) return
               moved = true
+              draggingRef.current = true
               hover()
               pickRef.current(row.layer, false)
               onMoveDragRef.current?.('start', row.layer, 0, 0)
             }
             lastDx = dx
             lastDy = dy
-            onMoveDragRef.current?.('move', row.layer, dx, dy)
+            if (!rafId) rafId = requestAnimationFrame(flushMove)
           }
 
           const onUp = (ue: PointerEvent) => {
@@ -304,7 +317,8 @@ export function useCanvasPick(
             enabledRef.current &&
             !menuRef.current &&
             !panningRef?.current &&
-            !editingElRef.current
+            !editingElRef.current &&
+            !draggingRef.current
           )
             hover(rowAt(e.target)?.layer)
         },
