@@ -261,7 +261,7 @@ export function stylePatch(
     scope !== 'inline' &&
     (!field.block || field.block.inline !== undefined)
   ) {
-    if (layer.classBound && !layer.classAttr)
+    if (scope === 'rule' && layer.classBound && !layer.classAttr)
       throw Error('此元素使用动态类名，请在模板或脚本中修改绑定')
     if (layer.classAttr && tailwindProperties.has(prop)) {
       const tw = tailwindPatch(project, layer, prop, value)

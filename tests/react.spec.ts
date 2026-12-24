@@ -161,15 +161,27 @@ export default function Card() {
   await enter(page, 'background-color', '#087e72')
   await expect(button).toHaveCSS('background-color', 'rgb(8, 126, 114)')
 
-  // Dynamic className element must not be silently overwritten.
+  // Dynamic className element falls back cleanly to JSX inline style in Auto scope
+  // while preserving dynamic className verbatim, and blocks overwriting shared rule in Rule scope.
   await paper(page).locator('span').click()
+  await page.getByRole('button', { name: /共享样式|原规则/ }).click()
   await enter(page, 'color', '#e11d48')
   await expect(page.locator('.toast')).toContainText('动态类名')
+
+  await page.getByRole('button', { name: '自动', exact: true }).click()
+  await enter(page, 'color', '#e11d48')
+  await expect(paper(page).locator('span')).toHaveCSS('color', 'rgb(225, 29, 72)')
 
   const exported = unzipSync(await download(page))
   const outCard = strFromU8(exported['src/Card.tsx'])
   expect(outCard).toBe(
-    cardSource.replace('rounded-xl', 'rounded-3xl').replace('bg-emerald-700', 'bg-[#087e72]')
+    cardSource
+      .replace('rounded-xl', 'rounded-3xl')
+      .replace('bg-emerald-700', 'bg-[#087e72]')
+      .replace(
+        "<span className={saved ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>",
+        "<span className={saved ? 'text-emerald-700 font-semibold' : 'text-slate-500'} style={{ color: \"#e11d48\" }}>"
+      )
   )
 })
 

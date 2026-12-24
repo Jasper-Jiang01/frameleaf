@@ -397,6 +397,7 @@ export const Studio = forwardRef<
   const generationRef = useRef(0)
   const timeoutRef = useRef<number | undefined>(undefined)
   const debounceRef = useRef<number | undefined>(undefined)
+  const dirtyWhileHiddenRef = useRef(false)
   const batchSeqRef = useRef(0)
   const spacePanRef = useRef(false)
   spacePanRef.current = spacePan
@@ -635,6 +636,16 @@ export const Studio = forwardRef<
     }
     setPeerBounds(peers)
   }, [app, currentNode, measureHover, node, project])
+
+  const handleScopeChange = useCallback(
+    (s: Scope) => {
+      if (activeScopeRef.current === s) return
+      activeScopeRef.current = s
+      setActiveScope(s)
+      measure()
+    },
+    [measure]
+  )
 
   const cancelPreview = useCallback(() => {
     if (!restoreRef.current) return
@@ -920,7 +931,20 @@ export const Studio = forwardRef<
 
   useEffect(() => {
     requestAnimationFrame(measure)
-  }, [project.width, project.height, mode, inspecting, measure])
+  }, [project.width, project.height, size.width, size.height, zoom, mode, inspecting, measure])
+
+  useEffect(() => {
+    if (!canvas) return
+    const needsSync =
+      dirtyWhileHiddenRef.current ||
+      (!liveBridge &&
+        (!app || trustedRef.current) &&
+        project.sources.some((f) => f.text !== frameRef.current.sources.get(f.path)))
+    if (needsSync) {
+      dirtyWhileHiddenRef.current = false
+      refresh()
+    }
+  }, [app, canvas, liveBridge, project, refresh])
 
   useEffect(() => {
     dismiss()
@@ -1107,8 +1131,6 @@ export const Studio = forwardRef<
     doc.addEventListener('scroll', measure, true)
     doc.addEventListener('load', measure, true)
     doc.addEventListener('transitionend', measure, true)
-    doc.addEventListener('pointerout', () => requestAnimationFrame(measure))
-    doc.addEventListener('pointerover', () => requestAnimationFrame(measure))
     attach(doc)
     measure()
     void doc.fonts.ready.then(measure)
@@ -1122,7 +1144,7 @@ export const Studio = forwardRef<
       buildingRef.current ||
       problemRef.current ||
       !file ||
-      project.sources.some((f) => f.text !== frameRef.current.sources.get(f.path))
+      file.text !== frameRef.current.sources.get(file.path)
     ) {
       onNotice('正在刷新预览，请稍后再试')
       return false
@@ -1447,6 +1469,10 @@ export const Studio = forwardRef<
   function editCode(text: string) {
     write(active, text)
     window.clearTimeout(debounceRef.current)
+    if (!canvasRef.current) {
+      dirtyWhileHiddenRef.current = true
+      return
+    }
     debounceRef.current = window.setTimeout(refresh, 160)
   }
 
@@ -2704,10 +2730,21 @@ export const Studio = forwardRef<
                   </button>
                 )}
               </div>
-              {!app && !isHtml(active.path) && !frame.used.has(active.path) && (
+              {!liveBridge && !app && !isHtml(active.path) && !frame.used.has(active.path) && (
                 <div className="unused">
                   当前页面未引用此样式表
                   <button onClick={addLink}>关联到 {filename(project.entry)}</button>
+                </div>
+              )}
+              {liveBridge && bridge && active.text !== active.original && (
+                <div className="unused">
+                  {t(
+                    '本地 Dev Server 模式：代码修改暂存在草稿中，应用后触发 HMR 实时更新',
+                    'Dev Server mode: edits are staged in draft; apply to trigger HMR'
+                  )}
+                  <button onClick={showChanges}>
+                    {t('应用到源码', 'Apply to disk')}
+                  </button>
                 </div>
               )}
               <Suspense fallback={<div className="sourceHost" />}>
@@ -3122,11 +3159,7 @@ export const Studio = forwardRef<
                   ready={ready && !building}
                   onHistory={history}
                   onChange={changeStyle}
-                  onScopeChange={(s) => {
-                    activeScopeRef.current = s
-                    setActiveScope(s)
-                    measure()
-                  }}
+                  onScopeChange={handleScopeChange}
                   onText={changeText}
                   onLocate={locate}
                   onPreview={previewStyle}

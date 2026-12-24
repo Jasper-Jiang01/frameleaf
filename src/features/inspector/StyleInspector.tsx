@@ -20,6 +20,43 @@ const wideProps = new Set<Property>([
   'text-align'
 ])
 
+function ColorPickerInput({
+  label,
+  value,
+  onFocus,
+  onPreviewValue,
+  onCommitValue
+}: {
+  label: string
+  value: string
+  onFocus: () => void
+  onPreviewValue: (val: string) => void
+  onCommitValue: (val: string) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const commitRef = useRef(onCommitValue)
+  commitRef.current = onCommitValue
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    const onNativeChange = () => commitRef.current(el.value)
+    el.addEventListener('change', onNativeChange)
+    return () => el.removeEventListener('change', onNativeChange)
+  }, [])
+
+  return (
+    <input
+      ref={inputRef}
+      type="color"
+      aria-label={label}
+      value={value}
+      onFocus={onFocus}
+      onChange={(e) => onPreviewValue(e.target.value)}
+    />
+  )
+}
+
 export function StyleInspector({
   visual,
   tailwind,
@@ -61,10 +98,12 @@ export function StyleInspector({
   const [textDraft, setTextDraft] = useState<string>()
   const draftRef = useRef<{ name: Property; value: string; picker: boolean } | undefined>(undefined)
   const textDraftRef = useRef<string | undefined>(undefined)
+  const onScopeChangeRef = useRef(onScopeChange)
+  onScopeChangeRef.current = onScopeChange
 
   useEffect(() => {
-    onScopeChange(scope)
-  }, [scope, onScopeChange])
+    onScopeChangeRef.current(scope)
+  }, [scope])
 
   useEffect(() => {
     setScope('auto')
@@ -449,13 +488,12 @@ export function StyleInspector({
                   ) : (
                     <>
                       {(name === 'background-color' || name === 'color') && (
-                        <input
-                          type="color"
-                          aria-label={displayLabel + t('取色', ' color picker')}
+                        <ColorPickerInput
+                          label={displayLabel + t('取色', ' color picker')}
                           value={draft?.name === name && draft.picker ? draft.value : swatch(name)}
                           onFocus={() => begin(name)}
-                          onInput={(e) => edit(name, (e.target as HTMLInputElement).value, true)}
-                          onChange={(e) => commit(name, e.target.value)}
+                          onPreviewValue={(val) => edit(name, val, true)}
+                          onCommitValue={(val) => commit(name, val)}
                         />
                       )}
                       <input

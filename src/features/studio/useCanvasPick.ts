@@ -267,7 +267,7 @@ export function useCanvasPick(
             const dx = Math.round(me.clientX - startX)
             const dy = Math.round(me.clientY - startY)
             if (!moved) {
-              if (Math.hypot(dx, dy) < 4) return
+              if (Math.hypot(dx, dy) < 6) return
               moved = true
               hover()
               pickRef.current(row.layer, false)

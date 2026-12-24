@@ -240,3 +240,38 @@ test('BUG-07 & BUG-09: inline text edit blocks Shift+Enter on normal paragraphs 
   await expect(page.locator('.toast')).toContainText('单行文本')
   await page.keyboard.press('Escape')
 })
+
+test('editing in code mode syncs immediately on returning to design mode and allows visual edits', async ({
+  page
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  const html = `<!doctype html><style>#box{width:120px;height:60px;background:#3b82f6;color:#fff;}</style><div id="box">Before</div>`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
+
+  // Switch to Code mode and modify text + style.
+  await mode(page, '代码').click()
+  const editor = page.locator('.cm-content')
+  await expect(editor).toBeVisible()
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.insertText(
+    `<!doctype html><style>#box{width:180px;height:60px;background:#10b981;color:#fff;}</style><div id="box">AfterCodeEdit</div>`
+  )
+
+  // Switch straight back to Design mode — canvas must immediately show updated text & CSS.
+  await mode(page, '设计').click()
+  const box = page.frameLocator('.livePaper iframe').locator('#box')
+  await expect(box).toHaveText('AfterCodeEdit')
+  await expect(box).toHaveCSS('width', '180px')
+
+  // Immediately edit in Design mode — must work without "正在刷新预览" block.
+  await box.click()
+  const widthInput = page.locator('[data-property="width"]')
+  await widthInput.fill('240')
+  await widthInput.press('Enter')
+  await expect(box).toHaveCSS('width', '240px')
+})
