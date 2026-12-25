@@ -33,6 +33,11 @@ declare module 'sucrase/dist/esm/parser/tokenizer/types.js' {
     string: number
     braceL: number
     braceR: number
+    parenL: number
+    parenR: number
+    bracketL: number
+    bracketR: number
+    comma: number
     ellipsis: number
     name: number
     _function: number

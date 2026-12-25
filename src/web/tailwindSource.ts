@@ -679,6 +679,11 @@ export const tailwindProperties = new Set<Property>([
   'position'
 ])
 
+export function extractClassAttrValue(insert: string): string | undefined {
+  const m = insert.match(/^(?:(?:className|class)=)?(["'])([\s\S]*)\1$/)
+  return m?.[2]
+}
+
 // Replace only the conflicting Tailwind utility class in-place, preserving all other
 // classes, order, and surrounding attributes verbatim.
 export function tailwindPatch(
@@ -705,12 +710,27 @@ export function tailwindPatch(
     }
   }
   if (!replaced) updated.push(nextToken)
+  const nextClass = updated.join(' ')
+  if (layer.classAttr.literalOnly) {
+    let quote: '"' | "'" = layer.classAttr.quote ?? '"'
+    if (nextClass.includes(quote)) {
+      const alt: '"' | "'" = quote === '"' ? "'" : '"'
+      if (nextClass.includes(alt)) return undefined
+      quote = alt
+    }
+    return {
+      path,
+      from: layer.classAttr.from,
+      to: layer.classAttr.to,
+      insert: `${quote}${nextClass}${quote}`
+    }
+  }
   const attrName = layer.classAttr.attr
   return {
     path,
     from: layer.classAttr.from,
     to: layer.classAttr.to,
-    insert: `${attrName}="${updated.join(' ')}"`
+    insert: `${attrName}="${nextClass}"`
   }
 }
 

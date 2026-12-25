@@ -11,6 +11,94 @@ function lineOf(text: string, offset: number) {
   return line
 }
 
+const classHelperNames = new Set(['cn', 'clsx', 'twMerge', 'cx', 'classNames', 'classnames'])
+
+function extractStaticClassHelper(
+  text: string,
+  tokens: ReturnType<typeof parse>['tokens'],
+  startIdx: number,
+  endIdx: number
+): { classAttr: NonNullable<TemplateTarget['classAttr']>; hasDynamicArgs: boolean } | undefined {
+  if (endIdx <= startIdx) return undefined
+
+  // Case A: className={"..."} or className={'...'}
+  if (endIdx - startIdx === 1 && tokens[startIdx]?.type === TokenType.string) {
+    const tok = tokens[startIdx]
+    const quote = text[tok.start]
+    if (quote !== '"' && quote !== "'") return undefined
+    const rawVal = text.slice(tok.start + 1, tok.end - 1)
+    if (rawVal.includes('\\')) return undefined
+    return {
+      classAttr: {
+        from: tok.start,
+        to: tok.end,
+        value: rawVal,
+        attr: 'className',
+        literalOnly: true,
+        quote
+      },
+      hasDynamicArgs: false
+    }
+  }
+
+  // Case B: className={cn("base", cond && "extra")}
+  const nameTok = tokens[startIdx]
+  const openTok = tokens[startIdx + 1]
+  const closeTok = tokens[endIdx - 1]
+  if (
+    nameTok?.type !== TokenType.name ||
+    openTok?.type !== TokenType.parenL ||
+    closeTok?.type !== TokenType.parenR
+  ) {
+    return undefined
+  }
+  const helper = text.slice(nameTok.start, nameTok.end)
+  if (!classHelperNames.has(helper)) return undefined
+
+  // Split top-level arguments inside helper(...) while verifying parens match cleanly.
+  const args: [number, number][] = []
+  let depth = 0
+  let argStart = startIdx + 2
+  for (let i = startIdx + 2; i < endIdx - 1; i++) {
+    const t = tokens[i].type
+    if (t === TokenType.parenL || t === TokenType.braceL || t === TokenType.bracketL) {
+      depth++
+    } else if (t === TokenType.parenR || t === TokenType.braceR || t === TokenType.bracketR) {
+      depth--
+      if (depth < 0) return undefined
+    } else if (t === TokenType.comma && depth === 0) {
+      if (i > argStart) args.push([argStart, i])
+      argStart = i + 1
+    }
+  }
+  if (depth !== 0) return undefined
+  if (endIdx - 1 > argStart) args.push([argStart, endIdx - 1])
+
+  // Find the first standalone string-literal top-level argument (never cond && "foo" or ternary).
+  const firstLiteral = args.find(
+    ([a, b]) => b - a === 1 && tokens[a]?.type === TokenType.string
+  )
+  if (!firstLiteral) return undefined
+  const strTok = tokens[firstLiteral[0]]
+  const quote = text[strTok.start]
+  if (quote !== '"' && quote !== "'") return undefined
+  const rawVal = text.slice(strTok.start + 1, strTok.end - 1)
+  if (rawVal.includes('\\')) return undefined
+
+  return {
+    classAttr: {
+      from: strTok.start,
+      to: strTok.end,
+      value: rawVal,
+      attr: 'className',
+      literalOnly: true,
+      quote,
+      helper
+    },
+    hasDynamicArgs: args.length > 1
+  }
+}
+
 export interface ReactInstrumentContext {
   path: string
   text: string
@@ -113,7 +201,13 @@ export function instrumentJsx(c: ReactInstrumentContext) {
             }
             const closeTok = tokens[k - 1]
             if (closeTok && attrName === 'className') {
-              classBound = true
+              const extracted = extractStaticClassHelper(text, tokens, j + 3, k - 1)
+              if (extracted) {
+                classAttr = extracted.classAttr
+                classBound = extracted.hasDynamicArgs
+              } else {
+                classBound = true
+              }
             }
             if (closeTok && attrName === 'style') {
               const expr = text.slice(valTok.end, closeTok.start)

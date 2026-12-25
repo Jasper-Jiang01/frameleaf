@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Frameleaf CLI — launch local bridge + Frameleaf Studio UI in one command.
 // Usage:
-//   npx frameleaf [project-dir] [--url http://localhost:5174] [--port 5390] [--ui-port 5389] [--no-open]
+//   npx frameleaf [project-dir] [--url http://localhost:5174] [--port 5390] [--ui-port 5389] [--no-detect] [--no-open]
 
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
@@ -27,6 +27,7 @@ Options:
   --url <dev-server-url>  Proxy a running local dev server (e.g. http://localhost:5174)
   --port <number>         Local bridge port (default: 5390)
   --ui-port <number>      Local Studio UI port when serving dist/ (default: 5389)
+  --no-detect             Do not auto-probe common local dev server ports
   --no-open               Do not automatically open the browser
   -v, --version           Print version
   -h, --help              Show this help`)
@@ -60,9 +61,45 @@ for (let i = 0; i < args.length; i++) {
 const projectDir = resolve(dirArg)
 const bridgePort = Number(readFlag('--port', process.env.PORT || '5390'))
 const uiPort = Number(readFlag('--ui-port', '5389'))
-const targetUrl = readFlag('--url', '')
+let targetUrl = readFlag('--url', '')
+const noDetect = args.includes('--no-detect')
 const noOpen = args.includes('--no-open')
 const token = process.env.FRAMELEAF_BRIDGE_TOKEN || randomBytes(16).toString('hex')
+
+async function detectDevServer(excludePorts) {
+  const candidates = [5173, 5174, 3000, 4173, 3001, 8080, 8000].filter(
+    (p) => !excludePorts.has(p)
+  )
+  const checks = await Promise.all(
+    candidates.map(async (p) => {
+      const origin = `http://localhost:${p}`
+      try {
+        const res = await fetch(origin + '/', {
+          signal: AbortSignal.timeout(350),
+          redirect: 'manual'
+        })
+        const ct = res.headers.get('content-type') || ''
+        if (res.status < 500 && ct.includes('text/html')) return origin
+      } catch {
+        // Ignore unreachable port
+      }
+      return ''
+    })
+  )
+  return checks.find(Boolean) || ''
+}
+
+if (!targetUrl && !noDetect) {
+  const detected = await detectDevServer(new Set([bridgePort, uiPort]))
+  if (detected) {
+    targetUrl = detected
+    console.log(`Auto-detected local dev server: ${detected}`)
+  } else {
+    console.log(
+      'No running local dev server detected; starting folder bridge only. Pass --url http://localhost:<port> if needed.'
+    )
+  }
+}
 
 const bridgeArgs = [bridgeScript, projectDir, '--port', String(bridgePort)]
 if (targetUrl) bridgeArgs.push('--url', targetUrl)

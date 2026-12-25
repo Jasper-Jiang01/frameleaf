@@ -125,7 +125,10 @@ export function StyleInspector({
     (!b || b.inline !== undefined) &&
     layer.classAttr &&
     tailwindProperties.has(focus)
-      ? filename(entry) + ' · Tailwind ' + layer.classAttr.attr
+      ? filename(entry) +
+        (layer.classAttr.helper
+          ? ` · Tailwind ${layer.classAttr.helper}()`
+          : ' · Tailwind ' + layer.classAttr.attr)
       : !b || b.inline !== undefined
         ? filename(entry) + t(' · 行内样式', ' · inline style')
         : filename(b.path) + ' · ' + b.selector
@@ -356,6 +359,14 @@ export function StyleInspector({
           </button>
           <small>{local ? t('写入行内', 'Inline') : t('写入规则', 'Rule')}</small>
         </div>
+        {tailwind && layer.classAttr?.helper && layer.classBound && (
+          <div className="hint">
+            {t(
+              '仅修改基础静态类，条件分支保持不变',
+              'Edits static base classes only; conditional branches stay untouched'
+            )}
+          </div>
+        )}
         {field.block?.context && <div className="context">{field.block.context}</div>}
         {shared && scope !== 'inline' && (
           <div className="hint">

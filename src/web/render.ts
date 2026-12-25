@@ -27,7 +27,15 @@ export interface Layer {
   path?: string
   bound?: boolean
   classBound?: boolean
-  classAttr?: { from: number; to: number; value: string; attr: 'class' | 'className' }
+  classAttr?: {
+    from: number
+    to: number
+    value: string
+    attr: 'class' | 'className'
+    literalOnly?: boolean
+    quote?: '"' | "'"
+    helper?: string
+  }
   instances?: number
   owners?: ComponentOwner[]
   runtimeId?: string

@@ -1,6 +1,11 @@
 import { isReact, isVue, source, type Project } from './project'
 import { normalize, properties, type Property } from './styleSource'
-import { hasTailwind, tailwindPatch, tailwindProperties } from './tailwindSource'
+import {
+  extractClassAttrValue,
+  hasTailwind,
+  tailwindPatch,
+  tailwindProperties
+} from './tailwindSource'
 import { patchJsxStyleAttr } from './jsxStyle'
 import type { Layer } from './render'
 import { normalizeBridgeCssValue, patchBridgeCssSources } from './bridgeCss'
@@ -26,8 +31,22 @@ function safeTagName(tag: string | undefined): string | undefined {
 
 export function matchBridgeComponentFile<T extends { path: string }>(
   sources: readonly T[],
-  componentName: string | undefined
+  componentName: string | undefined,
+  sourceFile?: string
 ): T | undefined {
+  if (sourceFile?.trim()) {
+    const norm = sourceFile
+      .trim()
+      .replace(/\\/g, '/')
+      .split(/[?#]/)[0]
+    let best: T | undefined
+    for (const f of sources) {
+      if (norm === f.path || norm.endsWith('/' + f.path) || f.path.endsWith('/' + norm)) {
+        if (!best || f.path.length > best.path.length) best = f
+      }
+    }
+    if (best) return best
+  }
   const clean = componentName?.trim()
   if (!clean) return undefined
   const escaped = escapeRegExp(clean)
@@ -47,6 +66,8 @@ export interface BridgePickedElement {
   className: string
   text: string
   component: string
+  sourceFile?: string
+  sourceLine?: number
   bounds: { left: number; top: number; width: number; height: number }
   styles: Record<string, string>
 }
@@ -164,11 +185,18 @@ function candidateTemplateFiles(project: Project, preferredPath?: string) {
   ]
 }
 
-// Patch a static Tailwind `className="..."` / `class="..."` attribute in-place
-// for an element picked from a live Local Dev Server. Rejects ambiguous matches.
+function lineOfOffset(text: string, offset: number): number {
+  let line = 1
+  for (let i = 0; i < offset; i++) if (text.charCodeAt(i) === 10) line++
+  return line
+}
+
+// Patch a static Tailwind `className="..."` / `class="..."` attribute or the first
+// unconditional string argument inside `cn(...)` / `clsx(...)` / `twMerge(...)` / `cx(...)`
+// in-place for an element picked from a live Local Dev Server. Rejects ambiguous matches.
 export function patchBridgeTailwind(
   project: Project,
-  el: Pick<BridgePickedElement, 'tag' | 'className' | 'text'>,
+  el: Pick<BridgePickedElement, 'tag' | 'className' | 'text'> & { sourceLine?: number },
   prop: Property,
   value: string,
   preferredPath?: string
@@ -185,7 +213,10 @@ export function patchBridgeTailwind(
   const rawClass = el.className.trim().replace(/\s+/g, ' ')
   if (!rawClass) return undefined
   const wantedTokens = rawClass.split(' ')
+  const runtimeSet = new Set(wantedTokens)
   const attrRe = /\b(className|class)\s*=\s*(["'])([^"']+)\2/g
+  const helperRe =
+    /\bclassName\s*=\s*\{\s*(cn|clsx|twMerge|cx|classNames|classnames)\s*\(\s*(["'])([^"'\\]+)\2(?=\s*[,)])/g
 
   const candidates: {
     file: Project['sources'][number]
@@ -194,8 +225,22 @@ export function patchBridgeTailwind(
     attr: 'class' | 'className'
     quote: '"' | "'"
     val: string
+    helper?: string
     score: number
   }[] = []
+
+  const addBonus = (file: Project['sources'][number], from: number, to: number, baseScore: number) => {
+    let score = baseScore
+    const nearby = file.text.slice(Math.max(0, from - 120), Math.min(file.text.length, to + 160))
+    if (new RegExp(`<${escapeRegExp(safeTag)}\\b`, 'i').test(nearby)) score += 20
+    if (el.text && nearby.includes(el.text)) score += 20
+    if (file.path === preferredPath) score += 10
+    if (el.sourceLine && el.sourceLine > 0) {
+      const line = lineOfOffset(file.text, from)
+      if (Math.abs(line - el.sourceLine) <= 5) score += 15
+    }
+    return score
+  }
 
   for (const file of candidateTemplateFiles(project, preferredPath)) {
     for (const m of file.text.matchAll(attrRe)) {
@@ -212,11 +257,37 @@ export function patchBridgeTailwind(
         if (wantedTokens.every((t) => toks.has(t))) score = 60
       }
       if (!score) continue
-      const nearby = file.text.slice(Math.max(0, from - 120), Math.min(file.text.length, to + 160))
-      if (new RegExp(`<${escapeRegExp(safeTag)}\\b`, 'i').test(nearby)) score += 20
-      if (el.text && nearby.includes(el.text)) score += 20
-      if (file.path === preferredPath) score += 10
-      candidates.push({ file, from, to, attr, quote, val, score })
+      candidates.push({ file, from, to, attr, quote, val, score: addBonus(file, from, to, score) })
+    }
+
+    for (const m of file.text.matchAll(helperRe)) {
+      const helper = m[1]
+      const quote = m[2] as '"' | "'"
+      const val = m[3]
+      const norm = val.trim().replace(/\s+/g, ' ')
+      if (!norm) continue
+      const baseTokens = norm.split(' ')
+      let score = 0
+      if (norm === rawClass) score = 100
+      else if (baseTokens.length >= 1 && baseTokens.every((t) => runtimeSet.has(t))) {
+        score = baseTokens.length >= 2 ? 85 : 60
+      }
+      if (!score) continue
+      const matchStart = m.index!
+      const openQuoteIdx = m[0].indexOf(quote)
+      if (openQuoteIdx < 0) continue
+      const from = matchStart + openQuoteIdx
+      const to = from + val.length + 2
+      candidates.push({
+        file,
+        from,
+        to,
+        attr: 'className',
+        quote,
+        val,
+        helper,
+        score: addBonus(file, matchStart, to, score)
+      })
     }
   }
   if (!candidates.length) return undefined
@@ -233,13 +304,26 @@ export function patchBridgeTailwind(
     from: best.from,
     to: best.to,
     line: 1,
-    classAttr: { from: best.from, to: best.to, value: best.val, attr: best.attr }
+    classAttr: best.helper
+      ? {
+          from: best.from,
+          to: best.to,
+          value: best.val,
+          attr: best.attr,
+          literalOnly: true,
+          quote: best.quote,
+          helper: best.helper
+        }
+      : { from: best.from, to: best.to, value: best.val, attr: best.attr }
   } as Layer
   const patch = tailwindPatch(project, stubLayer, prop, cleanVal)
   if (!patch) return undefined
-  const nextVal = patch.insert.match(/"([^"]*)"/)?.[1] ?? best.val
-  const insertText =
-    best.quote === "'" && !nextVal.includes("'") ? `${best.attr}='${nextVal}'` : patch.insert
+  const nextVal = extractClassAttrValue(patch.insert) ?? best.val
+  const insertText = best.helper
+    ? patch.insert
+    : best.quote === "'" && !nextVal.includes("'")
+      ? `${best.attr}='${nextVal}'`
+      : patch.insert
   const next = best.file.text.slice(0, patch.from) + insertText + best.file.text.slice(patch.to)
   if (next === best.file.text) return undefined
   return { path: best.file.path, next, before: best.val, after: nextVal }

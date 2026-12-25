@@ -1,7 +1,12 @@
 import postcss, { type Container } from 'postcss'
 import { isHtml, isReact, type Project } from './project'
 import { cssToJsxStyle, patchJsxStyleAttr } from './jsxStyle'
-import { hasTailwind, tailwindPatch, tailwindProperties } from './tailwindSource'
+import {
+  extractClassAttrValue,
+  hasTailwind,
+  tailwindPatch,
+  tailwindProperties
+} from './tailwindSource'
 import type { Layer } from './render'
 
 export const properties = [
@@ -366,11 +371,11 @@ export function applyStylePair(
       p1.from === layer.classAttr.from &&
       p1.to === layer.classAttr.to
     if (isTw && layer.classAttr) {
-      const m1 = p1.insert.match(/^(?:class|className)="([^"]*)"$/)
-      if (m1) {
+      const nextVal = extractClassAttrValue(p1.insert)
+      if (nextVal !== undefined) {
         const nextLayer: Layer = {
           ...layer,
-          classAttr: { ...layer.classAttr, value: m1[1] }
+          classAttr: { ...layer.classAttr, value: nextVal }
         }
         const combined = tailwindPatch(project, nextLayer, second[0], second[1])
         if (combined) {
@@ -495,9 +500,9 @@ export function applyStyleEdits(
             const nextPatch = tailwindPatch(project, curLayer, prop, val)
             if (!nextPatch) break
             lastPatch = nextPatch
-            const m = nextPatch.insert.match(/^(?:class|className)=["']([^"']*)["']$/)
-            if (m && curLayer.classAttr) {
-              curLayer = { ...curLayer, classAttr: { ...curLayer.classAttr, value: m[1] } }
+            const nextVal = extractClassAttrValue(nextPatch.insert)
+            if (nextVal !== undefined && curLayer.classAttr) {
+              curLayer = { ...curLayer, classAttr: { ...curLayer.classAttr, value: nextVal } }
             }
           }
           if (lastPatch) {

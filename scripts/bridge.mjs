@@ -165,9 +165,33 @@ const overlayScript = `(() => {
     }
     return ''
   }
+  function sourceOf(el) {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      const fk = Object.keys(cur).find(k => k.startsWith('__reactFiber$'))
+      if (fk) {
+        let f = cur[fk]
+        while (f) {
+          const dbg = f._debugSource || f._debugOwner?._debugSource
+          if (dbg && typeof dbg.fileName === 'string' && dbg.fileName) {
+            return { file: dbg.fileName, line: Number(dbg.lineNumber) || 0 }
+          }
+          f = f.return
+        }
+      }
+      let comp = cur.__vueParentComponent
+      while (comp) {
+        if (typeof comp.type?.__file === 'string' && comp.type.__file) {
+          return { file: comp.type.__file, line: 0 }
+        }
+        comp = comp.parent
+      }
+    }
+    return { file: '', line: 0 }
+  }
   function describe(el) {
     const r = el.getBoundingClientRect()
     const cs = getComputedStyle(el)
+    const src = sourceOf(el)
     const directText = [...el.childNodes].every(n => n.nodeType === 3) ? (el.textContent || '').trim() : ''
     return {
       tag: el.tagName.toLowerCase(),
@@ -175,11 +199,32 @@ const overlayScript = `(() => {
       className: typeof el.className === 'string' ? el.className : '',
       text: directText,
       component: componentOf(el),
+      sourceFile: src.file || '',
+      sourceLine: src.line || 0,
       bounds: { left: r.left, top: r.top, width: r.width, height: r.height },
       styles: {
-        width: cs.width, height: cs.height, padding: cs.padding, margin: cs.margin,
-        borderRadius: cs.borderRadius, backgroundColor: cs.backgroundColor, color: cs.color,
-        fontSize: cs.fontSize, fontWeight: cs.fontWeight, display: cs.display, gap: cs.gap
+        width: cs.width,
+        height: cs.height,
+        padding: cs.padding,
+        margin: cs.margin,
+        borderRadius: cs.borderRadius,
+        backgroundColor: cs.backgroundColor,
+        color: cs.color,
+        fontSize: cs.fontSize,
+        fontWeight: cs.fontWeight,
+        lineHeight: cs.lineHeight,
+        letterSpacing: cs.letterSpacing,
+        textAlign: cs.textAlign,
+        display: cs.display,
+        position: cs.position,
+        flexDirection: cs.flexDirection,
+        justifyContent: cs.justifyContent,
+        alignItems: cs.alignItems,
+        gap: cs.gap,
+        opacity: cs.opacity,
+        border: cs.border,
+        boxShadow: cs.boxShadow,
+        gridTemplateColumns: cs.gridTemplateColumns
       }
     }
   }

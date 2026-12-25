@@ -43,10 +43,12 @@ npm ci
 npm run dev
 ```
 
-也可以一键启动本地工作台并自动连接你的本地 Dev Server（无需手动复制 token）：
+也可以一键启动本地工作台并自动连接你的本地 Dev Server（省略 `--url` 时会自动探测 `5173`、`5174`、`3000` 等常见本地端口，无需手动复制 token）：
 
 ```sh
 npm run build
+node bin/frameleaf.mjs /你的项目路径
+# 或显式指定地址：
 node bin/frameleaf.mjs /你的项目路径 --url http://localhost:5174
 ```
 
@@ -129,6 +131,9 @@ Frameleaf 宿主工作台基于 React 19、TypeScript 与 Vite 构建，内置 C
 ## 开源协议与商业授权
 
 Frameleaf 采用 **AGPL-3.0 + 商业双许可** 模式：
+
+**使用 Frameleaf 编辑和导出的项目源码、补丁与资源完全归你所有，不受 AGPL-3.0 任何约束。**
+
 - **开源使用（AGPL-3.0）**：遵循 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)。个人、开源社区与团队可免费使用和修改；若对修改后的版本进行分发或部署为在线服务（SaaS），须同样以 AGPL-3.0 开源全部修改源码。
 - **商业授权**：如需在闭源或专有商业产品中集成、二次开发或托管 Frameleaf（免除 AGPL-3.0 传染开源义务），请通过 [GitHub](https://github.com/Jasper-Jiang01/frameleaf) 联系项目维护者获取商业授权。
 - **品牌与商标**：Frameleaf 名称与 Logo 受 [TRADEMARKS.md](TRADEMARKS.md) 保护，衍生项目请更换名称与图标。

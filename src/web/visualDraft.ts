@@ -18,7 +18,7 @@ import {
   type Scope,
   type StyleIndex
 } from './styleSource'
-import { hasTailwind, tailwindPatch } from './tailwindSource'
+import { extractClassAttrValue, hasTailwind, tailwindPatch } from './tailwindSource'
 
 export interface DraftStyleEdit {
   prop: Property
@@ -432,9 +432,9 @@ export function compileDraftActions(
             const nextPatch = tailwindPatch(project, curLayer, prop, val)
             if (!nextPatch) break
             lastPatch = nextPatch
-            const m = nextPatch.insert.match(/^(?:class|className)=["']([^"']*)["']$/)
-            if (m && curLayer.classAttr) {
-              curLayer = { ...curLayer, classAttr: { ...curLayer.classAttr, value: m[1] } }
+            const nextVal = extractClassAttrValue(nextPatch.insert)
+            if (nextVal !== undefined && curLayer.classAttr) {
+              curLayer = { ...curLayer, classAttr: { ...curLayer.classAttr, value: nextVal } }
             }
           }
           if (lastPatch) {

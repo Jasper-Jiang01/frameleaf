@@ -73,7 +73,11 @@ export function buildAiPrompt(input: HandoffInput): string {
         `- **复用范围提示**：当前页面有 ${layer.instances} 个实例共用此模板；如需单实例差异，请通过 props 或条件逻辑区分`
       )
     }
-    if (layer.classAttr) {
+    if (layer.classAttr?.helper) {
+      lines.push(
+        `- **当前基础静态类名**（\`${layer.classAttr.helper}\`）：\`${layer.classAttr.value}\``
+      )
+    } else if (layer.classAttr) {
       lines.push(`- **当前静态类名**：\`${layer.classAttr.attr}="${layer.classAttr.value}"\``)
     } else if (layer.classBound) {
       lines.push('- **类名绑定**：使用动态类名绑定，请在源码表达式中调整')

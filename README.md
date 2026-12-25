@@ -43,10 +43,12 @@ npm ci
 npm run dev
 ```
 
-Or launch the built Studio UI together with the local dev-server bridge in one command:
+Or launch the built Studio UI together with the local dev-server bridge in one command (omitting `--url` auto-probes common local ports like `5173`, `5174`, `3000`, etc.):
 
 ```sh
 npm run build
+node bin/frameleaf.mjs /path/to/your-project
+# Or specify the dev server URL explicitly:
 node bin/frameleaf.mjs /path/to/your-project --url http://localhost:5174
 ```
 
@@ -126,6 +128,9 @@ If an edit affects the wrong element, [report it](https://github.com/Jasper-Jian
 ## License & Commercial Use
 
 Frameleaf is dual-licensed:
+
+**All source code, patches, and assets edited or exported with Frameleaf remain 100% owned by you and are NOT subject to AGPL-3.0 copyleft.**
+
 - **Open Source**: Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE). If you modify Frameleaf or host a modified version as a network service (SaaS), you must make the complete corresponding source code available under AGPL-3.0.
 - **Commercial License**: If you wish to use or embed Frameleaf in closed-source or proprietary commercial products without AGPL-3.0 copyleft obligations, please contact the maintainer via [GitHub](https://github.com/Jasper-Jiang01/frameleaf) for a commercial license.
 - **Trademarks**: The Frameleaf name and logo are protected under [TRADEMARKS.md](TRADEMARKS.md).

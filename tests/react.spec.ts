@@ -200,3 +200,60 @@ test('BUG-03: duplicating a React component single root JSX element is blocked c
   await expect(page.locator('.statusbar')).toContainText('0 项变更')
   await expect(page.locator('.vueProblem')).toHaveCount(0)
 })
+
+test('React Tailwind edits static base string inside cn(...) while preserving conditional branch verbatim', async ({
+  page
+}) => {
+  const cardSource = `function cn(...xs: (string | false | undefined)[]) {
+  return xs.filter(Boolean).join(' ')
+}
+export default function Card({ active = true, dynClass = 'text-slate-500' }: { active?: boolean; dynClass?: string }) {
+  return (
+    <main className="p-6">
+      <button className={cn('px-4 py-2 rounded-lg', active && 'bg-sky-500')}>Save</button>
+      <span className={dynClass}>Note</span>
+    </main>
+  )
+}
+`
+  const archive = Buffer.from(
+    zipSync({
+      'package.json': strToU8(
+        JSON.stringify({
+          name: 'react-cn-demo',
+          dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0', tailwindcss: '^4.0.0' }
+        })
+      ),
+      'index.html': strToU8(
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>'
+      ),
+      'src/index.css': strToU8('@import "tailwindcss";\n'),
+      'src/main.tsx': strToU8(
+        "import { createRoot } from 'react-dom/client'\nimport Card from './Card'\nimport './index.css'\ncreateRoot(document.getElementById('root')!).render(<Card />)\n"
+      ),
+      'src/Card.tsx': strToU8(cardSource)
+    })
+  )
+
+  await upload(page, archive)
+  await trust(page)
+
+  const button = paper(page).locator('button')
+  await button.click()
+  await expect(page.locator('.styleInspector')).toContainText('Tailwind cn()')
+  await expect(page.locator('.styleInspector')).toContainText('仅修改基础静态类，条件分支保持不变')
+
+  await enter(page, 'border-radius', '24')
+  await expect(button).toHaveCSS('border-radius', '24px')
+
+  // Pure dynamic className={dynClass} remains protected when editing shared rule.
+  await paper(page).locator('span').click()
+  await page.getByRole('button', { name: /共享样式|原规则/ }).click()
+  await enter(page, 'color', '#e11d48')
+  await expect(page.locator('.toast')).toContainText('动态类名')
+
+  const exported = unzipSync(await download(page))
+  const outCard = strFromU8(exported['src/Card.tsx'])
+  expect(outCard).toContain("className={cn('px-4 py-2 rounded-3xl', active && 'bg-sky-500')}")
+  expect(outCard).toContain('<span className={dynClass}>Note</span>')
+})
