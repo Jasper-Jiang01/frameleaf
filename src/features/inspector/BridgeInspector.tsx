@@ -87,6 +87,53 @@ function BridgeColorPicker({
   )
 }
 
+// Uncontrolled fields retain the native cursor while the live preview changes.
+function BridgeInput({
+  onCommit,
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement> & {
+  onCommit: (value: string) => void
+}) {
+  const timer = useRef<number | undefined>(undefined)
+  const commit = useRef(onCommit)
+  commit.current = onCommit
+  const last = useRef(String(props.defaultValue ?? ''))
+  const composing = useRef(false)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  function apply(input: HTMLInputElement) {
+    window.clearTimeout(timer.current)
+    if (input.value === last.current || composing.current) return
+    last.current = input.value
+    commit.current(input.value)
+  }
+  function schedule(input: HTMLInputElement) {
+    window.clearTimeout(timer.current)
+    if (!composing.current) timer.current = window.setTimeout(() => apply(input), 550)
+  }
+  return (
+    <input
+      {...props}
+      onChange={(e) => schedule(e.currentTarget)}
+      onCompositionStart={() => {
+        composing.current = true
+      }}
+      onCompositionEnd={(e) => {
+        composing.current = false
+        schedule(e.currentTarget)
+      }}
+      onBlur={(e) => apply(e.currentTarget)}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter') apply(e.currentTarget)
+        if (e.key === 'Escape') {
+          window.clearTimeout(timer.current)
+          e.currentTarget.value = last.current
+        }
+      }}
+    />
+  )
+}
+
 export function BridgeInspector({
   impact,
   picked,
@@ -158,25 +205,24 @@ export function BridgeInspector({
       {picked.text && (
         <label className="bridgeField">
           <span>{t('文本内容', 'Text content')}</span>
-          <input
+          <BridgeInput
             key={'bridge-text:' + picked.text}
             aria-label={t('文本内容', 'Text content')}
             defaultValue={picked.text}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                onEditText((e.target as HTMLInputElement).value)
-              }
-            }}
+            onCommit={(v) => onEditText(v)}
           />
         </label>
       )}
 
-      {matchedTokens.length > 0 && (
+      {Object.values(designTokens ?? {}).some((group) => group.length > 0) && (
         <div className="tokenTray" aria-label={t('设计系统 Token', 'Design system tokens')}>
           <small>
             {t('项目 Token', 'Tokens')} · {propertyLabel(focusProp, locale)}
           </small>
           <div className="tokenPills">
+            {matchedTokens.length === 0 && (
+              <small>{t('此属性没有匹配的 Token', 'No matching tokens')}</small>
+            )}
             {matchedTokens.map((tok) => (
               <button
                 key={tok.name}
@@ -238,17 +284,13 @@ export function BridgeInspector({
                           onPreview={(v) => onPreviewStyle(prop, v)}
                           onCommit={(v) => onEditStyle(prop, v)}
                         />
-                        <input
+                        <BridgeInput
                           id={`bridge-${prop}`}
                           key={prop + ':' + rawVal}
                           aria-label={label}
                           defaultValue={rawVal}
                           onFocus={() => setFocusProp(prop)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              onEditStyle(prop, (e.target as HTMLInputElement).value.trim())
-                            }
-                          }}
+                          onCommit={(v) => onEditStyle(prop, v.trim())}
                         />
                       </div>
                     </div>
@@ -257,16 +299,12 @@ export function BridgeInspector({
                 return (
                   <label key={prop} className="bridgeField">
                     <span>{label}</span>
-                    <input
+                    <BridgeInput
                       key={prop + ':' + rawVal}
                       aria-label={label}
                       defaultValue={rawVal}
                       onFocus={() => setFocusProp(prop)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          onEditStyle(prop, (e.target as HTMLInputElement).value.trim())
-                        }
-                      }}
+                      onCommit={(v) => onEditStyle(prop, v.trim())}
                     />
                   </label>
                 )
@@ -284,8 +322,8 @@ export function BridgeInspector({
       )}
       <p className="bridgeHint">
         {t(
-          '回车实时预览并同步 CSS 草稿；点上方按钮或「查看修改」即可按最小 Diff 写回本地源码并触发 HMR。',
-          'Press Enter to preview and stage CSS diff; apply to write directly to disk with HMR.'
+          '停顿约 550 毫秒或按回车即可同步草稿。点「查看修改」确认后写回本地源码并触发 HMR。',
+          'Pause for 550 ms or press Enter to stage edits. Review and apply to write to disk with HMR.'
         )}
       </p>
     </div>

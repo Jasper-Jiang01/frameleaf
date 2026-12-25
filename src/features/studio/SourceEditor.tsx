@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { basicSetup } from 'codemirror'
-import { EditorState } from '@codemirror/state'
+import { EditorState, Transaction } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { indentWithTab } from '@codemirror/commands'
 import { html } from '@codemirror/lang-html'
@@ -71,7 +71,11 @@ export const SourceEditor = forwardRef<
           '.cm-lineNumbers .cm-gutterElement': { minWidth: '42px' }
         }),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) callbacksRef.current.onEdit(update.state.doc.toString())
+          if (
+            update.docChanged &&
+            !update.transactions.some((tr) => tr.annotation(Transaction.remote))
+          )
+            callbacksRef.current.onEdit(update.state.doc.toString())
           if (update.selectionSet || update.docChanged) emitPosition(update.view)
         })
       ]
@@ -98,6 +102,27 @@ export const SourceEditor = forwardRef<
     prevFileRef.current = file
     const cached = old === file ? view.state : statesRef.current.get(file.path)
     const normalized = file.text.replace(/\r\n?/g, '\n')
+    // Patch just the changed range to preserve the cursor and scroll position.
+    // A remote transaction must not feed the programmatic update back to the canvas.
+    if (old === file) {
+      const before = view.state.doc.toString()
+      if (before === normalized) return
+      const limit = Math.min(before.length, normalized.length)
+      let from = 0,
+        suffix = 0
+      while (from < limit && before[from] === normalized[from]) from++
+      while (suffix < limit - from && before.at(-suffix - 1) === normalized.at(-suffix - 1))
+        suffix++
+      view.dispatch({
+        changes: {
+          from,
+          to: before.length - suffix,
+          insert: normalized.slice(from, normalized.length - suffix)
+        },
+        annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(false)]
+      })
+      return
+    }
     const next = cached && cached.doc.toString() === normalized ? cached : createState(file)
     if (next !== view.state) view.setState(next)
     emitPosition(view)

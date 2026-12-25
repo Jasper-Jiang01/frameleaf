@@ -56,7 +56,7 @@ test('React folder import, component path, CSS rule & JSX inline writes, interac
   await enter(page, 'border-radius', '24')
   await expect(firstButton).toHaveCSS('border-radius', '24px')
   await expect(paper(page).locator('button.save').nth(1)).toHaveCSS('border-radius', '24px')
-  await page.getByRole('button', { name: '同步到代码' }).click()
+  await page.getByRole('button', { name: /^(同步到代码|定位修改)$/ }).click()
   await expect(page.locator('.fileTabs .current')).toHaveText('styles.css')
   await expect(page.locator('.cm-activeLine').first()).toContainText('border-radius: 24px')
 

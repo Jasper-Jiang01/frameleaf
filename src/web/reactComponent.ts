@@ -75,9 +75,7 @@ function extractStaticClassHelper(
   if (endIdx - 1 > argStart) args.push([argStart, endIdx - 1])
 
   // Find the first standalone string-literal top-level argument (never cond && "foo" or ternary).
-  const firstLiteral = args.find(
-    ([a, b]) => b - a === 1 && tokens[a]?.type === TokenType.string
-  )
+  const firstLiteral = args.find(([a, b]) => b - a === 1 && tokens[a]?.type === TokenType.string)
   if (!firstLiteral) return undefined
   const strTok = tokens[firstLiteral[0]]
   const quote = text[strTok.start]

@@ -17,6 +17,7 @@ export interface ComponentOwner {
   path: string
 }
 export interface VueSnapshot {
+  cssText?: string
   componentPaths: Map<string, string>
   html: string
   styles: StyleIndex
@@ -52,7 +53,7 @@ export interface Layer {
   line: number
 }
 const policy =
-  "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'"
+  "default-src 'none'; style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; base-uri 'none'; form-action 'none'; frame-src 'none'"
 const blocked =
   /^(script|iframe|frame|frameset|object|embed|base|meta|foreignobject|template|animate.*|set|noscript|portal|noembed|applet)$/i
 
@@ -292,6 +293,13 @@ export function buildPage(project: Project, urls: Map<string, string>, snapshot?
   const meta = parseFragment(header, head, {})
   for (const tag of meta.childNodes) tag.parentNode = header
   header.childNodes.unshift(...meta.childNodes)
+  // The compiler has already escaped closing style tags. Avoid parsing megabytes
+  // of inlined images as HTML and keep the policy ahead of all project styles.
+  if (snapshot?.cssText) {
+    const sheet = tree.createElement('style', header.namespaceURI, [])
+    tree.insertText(sheet, snapshot.cssText.replace(/<\/style/gi, '<\\/style'))
+    tree.appendChild(header, sheet)
+  }
   const srcdoc = '<!doctype html>' + serialize(doc).replace(/^<!doctype html>/i, '')
   return { srcdoc, styles, sources, layers, missing: [...missing], used }
 }

@@ -73,7 +73,10 @@ export function coalesceDraftAction(past: DraftAction[], next: DraftAction): Dra
       last.edits[0].prop === next.edits[0].prop &&
       sameBlockKey(last.edits[0].field.block, next.edits[0].field.block)
     ) {
-      return [...past.slice(0, -1), { ...next, edits: [{ ...next.edits[0], field: last.edits[0].field }] }]
+      return [
+        ...past.slice(0, -1),
+        { ...next, edits: [{ ...next.edits[0], field: last.edits[0].field }] }
+      ]
     }
     if (last.kind === 'text' && next.kind === 'text' && last.templateId === next.templateId) {
       return [...past.slice(0, -1), next]
@@ -165,7 +168,8 @@ export function applyDraftToStaticDom(
     }
 
     for (const { prop, value: val, field } of action.edits) {
-      const ruleMode = !isLocal(field, action.scope) && field.block && field.block.inline === undefined
+      const ruleMode =
+        !isLocal(field, action.scope) && field.block && field.block.inline === undefined
       if (ruleMode && field.block) {
         if (!contextMatchesViewport(doc, field.block.context)) continue
         const sel = field.block.scopeId
@@ -272,6 +276,7 @@ export interface CompiledFileUpdate {
   text: string
   notes: EditNote[]
   highlightRange?: { from: number; to: number }
+  mapOffset: (offset: number) => number
 }
 
 export function compileDraftActions(
@@ -334,6 +339,8 @@ export function compileDraftActions(
         note: EditNote
       }
 
+  const latest = actions.at(-1)
+  let latestPath: string | undefined
   const opsByFile = new Map<string, RawFileOp[]>()
   const pushOp = (path: string, op: RawFileOp) => {
     const list = opsByFile.get(path) ?? []
@@ -344,6 +351,8 @@ export function compileDraftActions(
   for (const { layer, prop, value, scope, field } of styleSlots.values()) {
     if (value === field.css) continue
     const patch = stylePatch(project, layer, prop, value, field, scope)
+    if (latest?.kind === 'style' && latest.edits.some((e) => e.field === field && e.prop === prop))
+      latestPath = patch.path
     pushOp(patch.path, {
       type: 'style',
       layer,
@@ -364,6 +373,7 @@ export function compileDraftActions(
   for (const { layer, value: text } of textSlots.values()) {
     if (layer.text && text !== layer.text.value) {
       const path = layer.path ?? project.entry
+      if (latest?.kind === 'text' && latest.templateId === templateKey(layer)) latestPath = path
       pushOp(path, {
         type: 'text',
         layer,
@@ -505,11 +515,23 @@ export function compileDraftActions(
         path,
         text: nextText,
         notes: ops.map((o) => o.note),
-        highlightRange: lastHighlight
+        highlightRange: lastHighlight,
+        // The canvas still uses the original opening tag positions until refreshed.
+        mapOffset(offset) {
+          let mapped = offset
+          for (const op of merged) {
+            if (op.to <= offset && op.from < offset) mapped += op.insert.length - (op.to - op.from)
+          }
+          return mapped
+        }
       })
     }
   }
 
+  // Explicit code navigation should reveal the most recent edit, even when
+  // earlier actions in the same draft targeted a different file.
+  const preferred = updates.findIndex((u) => u.path === latestPath)
+  if (preferred > 0) updates.unshift(...updates.splice(preferred, 1))
   return updates
 }
 

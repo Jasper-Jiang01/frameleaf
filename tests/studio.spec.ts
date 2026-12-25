@@ -319,7 +319,7 @@ test('static design mode keeps iframe untouched across edits and auto-writes net
   await expect(page.locator('.cm-content')).toContainText('width:220px')
   await expect(page.locator('.cm-content')).toContainText('>Final Title<')
 
-  // Switch to Split mode -> canvas edits stay deferred until clicking "同步到代码".
+  // In split mode the source follows idle edits without a manual sync.
   await mode(page, '分屏').click()
   await expect(card).toHaveCSS('width', '220px')
   await card.click()
@@ -328,8 +328,17 @@ test('static design mode keeps iframe untouched across edits and auto-writes net
   await radiusInput.press('Enter')
   await expect(card).toHaveCSS('border-radius', '24px')
   await expect(page.locator('.cm-content')).toContainText('border-radius:8px')
-  await page.getByRole('button', { name: '同步到代码' }).click()
   await expect(page.locator('.cm-content')).toContainText('border-radius:24px')
+  await widthInput.fill('321')
+  await expect(page.locator('.cm-content')).toContainText('width:321px')
+  await expect(widthInput).toBeFocused()
+  await textInput.fill('更新标题')
+  await expect(page.locator('.cm-content')).toContainText('>更新标题<')
+  await expect(page.locator('.cm-content')).toContainText('border-radius:24px')
+  await page.getByTitle('撤销代码修改').click()
+  await expect(page.locator('.cm-content')).toContainText('>Final Title<')
+  await page.getByTitle('重做代码修改').click()
+  await expect(page.locator('.cm-content')).toContainText('>更新标题<')
 })
 
 test('visual autosave persists pending edits and undo/redo before any code sync', async ({
@@ -410,4 +419,25 @@ test('media query scope explains all-width inline overrides and the shared alter
   await expect(page.locator('.property')).toContainText('所有屏宽')
   await page.locator('.property').getByText('共享样式', { exact: true }).click()
   await expect(page.locator('.property')).toContainText('仅在该媒体查询生效')
+})
+
+test('duplicating a layer after idle edits uses the updated opening tag positions', async ({
+  page
+}) => {
+  await upload(page).setInputFiles([
+    file(
+      'index.html',
+      '<style>#card{width:9px}</style><main><button id="card">Start</button></main>'
+    )
+  ])
+  const button = live(page).locator('button')
+  await button.click()
+  await page.locator('[data-property="width"]').fill('132')
+  await expect(page.locator('[data-property="width"]')).toHaveValue('132px')
+  await page.getByLabel('元素结构操作').getByRole('button', { name: '复制' }).click()
+  await expect(button).toHaveCount(2)
+  await expect(button.last()).toHaveCSS('width', '132px')
+  await page.getByTitle('撤销修改', { exact: true }).click()
+  await expect(button).toHaveCount(1)
+  await expect(button).toHaveCSS('width', '132px')
 })

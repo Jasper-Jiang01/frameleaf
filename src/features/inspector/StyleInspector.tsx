@@ -68,6 +68,7 @@ export function StyleInspector({
   ready,
   onChange,
   onPreview,
+  onIdle,
   onScopeChange,
   onHistory,
   onText,
@@ -83,6 +84,7 @@ export function StyleInspector({
   size: { width: number; height: number }
   ready: boolean
   onChange: (name: Property, value: string, scope: Scope) => void
+  onIdle: () => void
   onPreview: (name: Property, value: string) => void
   onScopeChange: (scope: Scope) => void
   onHistory: (redo: boolean) => void
@@ -109,6 +111,7 @@ export function StyleInspector({
     setScope('auto')
     setWarning('')
     setFocus('width')
+    setComposing(false)
     draftRef.current = undefined
     textDraftRef.current = undefined
     setDraft(undefined)
@@ -183,6 +186,27 @@ export function StyleInspector({
       onCancel()
     }
   }
+
+  const [composing, setComposing] = useState(false)
+  const idleCommit = useRef(() => {})
+  idleCommit.current = () => {
+    if (draft && !draft.picker) {
+      // Keep incomplete values editable, e.g. a half-typed calc() or hex color.
+      try {
+        normalize(draft.name, draft.value)
+      } catch {
+        return
+      }
+      commit(draft.name)
+    } else if (textDraft !== undefined) commitText()
+    else return
+    onIdle()
+  }
+  useEffect(() => {
+    if (composing || (!draft && textDraft === undefined)) return
+    const timer = window.setTimeout(() => idleCommit.current(), 550)
+    return () => window.clearTimeout(timer)
+  }, [draft, textDraft, composing, layer.id, entry])
 
   function commit(name: Property, explicitValue?: string) {
     const cur = draftRef.current
@@ -414,6 +438,13 @@ export function StyleInspector({
                 textDraftRef.current = e.target.value
                 setTextDraft(e.target.value)
               }}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={(e) => {
+                // Firefox can deliver compositionend before the final input event.
+                setComposing(false)
+                textDraftRef.current = e.currentTarget.value
+                setTextDraft(e.currentTarget.value)
+              }}
               onBlur={commitText}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') cancel(e.currentTarget)
@@ -455,12 +486,15 @@ export function StyleInspector({
         </button>
       </div>
 
-      {matchingTokens.length > 0 && (
+      {Object.values(tokens ?? {}).some((group) => group.length > 0) && (
         <div className="tokenTray" aria-label={t('设计系统 Token', 'Design system tokens')}>
           <small>
             {t('项目 Token', 'Tokens')} · {propertyLabel(focus, locale)}
           </small>
           <div className="tokenPills">
+            {matchingTokens.length === 0 && (
+              <small>{t('此属性没有匹配的 Token', 'No matching tokens')}</small>
+            )}
             {matchingTokens.map((tok) => (
               <button
                 key={tok.name}
@@ -538,6 +572,11 @@ export function StyleInspector({
                           else if (e.key === 'Escape') cancel(e.currentTarget)
                           else if (e.key === 'ArrowUp') step(e, name, 1)
                           else if (e.key === 'ArrowDown') step(e, name, -1)
+                        }}
+                        onCompositionStart={() => setComposing(true)}
+                        onCompositionEnd={(e) => {
+                          setComposing(false)
+                          edit(name, e.currentTarget.value)
                         }}
                         onBlur={() => commit(name)}
                       />

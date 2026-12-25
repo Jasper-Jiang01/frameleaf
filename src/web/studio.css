@@ -1575,3 +1575,19 @@
   margin: 0;
   line-height: 1.45;
 }
+
+/* Switching the focused property must not move the controls under the pointer. */
+.tokenTray[aria-label] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 16px 32px;
+}
+.tokenTray .tokenPills {
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.tokenTray .tokenPill {
+  flex: none;
+  white-space: nowrap;
+}

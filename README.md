@@ -86,6 +86,8 @@ Open a project folder with **导入项目** (Import project), or pick a ZIP or a
 
 **What if two buttons share a class?** By default, Frameleaf uses an inline override when a selector matches multiple elements on the page. Choose **共享样式** in Visual or **原规则** in Split to edit the shared rule. [See how Frameleaf chooses where to write](docs/guide.md#where-visual-edits-go).
 
+Canvas edits to valid properties and static text sync to the workspace source after about 550 ms of inactivity. The canvas, active file and undo history stay in place. Writing to a linked directory still requires confirmation.
+
 ## Bring your own work
 
 | Start with | What you can do |
@@ -106,7 +108,7 @@ Open a project folder with **导入项目** (Import project), or pick a ZIP or a
 | React 19 + Vite + CSS / JSX inline styles | **Full two-way editing** | Built-in React 19 runtime, Fiber component path, unit-safe `style={{ ... }}` and minimal CSS diffs |
 | React / Vue / HTML + Tailwind CSS | **Static utility class editing** | Zero-network preview synthesis, in-place conflicting utility replacement; dynamic `className={...}` / `:class` kept read-only |
 | Complex dependencies / Sass / CSS Modules / APIs | **Diagnostics + local bridge** | Pre-run static diagnostics plus `npm run bridge -- <project-dir>` with optimistic concurrency checks |
-| SSR / custom Vite build plugins | **Source editing only** | Sandbox skips server code and custom plugins; source editing and export remain available |
+| SSR / custom Vite build plugins | **Local dev server** | Start your trusted app. From Frameleaf run `npm run bridge -- /path/to/project --url http://127.0.0.1:3000` with its path and port. Choose “Connect local dev server” and enter the URL and token. Server code runs outside the sandbox. |
 
 - **Precision & safety**: Shared-instance canvas highlights, hard isolation guard for un-isolatable shared templates (styles and text), corner/edge resize handles with single-step undo, and Desktop ⇄ Mobile quick flip.
 - **Clean handoff & iteration**: Per-item checkboxes with `git apply`-compatible `.patch` export (including newly created files), structured AI context handoff for Codex / Claude Code, and cluster-based three-way merge when syncing updated projects.

@@ -1,3 +1,5 @@
+import { createYieldPoint } from './yieldToBrowser'
+import { requiresServer } from './diagnose'
 import { transform } from 'sucrase'
 import { parse, init } from 'es-module-lexer/js'
 import { reactBundle } from 'virtual:react-runtime'
@@ -348,7 +350,9 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
       })
   }
 
-  function visit(path: string): string {
+  const yieldToBrowser = createYieldPoint()
+  async function visit(path: string): Promise<string> {
+    await yieldToBrowser()
     const spec = 'fl/file/' + encodeURIComponent(path)
     if (modules.has(path)) return spec
     modules.add(path)
@@ -356,6 +360,8 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
     let code = text
     let localStyles: string[] = []
     try {
+      if (/\.[cm]?[jt]sx?$/.test(path) && requiresServer(path, text))
+        throw Error('该模块需要服务端运行环境，请启动项目并连接本地开发服务器')
       if (isReact(path)) {
         const id = 'data-r-fl' + (componentPaths.size + 1)
         componentPaths.set(id, path)
@@ -414,7 +420,7 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
         const aliased = resolveAlias(ref)
         if (aliased) {
           try {
-            const next = visit(
+            const next = await visit(
               resolve(
                 '/' +
                   aliased.replace(
@@ -441,7 +447,7 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
           }
           continue
         }
-        const next = visit(resolve(ref, path))
+        const next = await visit(resolve(ref, path))
         output +=
           code.slice(offset, link.start) + (link.type !== 'dynamic' ? next : JSON.stringify(next))
         offset = link.end
@@ -458,20 +464,20 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
   const index = files.get(root + 'index.html') ?? ''
   if (!single) {
     for (const match of index.matchAll(/<link\b[^>]*?href=["']([^"']+\.css)["']/gi))
-      visit(resolve(match[1], root + 'index.html'))
+      await visit(resolve(match[1], root + 'index.html'))
   }
   // When previewing a single component, still load global CSS imported by main if present.
   if (single && main) {
     const mainText = files.get(main) ?? ''
     for (const match of mainText.matchAll(/import\s+["']([^"']+\.css)["']/g)) {
       try {
-        visit(resolve(match[1], main))
+        await visit(resolve(match[1], main))
       } catch {
         /* ignore optional css */
       }
     }
   }
-  const entry = visit(single || main || project.entry)
+  const entry = await visit(single || main || project.entry)
   const mount =
     single || !main
       ? 'root'
@@ -486,7 +492,7 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
   const policy =
     "default-src 'none'; script-src 'nonce-" +
     nonce +
-    "' data:; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'"
+    "' data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; form-action 'none'; base-uri 'none'"
   const cssText = styles.join('\n').replace(/<\/style/gi, '<\\/style')
   const sheet = '<style>' + cssText + '</style>'
   const srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
@@ -494,7 +500,7 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
     <body><div id="${mount}"></div><script nonce="${nonce}" type="module">
     window.process = window.process || { env: { NODE_ENV: 'development' } }
     ${previewLayers}
-    initAssets(${JSON.stringify([...urls]).replaceAll('<', '\\u003c')}, ${JSON.stringify(root).replaceAll('<', '\\u003c')})
+    await initAssets("${nonce}", ${JSON.stringify([...urls]).replaceAll('<', '\\u003c')}, ${JSON.stringify(root).replaceAll('<', '\\u003c')})
     const send=data=>parent.postMessage({...data,token:"${nonce}"},"*")
     const fail=err=>send({error:String(err?.message||err).slice(0,500)})
     addEventListener("error",e=>fail(e.error||e.message))
@@ -515,7 +521,7 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
       }
       addEventListener('message',event=>{
         if(event.source!==parent||event.data?.token!=="${nonce}"||typeof event.data.css!=='string')return
-        document.querySelector('head style').textContent=event.data.css
+        document.querySelector('head style').textContent=localCss(event.data.css)
         snapshot()
       })
       new MutationObserver(snapshot).observe(document.body,{attributes:true,childList:true,characterData:true,subtree:true})

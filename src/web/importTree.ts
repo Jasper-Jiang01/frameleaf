@@ -1,3 +1,4 @@
+import { createYieldPoint } from './yieldToBrowser'
 import { Unzip, UnzipInflate } from 'fflate'
 
 export type Item = { path: string; file: Blob }
@@ -52,8 +53,11 @@ async function unpack(file: File) {
   })
   archive.register(UnzipInflate)
   const bytes = new Uint8Array(await file.arrayBuffer())
-  for (let i = 0; i < bytes.length; i += 8192)
+  const yieldToBrowser = createYieldPoint()
+  for (let i = 0; i < bytes.length; i += 8192) {
     archive.push(bytes.subarray(i, i + 8192), i + 8192 >= bytes.length)
+    if (i % 65536 === 0) await yieldToBrowser()
+  }
   if (count !== items.length || !count) throw Error('ZIP 内容不完整或为空')
   const prefix = items[0].path.split('/')[0] + '/'
   if (prefix !== 'src/' && items.every((i) => i.path.startsWith(prefix)))

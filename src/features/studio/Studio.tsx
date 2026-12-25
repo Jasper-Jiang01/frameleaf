@@ -145,6 +145,7 @@ import { ChangesDialog } from '../delivery/ChangesDialog'
 import { AiHandoffDialog } from '../ai/AiHandoffDialog'
 import { SyncDialog, type MergeChoice, type SyncState } from '../sync/SyncDialog'
 import { useI18n } from '../../i18n'
+import { previewBlobs } from '../../web/project'
 import '../../web/studio.css'
 
 const SourceEditor = lazy(() => import('./SourceEditor').then((m) => ({ default: m.SourceEditor })))
@@ -154,7 +155,8 @@ export interface StudioHandle {
   compare: () => void
   showFiles: (tab: 'files' | 'assets' | 'layers') => void
   openChanges: () => void
-  draftUpdates: (current: Project) => ReturnType<typeof compileDraftActions>
+  syncDraft: (current: Project) => void
+  prepareSplit: () => void
   flushDraft: (refreshAfter?: boolean) => boolean
 }
 
@@ -180,6 +182,7 @@ export const Studio = forwardRef<
     onTouch: () => void
     onPendingChange?: (count: number) => void
     onNotice: (message: string) => void
+    onBridge: () => void
     onFolder: () => void
     onExport: () => void
     onRefreshAssets: () => void
@@ -199,6 +202,7 @@ export const Studio = forwardRef<
     onTouch,
     onPendingChange,
     onNotice,
+    onBridge,
     onFolder,
     onExport,
     onRefreshAssets,
@@ -306,6 +310,7 @@ export const Studio = forwardRef<
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const bridgeFrameRef = useRef<HTMLIFrameElement>(null)
   const modalRef = useRef<HTMLDialogElement>(null)
+  const runnerRef = useRef<HTMLIFrameElement>(null)
   const runtimeRef = useRef<HTMLIFrameElement>(null)
   const trailElRef = useRef<HTMLElement>(null)
   const layerListRef = useRef<LayerTreeHandle>(null)
@@ -541,12 +546,15 @@ export const Studio = forwardRef<
 
   const [draftPast, setDraftPast] = useState<DraftAction[]>([])
   const [draftFuture, setDraftFuture] = useState<DraftAction[]>([])
+  // Source ranges in the canvas refer to the initial revision, even after an idle sync.
+  const draftBaseRef = useRef<Project | null>(null)
+  const [syncedDraft, setSyncedDraft] = useState<DraftAction[]>()
   const draftPastRef = useRef(draftPast)
   draftPastRef.current = draftPast
   const draftFutureRef = useRef(draftFuture)
   draftFutureRef.current = draftFuture
   const draftCacheRef = useRef(createDraftDomCache())
-  const flushDraftRef = useRef<(refreshAfter?: boolean) => boolean>(() => false)
+  const flushDraftRef = useRef<(refreshAfter?: boolean, reveal?: boolean) => boolean>(() => false)
 
   const index = useMemo(() => {
     if (!draftPast.some((a) => a.kind === 'text')) return baseIndex
@@ -564,13 +572,17 @@ export const Studio = forwardRef<
 
   const effectiveChanged = useMemo(() => {
     const paths = new Set(project.sources.filter((f) => f.text !== f.original).map((f) => f.path))
-    if (draftPast.length > 0) {
-      for (const p of countDraftTouchedFiles(project, baseIndex, draftPast)) {
+    if (draftPast.length > 0 && draftPast !== syncedDraft) {
+      for (const p of countDraftTouchedFiles(
+        draftBaseRef.current ?? project,
+        baseIndex,
+        draftPast
+      )) {
         paths.add(p)
       }
     }
     return paths.size
-  }, [baseIndex, changed, draftPast, project])
+  }, [baseIndex, changed, draftPast, project, syncedDraft])
 
   useEffect(() => {
     onPendingChange?.(effectiveChanged)
@@ -670,9 +682,9 @@ export const Studio = forwardRef<
           doc,
           selId,
           frameRef.current.styles,
-          project,
+          draftBaseRef.current ?? project,
           draftCacheRef.current
-        ) ?? readStyles(target, frameRef.current.styles, project)
+        ) ?? readStyles(target, frameRef.current.styles, draftBaseRef.current ?? project)
       const curBaseLayer = baseIndexRef.current.elements.get(selId)?.layer
       currentFields =
         curBaseLayer && draftPastRef.current.length > 0
@@ -753,6 +765,8 @@ export const Studio = forwardRef<
       const page = buildPage(project, urlsRef.current, snapshot)
       if (page.srcdoc !== frameRef.current.srcdoc) {
         cancelPreview()
+        draftBaseRef.current = null
+        setSyncedDraft(undefined)
         draftPastRef.current = []
         draftFutureRef.current = []
         draftCacheRef.current = createDraftDomCache()
@@ -950,15 +964,19 @@ export const Studio = forwardRef<
     if (!app) return
     const receive = (event: MessageEvent) => {
       const bundle = compiledRef.current
+      if (!bundle || event.origin !== 'null' || event.data?.token !== bundle.nonce) return
+      const runtime = !!event.source && event.source === runtimeRef.current?.contentWindow
       if (
-        problemRef.current ||
-        !bundle ||
-        !runtimeRef.current ||
-        event.source !== runtimeRef.current.contentWindow ||
-        event.origin !== 'null' ||
-        event.data?.token !== bundle.nonce
-      )
+        event.data.requestAssets &&
+        event.ports[0] &&
+        event.source &&
+        (runtime || event.source === runnerRef.current?.contentWindow)
+      ) {
+        event.ports[0].postMessage(previewBlobs(urlsRef.current) ?? new Map())
+        event.ports[0].close()
         return
+      }
+      if (!runtime || problemRef.current) return
       const { body, error, route: path } = event.data
       window.clearTimeout(timeoutRef.current)
       buildingRef.current = false
@@ -988,7 +1006,7 @@ export const Studio = forwardRef<
         if (lastSnapshotRef.current?.bundle === bundle && lastSnapshotRef.current.body === body)
           return
         lastSnapshotRef.current = { bundle, body }
-        updateFrame({ ...bundle, html: bundle.sheet + '<body>' + body + '</body>' })
+        updateFrame({ ...bundle, html: '<body>' + body + '</body>' })
       } catch {
         problemRef.current = '无法解析渲染结果'
         setProblem(problemRef.current)
@@ -1026,7 +1044,12 @@ export const Studio = forwardRef<
     const doc = iframeRef.current?.contentDocument
     if (readyRef.current && doc) {
       if (draftPastRef.current.length > 0) {
-        applyDraftToStaticDom(doc, baseIndexRef.current, draftPastRef.current, draftCacheRef.current)
+        applyDraftToStaticDom(
+          doc,
+          baseIndexRef.current,
+          draftPastRef.current,
+          draftCacheRef.current
+        )
       } else {
         restoreStaticDom(doc, draftCacheRef.current)
       }
@@ -1082,6 +1105,7 @@ export const Studio = forwardRef<
     (action: DraftAction) => {
       const doc = iframeRef.current?.contentDocument
       if (!doc) return
+      draftBaseRef.current ??= { ...project, sources: project.sources.map((f) => ({ ...f })) }
       const nextPast = coalesceDraftAction(draftPastRef.current, action)
       draftPastRef.current = nextPast
       draftFutureRef.current = []
@@ -1091,33 +1115,44 @@ export const Studio = forwardRef<
       onTouch()
       measure()
     },
-    [measure, onTouch]
+    [measure, onTouch, project]
   )
 
+  // Publish the net changes without rebuilding the iframe or consuming undo/redo.
+  const syncDraft = useCallback(() => {
+    const base = draftBaseRef.current
+    if (!base) return []
+    const actions = draftPastRef.current
+    const updates = compileDraftActions(base, baseIndexRef.current, actions)
+    const texts = new Map(base.sources.map((f) => [f.path, f.text]))
+    for (const update of updates) texts.set(update.path, update.text)
+    for (const file of project.sources) file.text = texts.get(file.path) ?? file.text
+    setSyncedDraft(actions)
+    return updates
+  }, [project])
+
   const flushDraft = useCallback(
-    (refreshAfter = true): boolean => {
+    (refreshAfter = true, reveal = true): boolean => {
       const actions = draftPastRef.current
       const undone = draftFutureRef.current
       if (!actions.length && !undone.length) return false
       cancelPreview()
       const doc = iframeRef.current?.contentDocument
       if (doc) restoreStaticDom(doc, draftCacheRef.current)
-      const baselineTexts = new Map(project.sources.map((f) => [f.path, f.text]))
+      const base = draftBaseRef.current ?? project
+      const baselineTexts = new Map(base.sources.map((f) => [f.path, f.text]))
       const prefixStates: ReturnType<typeof compileDraftActions>[] = []
       let pastUpdates: ReturnType<typeof compileDraftActions> = []
       let allUpdates: ReturnType<typeof compileDraftActions> = []
       try {
         for (let i = 0; i < actions.length; i++) {
           prefixStates.push(
-            compileDraftActions(project, baseIndexRef.current, actions.slice(0, i + 1))
+            compileDraftActions(base, baseIndexRef.current, actions.slice(0, i + 1))
           )
         }
         pastUpdates = prefixStates[prefixStates.length - 1] ?? []
         allUpdates = undone.length
-          ? compileDraftActions(project, baseIndexRef.current, [
-              ...actions,
-              ...[...undone].reverse()
-            ])
+          ? compileDraftActions(base, baseIndexRef.current, [...actions, ...[...undone].reverse()])
           : []
       } catch (err) {
         onNotice((err as Error).message)
@@ -1127,6 +1162,10 @@ export const Studio = forwardRef<
         return false
       }
 
+      // Replay from the immutable revision so already published edits enter history just once.
+      for (const file of project.sources) file.text = baselineTexts.get(file.path) ?? file.text
+      draftBaseRef.current = null
+      setSyncedDraft(undefined)
       draftPastRef.current = []
       draftFutureRef.current = []
       draftCacheRef.current = createDraftDomCache()
@@ -1205,8 +1244,8 @@ export const Studio = forwardRef<
 
       if (pastUpdates.length > 0) {
         const primary = pastUpdates[0]
-        openFile(primary.path)
-        if (primary.highlightRange) {
+        if (reveal) openFile(primary.path)
+        if (reveal && primary.highlightRange) {
           const { from, to } = primary.highlightRange
           requestAnimationFrame(() => highlight(from, to))
         }
@@ -1230,6 +1269,29 @@ export const Studio = forwardRef<
     download(filename(project.active), strToU8(currentFile.text))
   }, [project])
 
+  // Explicit undo/redo should reveal the affected file even across HTML/CSS.
+  // Idle updates, in contrast, always leave the active tab alone.
+  const revealHistoryEdit = useCallback(() => {
+    if (!split) return
+    const previous = project.sources.map((f) => f.text)
+    try {
+      const updates = syncDraft()
+      const i = project.sources.findIndex((f, i) => f.text !== previous[i])
+      if (i < 0) return
+      const file = project.sources[i]
+      if (file.path !== project.active) openFile(file.path)
+      const range = updates.find((u) => u.path === file.path)?.highlightRange
+      let start = 0
+      if (!range)
+        while (start < file.text.length && file.text[start] === previous[i][start]) start++
+      requestAnimationFrame(() => {
+        if (project.active === file.path) highlight(range?.from ?? start, range?.to ?? start)
+      })
+    } catch (err) {
+      onNotice((err as Error).message)
+    }
+  }, [split, project, syncDraft, openFile, onNotice, highlight])
+
   const history = useCallback(
     (redo = false) => {
       cancelPreview()
@@ -1242,6 +1304,7 @@ export const Studio = forwardRef<
         draftFutureRef.current = nextFuture
         setDraftPast(nextPast)
         setDraftFuture(nextFuture)
+        revealHistoryEdit()
         onTouch()
         if (doc) {
           applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
@@ -1258,6 +1321,7 @@ export const Studio = forwardRef<
         draftFutureRef.current = nextFuture
         setDraftPast(nextPast)
         setDraftFuture(nextFuture)
+        revealHistoryEdit()
         onTouch()
         if (doc) {
           applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
@@ -1266,6 +1330,7 @@ export const Studio = forwardRef<
         return
       }
       try {
+        if (draftFutureRef.current.length) flushDraftRef.current(false)
         const range = step(redo)
         if (!range) return
         bump()
@@ -1276,7 +1341,19 @@ export const Studio = forwardRef<
         onNotice((err as Error).message)
       }
     },
-    [bump, cancelPreview, highlight, measure, onNotice, onTouch, openFile, project, refresh, step]
+    [
+      bump,
+      cancelPreview,
+      highlight,
+      measure,
+      onNotice,
+      onTouch,
+      openFile,
+      project,
+      refresh,
+      revealHistoryEdit,
+      step
+    ]
   )
 
   const structureOpRef = useRef<(action: 'duplicate' | 'delete' | 'up' | 'down') => void>(() => {})
@@ -1404,14 +1481,36 @@ export const Studio = forwardRef<
         setSummary(visualRef.current)
         setChangesOpen(true)
       },
-      draftUpdates(current) {
-        return current === project
-          ? compileDraftActions(project, baseIndexRef.current, draftPastRef.current)
-          : []
+      syncDraft(current) {
+        if (current === project) syncDraft()
+      },
+      prepareSplit() {
+        try {
+          const [primary] = syncDraft()
+          if (primary) {
+            openFile(primary.path)
+            if (primary.highlightRange)
+              highlight(primary.highlightRange.from, primary.highlightRange.to)
+          }
+        } catch (err) {
+          onNotice((err as Error).message)
+        }
       },
       flushDraft
     }),
-    [app, flushDraft, framework, onCompare, onNotice, project, refresh, showFiles]
+    [
+      app,
+      flushDraft,
+      framework,
+      highlight,
+      onCompare,
+      onNotice,
+      openFile,
+      project,
+      refresh,
+      showFiles,
+      syncDraft
+    ]
   )
 
   function loaded() {
@@ -1438,7 +1537,14 @@ export const Studio = forwardRef<
     const curLayer = layerRef.current
     const curFields = fieldsRef.current
     const doc = iframeRef.current?.contentDocument
-    if (!curLayer || !curFields || !doc || !readyRef.current || buildingRef.current || problemRef.current)
+    if (
+      !curLayer ||
+      !curFields ||
+      !doc ||
+      !readyRef.current ||
+      buildingRef.current ||
+      problemRef.current
+    )
       return
     if (scope === 'isolate' && (curLayer.instances ?? 1) > 1) {
       onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或独立样式区分。')
@@ -1464,7 +1570,7 @@ export const Studio = forwardRef<
     const baseField = baseFields[name]
     try {
       // Dry-run validate against baseline source offsets so errors surface immediately
-      stylePatch(project, baseLayer, name, value, baseField, scope)
+      stylePatch(draftBaseRef.current ?? project, baseLayer, name, value, baseField, scope)
       pushDraftAction({
         kind: 'style',
         layerId: curLayer.id,
@@ -1614,7 +1720,14 @@ export const Studio = forwardRef<
     try {
       const edits: DraftStyleEdit[] = rawPairs.map(([prop, val]) => {
         const field = baseFields[prop]
-        stylePatch(project, baseLayer, prop, val, field, activeScopeRef.current)
+        stylePatch(
+          draftBaseRef.current ?? project,
+          baseLayer,
+          prop,
+          val,
+          field,
+          activeScopeRef.current
+        )
         return { prop, value: val, field }
       })
       pushDraftAction({
@@ -1699,12 +1812,19 @@ export const Studio = forwardRef<
           doc,
           curLayer.id,
           frameRef.current.styles,
-          project,
+          draftBaseRef.current ?? project,
           draftCacheRef.current
         ) ?? curFields
       const draftEdits: DraftStyleEdit[] = edits.map(([prop, val]) => {
         const field = baseFields[prop]
-        stylePatch(project, baseLayer, prop, val, field, activeScopeRef.current)
+        stylePatch(
+          draftBaseRef.current ?? project,
+          baseLayer,
+          prop,
+          val,
+          field,
+          activeScopeRef.current
+        )
         return { prop, value: val, field }
       })
       pushDraftAction({
@@ -1750,6 +1870,7 @@ export const Studio = forwardRef<
   }
 
   function editCode(text: string) {
+    if (draftBaseRef.current) flushDraftRef.current(false, false)
     write(active, text)
     window.clearTimeout(debounceRef.current)
     if (!canvasRef.current) {
@@ -1760,10 +1881,19 @@ export const Studio = forwardRef<
   }
 
   function structureOp(action: 'duplicate' | 'delete' | 'up' | 'down') {
-    flushDraft(false)
-    const cur = layerRef.current
-    if (!cur || !canEditStructure(cur)) return
-    const targetPath = cur.path ?? project.entry
+    const selected = layerRef.current
+    if (!selected || !canEditStructure(selected)) return
+    const targetPath = selected.path ?? project.entry
+    let update: ReturnType<typeof compileDraftActions>[number] | undefined
+    try {
+      update = syncDraft().find((u) => u.path === targetPath)
+    } catch (err) {
+      onNotice((err as Error).message)
+      return
+    }
+    const remap = (item: Layer) =>
+      update ? { ...item, from: update.mapOffset(item.from), to: update.mapOffset(item.to) } : item
+    const cur = remap(selected)
     const file = project.sources.find((f) => f.path === targetPath)
     if (!file) return
     let next: string | undefined
@@ -1796,7 +1926,7 @@ export const Studio = forwardRef<
     } else {
       const sibling = action === 'up' ? prevSibling : nextSibling
       if (!sibling) return
-      next = swapSiblingElements(file.text, cur, sibling)
+      next = swapSiblingElements(file.text, cur, remap(sibling))
       label = action === 'up' ? '上移元素' : '下移元素'
       before = '<' + cur.tag + '>'
       after = action === 'up' ? '前移 1 位' : '后移 1 位'
@@ -1805,6 +1935,8 @@ export const Studio = forwardRef<
       onNotice('当前元素结构较复杂，暂无法安全修改，请在源码中调整')
       return
     }
+    flushDraft(false)
+    if (draftBaseRef.current) return
     write(file, next, { target: layerTitle(cur), label, before, after })
     openFile(file.path)
     refresh()
@@ -1847,12 +1979,14 @@ export const Studio = forwardRef<
             ? '<!doctype html>\n<html>\n<body>\n  <h1>Hello</h1>\n</body>\n</html>\n'
             : '/* ' + name + ' */\n'
     setFolders(new Set())
+    flushDraft(false, false)
     project.sources.push(file)
     openFile(name)
     refresh()
   }
 
   function addLink() {
+    flushDraft(false, false)
     const page = project.sources.find((f) => f.path === project.entry)!
     const path =
       '../'.repeat(project.entry.split('/').length - 1) +
@@ -1888,6 +2022,7 @@ export const Studio = forwardRef<
         )
       )
         return
+      flushDraft(false, false)
       depsRef.current = packages
       setDeps(packages)
       refresh()
@@ -1907,6 +2042,7 @@ export const Studio = forwardRef<
 
   function resetActive() {
     if (confirm('恢复当前文件到打开时的内容？此操作可撤销。')) {
+      flushDraft(false, false)
       write(active, active.original)
       refresh()
     }
@@ -2054,7 +2190,8 @@ export const Studio = forwardRef<
         const staged = bridgeStagedClassRef.current
         if (
           staged &&
-          (staged.base !== el.className || (nextId && staged.selectedId && nextId !== staged.selectedId))
+          (staged.base !== el.className ||
+            (nextId && staged.selectedId && nextId !== staged.selectedId))
         ) {
           bridgeStagedClassRef.current = null
         }
@@ -2715,6 +2852,11 @@ export const Studio = forwardRef<
                       </li>
                     ))}
                   </ul>
+                  {report.needsBridge && (
+                    <button className="outline" onClick={onBridge}>
+                      {t('连接本地开发服务器', 'Connect local dev server')}
+                    </button>
+                  )}
                   <button className="primary" onClick={previewApp}>
                     {t('信任并预览', 'Trust & Preview')}
                   </button>
@@ -2733,6 +2875,9 @@ export const Studio = forwardRef<
                       )}
                     </p>
                   )}
+                  <button className="outline" onClick={onBridge}>
+                    {t('连接本地开发服务器', 'Connect local dev server')}
+                  </button>
                   <button onClick={refresh}>{t('重新编译', 'Rebuild')}</button>
                 </div>
               ) : null}
@@ -3090,12 +3235,13 @@ export const Studio = forwardRef<
               </div>
               {split && draftPast.length > 0 && (
                 <div className="unused draftSyncBar">
-                  {t(
-                    `画布有 ${draftPast.length} 项静态修改待写入代码`,
-                    `${draftPast.length} static canvas edits pending sync`
-                  )}
+                  {draftPast === syncedDraft
+                    ? t('画布修改已同步到工作台源码', 'Canvas edits synced to workspace')
+                    : t('画布修改等待同步', 'Canvas edits pending sync')}
                   <button onClick={() => flushDraft(true)}>
-                    {t('同步到代码', 'Sync to Code')}
+                    {draftPast === syncedDraft
+                      ? t('定位修改', 'Show edit')
+                      : t('同步到代码', 'Sync to Code')}
                   </button>
                 </div>
               )}
@@ -3111,15 +3257,13 @@ export const Studio = forwardRef<
                     '本地 Dev Server 模式：代码修改暂存在草稿中，应用后触发 HMR 实时更新',
                     'Dev Server mode: edits are staged in draft; apply to trigger HMR'
                   )}
-                  <button onClick={showChanges}>
-                    {t('应用到源码', 'Apply to disk')}
-                  </button>
+                  <button onClick={showChanges}>{t('应用到源码', 'Apply to disk')}</button>
                 </div>
               )}
               <div
                 style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}
                 onPointerDownCapture={() => {
-                  if (draftPastRef.current.length > 0) flushDraftRef.current(true)
+                  if (draftBaseRef.current) flushDraftRef.current(true, false)
                 }}
               >
                 <Suspense fallback={<div className="sourceHost" />}>
@@ -3159,6 +3303,7 @@ export const Studio = forwardRef<
                 </div>
               ) : bridgePicked ? (
                 <BridgeInspector
+                  key={bridgeSelectedId}
                   impact={impact}
                   picked={bridgePicked}
                   matchedFile={bridgeMatchedFile}
@@ -3225,7 +3370,13 @@ export const Studio = forwardRef<
                         : bridgePicked
                     const patched =
                       patchBridgeCss(project, bridgePicked, prop, tokRef) ??
-                      patchBridgeTailwind(project, effectivePicked, prop, tokRef, bridgeMatchedFile) ??
+                      patchBridgeTailwind(
+                        project,
+                        effectivePicked,
+                        prop,
+                        tokRef,
+                        bridgeMatchedFile
+                      ) ??
                       patchBridgeInlineStyle(project, bridgePicked, prop, tokRef, bridgeMatchedFile)
                     if (!patched) {
                       onNotice(
@@ -3282,7 +3433,9 @@ export const Studio = forwardRef<
                     if (twPatched) {
                       const file = project.sources.find((f) => f.path === twPatched.path)
                       if (file) {
-                        const beforeSet = new Set(twPatched.before.trim().split(/\s+/).filter(Boolean))
+                        const beforeSet = new Set(
+                          twPatched.before.trim().split(/\s+/).filter(Boolean)
+                        )
                         const afterTokens = twPatched.after.trim().split(/\s+/).filter(Boolean)
                         const afterSet = new Set(afterTokens)
                         const kept = effectivePicked.className
@@ -3465,6 +3618,13 @@ export const Studio = forwardRef<
                   </div>
                 )}
                 <StyleInspector
+                  onIdle={() => {
+                    try {
+                      syncDraft()
+                    } catch (err) {
+                      onNotice((err as Error).message)
+                    }
+                  }}
                   layer={layer}
                   visual={visual}
                   tailwind={tailwind}
@@ -3596,6 +3756,7 @@ export const Studio = forwardRef<
               title={'运行 ' + framework + ' 工程'}
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
+              ref={runnerRef}
               srcDoc={compiled.run}
             />
           ) : (

@@ -67,9 +67,7 @@ const noOpen = args.includes('--no-open')
 const token = process.env.FRAMELEAF_BRIDGE_TOKEN || randomBytes(16).toString('hex')
 
 async function detectDevServer(excludePorts) {
-  const candidates = [5173, 5174, 3000, 4173, 3001, 8080, 8000].filter(
-    (p) => !excludePorts.has(p)
-  )
+  const candidates = [5173, 5174, 3000, 4173, 3001, 8080, 8000].filter((p) => !excludePorts.has(p))
   const checks = await Promise.all(
     candidates.map(async (p) => {
       const origin = `http://localhost:${p}`

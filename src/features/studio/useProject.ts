@@ -3,6 +3,7 @@ import type { Editor } from '@open-pencil/core'
 import { draftTransaction, storedDraft } from '../../files'
 import {
   assetUrls,
+  releaseAssets,
   blankProject,
   downloadProject,
   fromDesign,
@@ -54,7 +55,7 @@ function updateDraft(item: Recent, snapshot?: Project) {
 export function useProject(
   ed: Editor,
   notify: (text: string) => void,
-  readDraft: (project: Project) => { path: string; text: string }[] | undefined
+  syncDraft: (project: Project) => void
 ) {
   const [mode, setMode] = useState<Mode>('design')
   const [project, setProject] = useState<Project>()
@@ -62,6 +63,7 @@ export function useProject(
   const [version, setVersion] = useState(0)
   const [mutationTick, setMutationTick] = useState(0)
   const [urls, setUrls] = useState(() => new Map<string, string>())
+  useEffect(() => () => releaseAssets(urls), [urls])
   const [saved, setSaved] = useState('')
   const [recent, setRecent] = useState<Recent[]>([])
   const [current, setCurrent] = useState<Recent>()
@@ -121,10 +123,9 @@ export function useProject(
         const cur = currentRef.current
         const proj = projectRef.current
         if (id !== revisionRef.current || !cur || !proj) return
-        // Save the same net diff as an explicit sync without mutating the editor or its history.
-        const updates = new Map(readDraft(proj)?.map((u) => [u.path, u.text]))
-        const snapshot = structuredClone(proj)
-        for (const file of snapshot.sources) file.text = updates.get(file.path) ?? file.text
+        syncDraft(proj)
+        // Asset bytes are immutable. IndexedDB already clones them when writing.
+        const snapshot = { ...proj, sources: proj.sources.map((f) => ({ ...f })) }
         const changedCount = snapshot.sources.filter((f) => f.original !== f.text).length
         const item = { ...cur, updated: Date.now(), changed: changedCount }
         const list = await updateDraft(item, snapshot)
@@ -142,7 +143,7 @@ export function useProject(
         }
       })
     return queueRef.current
-  }, [readDraft])
+  }, [syncDraft])
 
   const touchProject = useCallback(() => {
     if (!projectRef.current) return
@@ -153,7 +154,7 @@ export function useProject(
     window.clearTimeout(timerRef.current)
     timerRef.current = window.setTimeout(() => {
       void save()
-    }, 350)
+    }, 550)
   }, [save])
 
   useEffect(() => {
@@ -254,7 +255,6 @@ export function useProject(
           result = await fromDesign(ed)
           name = '来自设计稿'
         }
-        const assets = await assetUrls(result.assets)
         if (projectRef.current && savedRef.current && savedRef.current !== savedLabel) {
           await save()
           if (
@@ -263,6 +263,7 @@ export function useProject(
           )
             return
         }
+        const assets = await assetUrls(result.assets, !!(result.react || result.vue))
         const nextCurrent: Recent = {
           key: key || 'web-' + crypto.getRandomValues(new Uint32Array(4)).join('-'),
           name,
@@ -309,8 +310,10 @@ export function useProject(
 
   const refreshAssets = useCallback(async () => {
     if (!projectRef.current) return
-    const next = await assetUrls(projectRef.current.assets)
-    setUrls(next)
+    const current = projectRef.current
+    const next = await assetUrls(current.assets, !!(current.react || current.vue))
+    if (current !== projectRef.current) releaseAssets(next)
+    else setUrls(next)
   }, [])
 
   const exportWeb = useCallback(() => {

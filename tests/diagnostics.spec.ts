@@ -50,7 +50,7 @@ test('surfaces pre-run project diagnostics for Tailwind, missing deps, Sass, and
 test('local dev bridge applies verified minimal patches and rejects stale conflicts with 409', async () => {
   const work = await mkdtemp(join(tmpdir(), 'frameleaf-bridge-'))
   await cp(resolve('examples/react-notes'), work, { recursive: true })
-  const port = 5395
+  const port = 0 // Let the OS allocate an available loopback port.
   const child = spawn(
     process.execPath,
     [resolve('scripts/bridge.mjs'), work, '--port', String(port)],

@@ -35,10 +35,7 @@ export function matchBridgeComponentFile<T extends { path: string }>(
   sourceFile?: string
 ): T | undefined {
   if (sourceFile?.trim()) {
-    const norm = sourceFile
-      .trim()
-      .replace(/\\/g, '/')
-      .split(/[?#]/)[0]
+    const norm = sourceFile.trim().replace(/\\/g, '/').split(/[?#]/)[0]
     let best: T | undefined
     for (const f of sources) {
       if (norm === f.path || norm.endsWith('/' + f.path) || f.path.endsWith('/' + norm)) {
@@ -229,7 +226,12 @@ export function patchBridgeTailwind(
     score: number
   }[] = []
 
-  const addBonus = (file: Project['sources'][number], from: number, to: number, baseScore: number) => {
+  const addBonus = (
+    file: Project['sources'][number],
+    from: number,
+    to: number,
+    baseScore: number
+  ) => {
     let score = baseScore
     const nearby = file.text.slice(Math.max(0, from - 120), Math.min(file.text.length, to + 160))
     if (new RegExp(`<${escapeRegExp(safeTag)}\\b`, 'i').test(nearby)) score += 20

@@ -26,8 +26,25 @@ function reactOwners(el) {
 // the sandbox keeps working data URLs and the host resolves paths against its own asset map.
 const runtimeAssets = new Map()
 const assetPaths = new Map()
-function initAssets(entries, root) {
-  for (const [path, url] of entries) {
+const localUrls = new Map()
+function localCss(css) {
+  return localUrls.size ? mapCssUrls(css, (ref) => localUrls.get(ref)) : css
+}
+async function initAssets(token, entries, root) {
+  if (entries.some(([, url]) => url.startsWith('blob:'))) {
+    const { port1, port2 } = new MessageChannel()
+    const pending = new Promise((resolve) => {
+      port1.onmessage = (event) => resolve(event.data)
+    })
+    parent.postMessage({ token, requestAssets: true }, '*', [port2])
+    const blobs = await pending
+    port1.close()
+    for (const [hostUrl, blob] of blobs) localUrls.set(hostUrl, URL.createObjectURL(blob))
+    const sheet = document.querySelector('head style')
+    sheet.textContent = localCss(sheet.textContent)
+  }
+  for (const [path, hostUrl] of entries) {
+    const url = localUrls.get(hostUrl) || hostUrl
     const rel = root && path.startsWith(root) ? path.slice(root.length) : path
     const keys = [path, rel, '/' + rel]
     if (rel.startsWith('public/')) keys.push(rel.slice(7), '/' + rel.slice(7))
@@ -45,6 +62,7 @@ function initAssets(entries, root) {
   }
 }
 function resolveRuntimeAsset(raw) {
+  if (localUrls.has(raw)) return localUrls.get(raw)
   if (!raw || /^(data:|blob:|#)/.test(raw)) return
   const clean = raw.split(/[?#]/)[0]
   let decoded = clean

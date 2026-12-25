@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 
 const frame = (p: Page) => p.frameLocator('.livePaper iframe')
 const field = (p: Page, name: string) => p.locator('.property [data-property="' + name + '"]')
-const syncCode = (p: Page) => p.getByRole('button', { name: '同步到代码' }).click()
+const syncCode = (p: Page) => p.getByRole('button', { name: /^(同步到代码|定位修改)$/ }).click()
 async function set(p: Page, name: string, value: string) {
   const input = field(p, name)
   await input.fill(value)
@@ -75,10 +75,8 @@ test('shared selectors are isolated by default and explicitly editable, includin
   await set(page, 'color', 'red')
   await expect(buttons.first()).toHaveCSS('color', 'rgb(255, 0, 0)')
   await expect(buttons.last()).toHaveCSS('color', 'rgb(0, 0, 255)')
-  await syncCode(page)
   await expect(page.locator('.cm-content')).toContainText('style="color: red !important;"')
   await set(page, 'color', 'green')
-  await syncCode(page)
   await expect(page.locator('.cm-content')).toContainText('style="color: green !important;"')
   await buttons.last().click()
   await page.locator('.scopes').getByText('原规则').click()

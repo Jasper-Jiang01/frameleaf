@@ -171,6 +171,7 @@ export async function importProject(
     const entry = (
       components.find((f) => /(^|\/)src\/App\.[cm]?[jt]sx$/i.test(f.path)) ??
       components.find((f) => /(^|\/)App\.[cm]?[jt]sx$/i.test(f.path)) ??
+      components.find((f) => /(^|\/)app\/page\.[jt]sx$/i.test(f.path)) ??
       components.find((f) => !/(^|\/)(main|index)\.[cm]?[jt]sx$/i.test(f.path)) ??
       components[0]
     ).path
@@ -226,17 +227,38 @@ export async function importProject(
   if (onlyCSS) project.active = sources[1].path
   return project
 }
-export async function assetUrls(assets: Asset[]) {
+// Avoid inlining large binaries into HTML. Sandbox and host need separate URLs.
+const blobs = new WeakMap<Map<string, string>, Map<string, Blob>>()
+export function previewBlobs(urls: Map<string, string>) {
+  return blobs.get(urls)
+}
+export function releaseAssets(urls: Map<string, string>) {
+  blobs.get(urls)?.forEach((_, url) => URL.revokeObjectURL(url))
+  blobs.delete(urls)
+}
+export async function assetUrls(assets: Asset[], useBlobs = false) {
   const urls = new Map<string, string>()
-  for (const { path, bytes } of assets) {
-    const ext = path.split('.').pop()!.toLowerCase()
-    if (!/^(png|webp|gif|svg|jpe?g|avif|woff2?|ttf|otf|ico)$/.test(ext)) continue
-    const type = /^(woff2?|ttf|otf)$/.test(ext)
-      ? 'font/' + ext
-      : 'image/' + (ext === 'jpg' ? 'jpeg' : ext === 'svg' ? 'svg+xml' : ext)
-    urls.set(path, await dataUrl(bytes, type))
+  const large = new Map<string, Blob>()
+  blobs.set(urls, large)
+  try {
+    for (const { path, bytes } of assets) {
+      const ext = path.split('.').pop()!.toLowerCase()
+      if (!/^(png|webp|gif|svg|jpe?g|avif|woff2?|ttf|otf|ico)$/.test(ext)) continue
+      const type = /^(woff2?|ttf|otf)$/.test(ext)
+        ? 'font/' + ext
+        : 'image/' + (ext === 'jpg' ? 'jpeg' : ext === 'svg' ? 'svg+xml' : ext)
+      if (useBlobs && bytes.length >= 128 * 1024) {
+        const blob = new Blob([bytes.slice()], { type })
+        const url = URL.createObjectURL(blob)
+        large.set(url, blob)
+        urls.set(path, url)
+      } else urls.set(path, await dataUrl(bytes, type))
+    }
+    return urls
+  } catch (error) {
+    releaseAssets(urls)
+    throw error
   }
-  return urls
 }
 export function downloadProject(project: Project) {
   const files: Record<string, Uint8Array> = Object.create(null)

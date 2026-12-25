@@ -89,7 +89,7 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
     // Edit border-radius right in the Bridge Inspector -> stages CSS diff & writes to disk via /write!
     const radiusInput = page.locator('.property').getByLabel('圆角')
     await radiusInput.fill('24px')
-    await radiusInput.press('Enter')
+    // Idle editing should stage the draft without pressing Enter.
     const second = liveFrame.locator('button.hero-btn').nth(1)
     await expect(second).toHaveCSS('border-radius', '24px')
     await expect(liveFrame.locator('.other')).not.toHaveCSS('border-radius', '24px')

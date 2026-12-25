@@ -10,6 +10,7 @@ export interface DiagnosticItem {
 export interface ProjectReport {
   framework: 'Vue 3' | 'React' | 'HTML + CSS'
   styling: string[]
+  needsBridge: boolean
   missingDeps: string[]
   items: DiagnosticItem[]
 }
@@ -37,6 +38,17 @@ function extractBareImports(code: string): string[] {
   return found
 }
 
+export function requiresServer(path: string, text: string) {
+  return (
+    /(?:import\s*(?:[^'";]*?\sfrom\s*)?|require\s*\(\s*|import\s*\(\s*)['"](?:next\/(?:headers|server)|server-only|node:(?:fs|child_process)(?:\/promises)?)['"]/.test(
+      text
+    ) ||
+    /^\s*['"]use server['"]/m.test(text) ||
+    (/(?:^|\/)app\/(?:[^/]+\/)*(?:page|layout)\.[jt]sx?$/.test(path) &&
+      /\bexport\s+default\s+async\b/.test(text))
+  )
+}
+
 // Fast read-only static scan of imported project files so designers see what is
 // editable, preview-only, or blocked before running any untrusted code.
 export function diagnoseProject(project: Project, loadedDeps?: Set<string>): ProjectReport {
@@ -56,10 +68,17 @@ export function diagnoseProject(project: Project, loadedDeps?: Set<string>): Pro
   let cssModuleFiles: string[] = []
   let dynamicClassFiles = 0
   let envVarUsage = false
+  const serverFiles: string[] = []
   const missingDeps = new Set<string>()
 
   for (const file of project.sources) {
     const p = file.path
+    if (
+      /(^|\/)(next|nuxt)\.config\.[cm]?[jt]s$/.test(p) ||
+      (/(^|\/)package\.json$/.test(p) && /"(next|nuxt)"\s*:/.test(file.text)) ||
+      (/\.(vue|[cm]?[jt]sx?)$/i.test(p) && requiresServer(p, file.text))
+    )
+      serverFiles.push(p)
     if (/\.module\.css$/i.test(p)) cssModuleFiles.push(p)
     else if (/\.(scss|sass|less|styl)$/i.test(p)) preprocessorFiles.push(p)
     else if (/\.css$/i.test(p)) cssCount++
@@ -78,6 +97,10 @@ export function diagnoseProject(project: Project, loadedDeps?: Set<string>): Pro
       if (/\.(vue|[cm]?[jt]sx?)$/i.test(p)) {
         if (/import\.meta\.env\.VITE_/.test(file.text)) envVarUsage = true
         for (const dep of extractBareImports(file.text)) {
+          if (/^(?:next\/(?:headers|server)|server-only|node:)/.test(dep)) {
+            if (!serverFiles.includes(p)) serverFiles.push(p)
+            continue
+          }
           if (!builtins.has(dep) && !loadedDeps?.has(dep)) missingDeps.add(dep)
         }
       }
@@ -94,6 +117,14 @@ export function diagnoseProject(project: Project, loadedDeps?: Set<string>): Pro
       level: 'ok',
       title: '已识别 Tailwind CSS',
       detail: '支持零网络预览与静态 class/className 原地原子类读写'
+    })
+  }
+  if (serverFiles.length) {
+    items.push({
+      level: 'warn',
+      title: '检测到服务端运行环境或框架依赖',
+      detail:
+        serverFiles.slice(0, 3).join('、') + '。浏览器沙箱不运行服务端组件，请连接本地开发服务器。'
     })
   }
   if (missingDeps.size) {
@@ -143,6 +174,13 @@ export function diagnoseProject(project: Project, loadedDeps?: Set<string>): Pro
   return {
     framework,
     styling,
+    needsBridge: !!(
+      serverFiles.length ||
+      preprocessorFiles.length ||
+      cssModuleFiles.length ||
+      missingDeps.size ||
+      envVarUsage
+    ),
     missingDeps: [...missingDeps],
     items
   }

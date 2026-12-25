@@ -1,3 +1,4 @@
+import { createYieldPoint } from './yieldToBrowser'
 import { transform } from 'sucrase'
 import { parse, init } from 'es-module-lexer/js'
 import previewLayers from './previewLayers.js?raw'
@@ -115,7 +116,9 @@ export async function buildVue(
         return css(style.annotate(files.get(file)!, file, 0), file, [...parents, file])
       })
   }
-  function visit(path: string): string {
+  const yieldToBrowser = createYieldPoint()
+  async function visit(path: string): Promise<string> {
+    await yieldToBrowser()
     const spec = 'fl/file/' + encodeURIComponent(path)
     if (modules.has(path)) return spec
     modules.add(path)
@@ -174,7 +177,7 @@ export async function buildVue(
         }
         if (!/^(\.\.?\/|[@~]?\/)/.test(ref))
           throw Error('预览环境未提供依赖「' + ref + '」，请加载本地预览依赖或选择单个组件')
-        const next = visit(resolve(ref, path))
+        const next = await visit(resolve(ref, path))
         output +=
           code.slice(offset, link.start) + (link.type !== 'dynamic' ? next : JSON.stringify(next))
         offset = link.end
@@ -190,9 +193,9 @@ export async function buildVue(
   const index = files.get(root + 'index.html') ?? ''
   if (!single) {
     for (const match of index.matchAll(/<link\b[^>]*?href=["']([^"']+\.css)["']/gi))
-      visit(resolve(match[1], root + 'index.html'))
+      await visit(resolve(match[1], root + 'index.html'))
   }
-  const entry = visit(single || main || project.entry)
+  const entry = await visit(single || main || project.entry)
   const mount =
     single || !main
       ? 'app'
@@ -205,14 +208,14 @@ export async function buildVue(
   const policy =
     "default-src 'none'; script-src 'nonce-" +
     nonce +
-    "' data:; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'"
+    "' data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; form-action 'none'; base-uri 'none'"
   const cssText = styles.join('\n').replace(/<\/style/gi, '<\\/style')
   const sheet = '<style>' + cssText + '</style>'
   const srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
     ${sheet}<script nonce="${nonce}" type="importmap">${JSON.stringify({ imports }).replaceAll('<', '\\u003c')}</script>
     <body><div id="${mount}"></div><script nonce="${nonce}" type="module">
     ${previewLayers}
-    initAssets(${JSON.stringify([...urls]).replaceAll('<', '\\u003c')}, ${JSON.stringify(root).replaceAll('<', '\\u003c')})
+    await initAssets("${nonce}", ${JSON.stringify([...urls]).replaceAll('<', '\\u003c')}, ${JSON.stringify(root).replaceAll('<', '\\u003c')})
     const send=data=>parent.postMessage({...data,token:"${nonce}"},"*")
     const fail=err=>send({error:String(err?.message||err).slice(0,500)})
     addEventListener("error",e=>fail(e.error||e.message))
@@ -233,7 +236,7 @@ export async function buildVue(
       }
       addEventListener('message',event=>{
         if(event.source!==parent||event.data?.token!=="${nonce}"||typeof event.data.css!=='string')return
-        document.querySelector('head style').textContent=event.data.css
+        document.querySelector('head style').textContent=localCss(event.data.css)
         snapshot()
       })
       new MutationObserver(snapshot).observe(document.body,{attributes:true,childList:true,characterData:true,subtree:true})

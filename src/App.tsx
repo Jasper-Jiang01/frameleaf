@@ -107,7 +107,7 @@ function AppShell({ ed }: { ed: Editor }) {
   }, [])
 
   const studioRef = useRef<StudioHandle>(null)
-  const readDraft = useCallback((project: Project) => studioRef.current?.draftUpdates(project), [])
+  const syncDraft = useCallback((project: Project) => studioRef.current?.syncDraft(project), [])
   const {
     mode,
     web,
@@ -126,7 +126,7 @@ function AppShell({ ed }: { ed: Editor }) {
     dirHandle,
     setDirHandle,
     remove
-  } = useProject(ed, notify, readDraft)
+  } = useProject(ed, notify, syncDraft)
 
   const inputRef = useRef<HTMLInputElement>(null)
   const projectDirRef = useRef<HTMLInputElement>(null)
@@ -135,6 +135,7 @@ function AppShell({ ed }: { ed: Editor }) {
 
   const [hubOpen, setHubOpen] = useState(false)
   const [pendingTotal, setPendingTotal] = useState(0)
+  const bridgeInput = useRef<HTMLInputElement>(null)
   const [bridgeUrl, setBridgeUrl] = useState('http://127.0.0.1:5390')
   const [bridgeToken, setBridgeToken] = useState('')
   const [resourceTab, setResourceTab] = useState(false)
@@ -645,7 +646,7 @@ function AppShell({ ed }: { ed: Editor }) {
           <button
             aria-pressed={mode === 'split'}
             onClick={() => {
-              if (mode === 'visual') studioRef.current?.flushDraft(true)
+              if (mode === 'visual') studioRef.current?.prepareSplit()
               void open('split')
             }}
           >
@@ -809,14 +810,15 @@ function AppShell({ ed }: { ed: Editor }) {
           </h4>
           <p>
             {t(
-              '适合含私有 UI 库、Tailwind v4 或自定义插件的真实工程：先在终端运行 ',
-              'For projects with private UI kits, Tailwind v4, or custom plugins, run in terminal: '
+              '使用 Sass、CSS Modules、Next.js 或 Nuxt 时，请先在可信项目目录启动开发服务器，再到 Frameleaf 目录执行以下命令（替换项目路径和端口），填入输出的桥接地址和令牌。',
+              'For Sass, CSS Modules, Next.js or Nuxt, start the trusted dev server, run this from Frameleaf with the project path and actual port, then enter the bridge URL and token. '
             )}
-            <code>npx frameleaf --url http://localhost:5174</code>
+            <code>npm run bridge -- /path/to/project --url http://127.0.0.1:5174</code>
           </p>
           <div className="hubActions">
             <input
               aria-label={t('桥接地址', 'Bridge URL')}
+              ref={bridgeInput}
               value={bridgeUrl}
               onChange={(e) => setBridgeUrl(e.target.value)}
               placeholder="http://127.0.0.1:5390"
@@ -1190,10 +1192,14 @@ function AppShell({ ed }: { ed: Editor }) {
                 exportWeb()
               }}
               onRefreshAssets={() => void refreshAssets()}
+              onBridge={() => {
+                setHubOpen(true)
+                requestAnimationFrame(() => bridgeInput.current?.focus())
+              }}
               onFolder={() => void openLocalFolder()}
               onMode={(m) => {
                 if (m === 'code') studioRef.current?.flushDraft(false)
-                else if (mode === 'visual' && m === 'split') studioRef.current?.flushDraft(true)
+                else if (mode === 'visual' && m === 'split') studioRef.current?.prepareSplit()
                 void open(m)
               }}
               onCompare={(html) => review(html)}
