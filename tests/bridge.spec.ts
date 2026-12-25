@@ -30,7 +30,7 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
   const devServer = createServer((_, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     res.end(
-      '<!doctype html><html><head><style>.hero-btn{padding:12px 20px;border-radius:12px;background:#12634e;color:#fff}</style></head><body><button class="hero-btn">Buy now</button></body></html>'
+      '<!doctype html><html><head><style>.hero-btn{padding:12px 20px;border-radius:12px;background:#12634e;color:#fff}</style></head><body><button class="hero-btn">Buy now</button><button class="hero-btn">Second</button><button class="other">Other</button></body></html>'
     )
   })
   await new Promise<void>((ok) => devServer.listen(0, '127.0.0.1', () => ok()))
@@ -80,8 +80,8 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
 
     // Verify live Dev Server iframe renders the real button and picks it on click.
     const liveFrame = page.frameLocator('iframe.bridgeFrame')
-    await expect(liveFrame.locator('button.hero-btn')).toHaveText('Buy now')
-    await liveFrame.locator('button.hero-btn').click()
+    await expect(liveFrame.locator('button.hero-btn').first()).toHaveText('Buy now')
+    await liveFrame.locator('button.hero-btn').first().click()
     await expect(page.locator('.property')).toContainText('<button>')
     await expect(page.locator('.property')).toContainText('.hero-btn')
     await expect(page.locator('.property')).toContainText('定位源码：src/App.tsx')
@@ -90,10 +90,25 @@ test('M2: connects to live local Dev Server via bridge, picks elements on canvas
     const radiusInput = page.locator('.property').getByLabel('圆角')
     await radiusInput.fill('24px')
     await radiusInput.press('Enter')
+    const second = liveFrame.locator('button.hero-btn').nth(1)
+    await expect(second).toHaveCSS('border-radius', '24px')
+    await expect(liveFrame.locator('.other')).not.toHaveCSS('border-radius', '24px')
+    await expect(page.locator('.property')).toContainText('.hero-btn 在当前页面匹配 2 个元素')
+    await page.getByTitle('撤销修改', { exact: true }).click()
+    await expect(second).toHaveCSS('border-radius', '12px')
+    await page.getByTitle('重做修改', { exact: true }).click()
+    await expect(second).toHaveCSS('border-radius', '24px')
+    expect(await readFile(cssPath, 'utf8')).toContain('border-radius: 12px;')
     await page
       .locator('.property')
       .getByRole('button', { name: /查看并应用到本地源码/ })
       .click()
+    await expect(page.locator('.changeDialog')).toContainText('.hero-btn 在当前页面匹配 2 个元素')
+    const include = page.locator('.changeDialog input[type=checkbox]').first()
+    await include.uncheck()
+    await expect(second).toHaveCSS('border-radius', '12px')
+    await include.check()
+    await expect(second).toHaveCSS('border-radius', '24px')
     await page.locator('.changeDialog').getByRole('button', { name: '应用到本地源码' }).click()
     await expect(page.locator('.toast')).toContainText('已通过本地桥接写回 1 个源码文件')
     expect(await readFile(cssPath, 'utf8')).toContain('border-radius: 24px;')

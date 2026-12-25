@@ -22,6 +22,80 @@ function reactOwners(el) {
   }
   return chain.length ? chain.join(',') + ',' : ''
 }
+// Serialize asset bytes once. Only the inert snapshot uses compact project paths;
+// the sandbox keeps working data URLs and the host resolves paths against its own asset map.
+const runtimeAssets = new Map()
+const assetPaths = new Map()
+function initAssets(entries, root) {
+  for (const [path, url] of entries) {
+    const rel = root && path.startsWith(root) ? path.slice(root.length) : path
+    const keys = [path, rel, '/' + rel]
+    if (rel.startsWith('public/')) keys.push(rel.slice(7), '/' + rel.slice(7))
+    for (const key of keys) runtimeAssets.set(key, url)
+    assetPaths.set(
+      url,
+      '/' +
+        path
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')
+          .replaceAll("'", '%27')
+          .replaceAll(')', '%29')
+    )
+  }
+}
+function resolveRuntimeAsset(raw) {
+  if (!raw || /^(data:|blob:|#)/.test(raw)) return
+  const clean = raw.split(/[?#]/)[0]
+  let decoded = clean
+  try {
+    decoded = decodeURIComponent(clean)
+  } catch {}
+  for (const key of [
+    clean,
+    decoded,
+    clean.replace(/^(?:\.\/|\/+)/, ''),
+    decoded.replace(/^(?:\.\/|\/+)/, '')
+  ]) {
+    const url = runtimeAssets.get(key) || runtimeAssets.get('/' + key)
+    if (url) return url
+  }
+}
+function mapCssUrls(css, resolve) {
+  return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (orig, _, ref) => {
+    const mapped = resolve(ref)
+    return mapped ? 'url("' + mapped + '")' : orig
+  })
+}
+function fixAssets() {
+  for (const img of document.querySelectorAll('img[src],source[src]')) {
+    const mapped = resolveRuntimeAsset(img.getAttribute('src'))
+    if (mapped) img.setAttribute('src', mapped)
+  }
+  for (const el of document.querySelectorAll('[style*="url("]')) {
+    const bg = el.style.backgroundImage
+    if (!bg) continue
+    const next = mapCssUrls(bg, resolveRuntimeAsset)
+    if (next !== bg) el.style.backgroundImage = next
+  }
+}
+function compactAssets(copy) {
+  if (!assetPaths.size) return
+  for (const el of copy.querySelectorAll('[src],[poster],[background],[href],[style],[srcset]')) {
+    // The inert renderer discards responsive candidate lists.
+    el.removeAttribute('srcset')
+    for (const attr of ['src', 'poster', 'background', 'href']) {
+      const path = assetPaths.get(el.getAttribute(attr))
+      if (path) el.setAttribute(attr, path)
+    }
+    const style = el.getAttribute('style')
+    if (style && style.includes('data:'))
+      el.setAttribute(
+        'style',
+        mapCssUrls(style, (ref) => assetPaths.get(ref))
+      )
+  }
+}
 function snapshotLayers() {
   const owners = new WeakMap()
   const seen = new WeakSet()
@@ -54,5 +128,6 @@ function snapshotLayers() {
     el.setAttribute('data-fl-identity', elementIds.get(live))
     el.setAttribute('data-fl-owners', owners.get(live) || reactOwners(live) || '')
   })
+  compactAssets(copy)
   return copy.innerHTML
 }

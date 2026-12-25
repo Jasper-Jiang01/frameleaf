@@ -138,6 +138,7 @@ import type { Mode, ProjectAction } from './useProject'
 import { useCanvasPick } from './useCanvasPick'
 import { LayerTree, type LayerTreeHandle } from '../layers/LayerTree'
 import { StyleInspector } from '../inspector/StyleInspector'
+import type { BridgeRulePreview } from '../../web/bridgeCss'
 import { BridgeInspector } from '../inspector/BridgeInspector'
 import type { SourceEditorHandle } from './SourceEditor'
 import { ChangesDialog } from '../delivery/ChangesDialog'
@@ -153,6 +154,7 @@ export interface StudioHandle {
   compare: () => void
   showFiles: (tab: 'files' | 'assets' | 'layers') => void
   openChanges: () => void
+  draftUpdates: (current: Project) => ReturnType<typeof compileDraftActions>
   flushDraft: (refreshAfter?: boolean) => boolean
 }
 
@@ -219,7 +221,7 @@ export const Studio = forwardRef<
   if (!historyRef.current) historyRef.current = projectHistory(project)
   const { past, future, write: rawWrite, step } = historyRef.current
 
-  const [, setLocalTick] = useState(0)
+  const [localTick, setLocalTick] = useState(0)
   const bump = useCallback(() => {
     setLocalTick((t) => t + 1)
     onTouch()
@@ -344,6 +346,7 @@ export const Studio = forwardRef<
   const [compiled, setCompiled] = useState<VueBuild>()
   const [deps, setDeps] = useState<PreviewDeps>(() => new Map())
   const [route, setRoute] = useState('/')
+  const [ruleCounts, setRuleCounts] = useState<Record<string, number>>({})
   const [bridgePicked, setBridgePicked] = useState<BridgePickedElement>()
   const [bridgeMatchedFile, setBridgeMatchedFile] = useState('')
   const [bridgeTree, setBridgeTree] = useState<BridgeTreeNode[]>([])
@@ -411,6 +414,7 @@ export const Studio = forwardRef<
   const scrollPositionRef = useRef({ x: 0, y: 0 })
   const nestedScrollRef = useRef<{ id: string; x: number; y: number }[]>([])
   const previousRuntimeRef = useRef('')
+  const lastSnapshotRef = useRef<{ bundle: VueBuild; body: string } | null>(null)
   const generationRef = useRef(0)
   const timeoutRef = useRef<number | undefined>(undefined)
   const debounceRef = useRef<number | undefined>(undefined)
@@ -969,11 +973,21 @@ export const Studio = forwardRef<
         setProblem(problemRef.current)
         return
       }
+      // Unsolicited runtime mutations (timers, hover, resize) must not replace the
+      // baseline DOM and invalidate layer IDs while a visual edit or redo is pending.
+      if (
+        inspectingRef.current &&
+        (restoreRef.current || draftPastRef.current.length || draftFutureRef.current.length)
+      )
+        return
       if (typeof path === 'string' && path.startsWith('/') && path.length <= 2048) {
         routeRef.current = path
         setRoute(path)
       }
       try {
+        if (lastSnapshotRef.current?.bundle === bundle && lastSnapshotRef.current.body === body)
+          return
+        lastSnapshotRef.current = { bundle, body }
         updateFrame({ ...bundle, html: bundle.sheet + '<body>' + body + '</body>' })
       } catch {
         problemRef.current = '无法解析渲染结果'
@@ -1074,9 +1088,10 @@ export const Studio = forwardRef<
       setDraftPast(nextPast)
       setDraftFuture([])
       applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
+      onTouch()
       measure()
     },
-    [measure]
+    [measure, onTouch]
   )
 
   const flushDraft = useCallback(
@@ -1208,18 +1223,6 @@ export const Studio = forwardRef<
   )
   flushDraftRef.current = flushDraft
 
-  useEffect(() => {
-    const onPageHide = () => {
-      flushDraftRef.current(false)
-    }
-    window.addEventListener('pagehide', onPageHide)
-    window.addEventListener('beforeunload', onPageHide)
-    return () => {
-      window.removeEventListener('pagehide', onPageHide)
-      window.removeEventListener('beforeunload', onPageHide)
-    }
-  }, [])
-
   const saveFile = useCallback(() => {
     flushDraftRef.current(true)
     const currentFile =
@@ -1239,6 +1242,7 @@ export const Studio = forwardRef<
         draftFutureRef.current = nextFuture
         setDraftPast(nextPast)
         setDraftFuture(nextFuture)
+        onTouch()
         if (doc) {
           applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
         }
@@ -1254,6 +1258,7 @@ export const Studio = forwardRef<
         draftFutureRef.current = nextFuture
         setDraftPast(nextPast)
         setDraftFuture(nextFuture)
+        onTouch()
         if (doc) {
           applyDraftToStaticDom(doc, baseIndexRef.current, nextPast, draftCacheRef.current)
         }
@@ -1271,7 +1276,7 @@ export const Studio = forwardRef<
         onNotice((err as Error).message)
       }
     },
-    [bump, cancelPreview, highlight, measure, onNotice, openFile, project, refresh, step]
+    [bump, cancelPreview, highlight, measure, onNotice, onTouch, openFile, project, refresh, step]
   )
 
   const structureOpRef = useRef<(action: 'duplicate' | 'delete' | 'up' | 'down') => void>(() => {})
@@ -1399,9 +1404,14 @@ export const Studio = forwardRef<
         setSummary(visualRef.current)
         setChangesOpen(true)
       },
+      draftUpdates(current) {
+        return current === project
+          ? compileDraftActions(project, baseIndexRef.current, draftPastRef.current)
+          : []
+      },
       flushDraft
     }),
-    [app, flushDraft, framework, onCompare, onNotice, refresh, showFiles]
+    [app, flushDraft, framework, onCompare, onNotice, project, refresh, showFiles]
   )
 
   function loaded() {
@@ -1974,13 +1984,63 @@ export const Studio = forwardRef<
     void copy(createDeliverySummary(project, past, excludedEdits))
   }
 
+  // Rebuild previews from active edits, so undo, redo, selective delivery and apply all
+  // remove stale overrides. Send only rule declarations, never the project's stylesheet.
+  const activeRules = useMemo(() => {
+    const rules = new Map<string, BridgeRulePreview>()
+    if (liveBridge) {
+      const paths = new Set(project.sources.filter((f) => f.original !== f.text).map((f) => f.path))
+      past.forEach((edit, i) => {
+        const rule = edit.note?.bridgeRule
+        if (!rule || !paths.has(edit.path) || (changesOpen && excludedEdits.has(i))) return
+        rules.set(rule.selector + ':' + rule.prop, rule)
+      })
+    }
+    return [...rules.values()]
+  }, [liveBridge, localTick, changesOpen, excludedEdits, past, project])
+  const sendRules = useCallback(
+    (extra?: BridgeRulePreview) => {
+      if (!bridge?.targetUrl) return
+      const rules = extra ? [...activeRules, extra] : activeRules
+      bridgeFrameRef.current?.contentWindow?.postMessage(
+        { flBridge: true, type: 'previewRules', rules },
+        new URL(bridge.url).origin
+      )
+    },
+    [bridge, activeRules]
+  )
+  useEffect(() => {
+    sendRules()
+  }, [sendRules])
+  const impact = [...new Set(activeRules.map((r) => r.selector))].map((selector) => {
+    const count = ruleCounts[selector]
+    return typeof count === 'number'
+      ? t(
+          `${selector} 在当前页面匹配 ${count} 个元素，写回会修改整条规则。`,
+          `${selector} matches ${count} elements on this page. Applying changes updates the shared rule.`
+        )
+      : t(
+          `${selector} 将修改共享规则，可能影响多个元素。`,
+          `${selector} is a shared rule and may affect multiple elements.`
+        )
+  })
+
   useEffect(() => {
     if (!liveBridge || !bridge) return
     const expectedOrigin = new URL(bridge.url).origin
     const onMsg = (e: MessageEvent) => {
-      if (e.origin !== expectedOrigin || !e.data?.flBridge) return
+      if (
+        e.origin !== expectedOrigin ||
+        e.source !== bridgeFrameRef.current?.contentWindow ||
+        !e.data?.flBridge
+      )
+        return
       if (typeof e.data.route === 'string') setRoute(e.data.route)
-      if (e.data.type === 'ready') {
+      if (e.data.type === 'ruleCounts' && e.data.counts) {
+        setRuleCounts(e.data.counts)
+      } else if (e.data.type === 'ready') {
+        setRuleCounts({})
+        sendRules()
         bridgeFrameRef.current?.contentWindow?.postMessage(
           { flBridge: true, type: 'mode', mode: inspectingRef.current ? 'pick' : 'interact' },
           expectedOrigin
@@ -2021,7 +2081,7 @@ export const Studio = forwardRef<
     }
     window.addEventListener('message', onMsg)
     return () => window.removeEventListener('message', onMsg)
-  }, [bridge, liveBridge, project])
+  }, [bridge, liveBridge, project, sendRules])
 
   useEffect(() => {
     if (!liveBridge || !bridge) return
@@ -3099,6 +3159,7 @@ export const Studio = forwardRef<
                 </div>
               ) : bridgePicked ? (
                 <BridgeInspector
+                  impact={impact}
                   picked={bridgePicked}
                   matchedFile={bridgeMatchedFile}
                   designTokens={designTokens}
@@ -3142,6 +3203,14 @@ export const Studio = forwardRef<
                     }
                   }}
                   onPreviewStyle={(prop, value) => {
+                    const css = patchBridgeCss(project, bridgePicked, prop, value)
+                    if (
+                      css &&
+                      !patchBridgeTailwind(project, bridgePicked, prop, value, bridgeMatchedFile)
+                    ) {
+                      sendRules(css.rule)
+                      return
+                    }
                     bridgeFrameRef.current?.contentWindow?.postMessage(
                       { flBridge: true, type: 'previewStyle', prop, value },
                       new URL(bridge.url).origin
@@ -3169,12 +3238,18 @@ export const Studio = forwardRef<
                     }
                     const file = project.sources.find((f) => f.path === patched.path)
                     if (file) {
-                      bridgeFrameRef.current?.contentWindow?.postMessage(
-                        { flBridge: true, type: 'previewStyle', prop, value: tokRef },
-                        new URL(bridge.url).origin
-                      )
+                      const bridgeRule = 'rule' in patched ? patched.rule : undefined
+                      if (!bridgeRule)
+                        bridgeFrameRef.current?.contentWindow?.postMessage(
+                          { flBridge: true, type: 'previewStyle', prop, value: tokRef },
+                          new URL(bridge.url).origin
+                        )
                       write(file, patched.next, {
-                        target: bridgePicked.component || '<' + bridgePicked.tag + '>',
+                        bridgeRule,
+                        target:
+                          bridgeRule?.selector ||
+                          bridgePicked.component ||
+                          '<' + bridgePicked.tag + '>',
                         label,
                         before: patched.before,
                         after: tokRef
@@ -3257,12 +3332,18 @@ export const Studio = forwardRef<
                     }
                     const file = project.sources.find((f) => f.path === patched.path)
                     if (file) {
-                      bridgeFrameRef.current?.contentWindow?.postMessage(
-                        { flBridge: true, type: 'previewStyle', prop, value: next },
-                        new URL(bridge.url).origin
-                      )
+                      const bridgeRule = 'rule' in patched ? patched.rule : undefined
+                      if (!bridgeRule)
+                        bridgeFrameRef.current?.contentWindow?.postMessage(
+                          { flBridge: true, type: 'previewStyle', prop, value: next },
+                          new URL(bridge.url).origin
+                        )
                       write(file, patched.next, {
-                        target: bridgePicked.component || '<' + bridgePicked.tag + '>',
+                        bridgeRule,
+                        target:
+                          bridgeRule?.selector ||
+                          bridgePicked.component ||
+                          '<' + bridgePicked.tag + '>',
                         label,
                         before: patched.before,
                         after: next
@@ -3533,6 +3614,7 @@ export const Studio = forwardRef<
         summary={summary}
         changed={changed}
         canResetActive={active.original !== active.text}
+        impact={impact}
         changes={changes}
         conflicts={selective.conflicts}
         excludedEdits={excludedEdits}

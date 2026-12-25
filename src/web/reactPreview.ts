@@ -489,48 +489,12 @@ export async function buildReact(project: Project, urls: Map<string, string>, de
     "' data:; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'"
   const cssText = styles.join('\n').replace(/<\/style/gi, '<\\/style')
   const sheet = '<style>' + cssText + '</style>'
-  const runtimeAssets: Record<string, string> = {}
-  for (const [p, url] of urls) {
-    const rel = root && p.startsWith(root) ? p.slice(root.length) : p
-    const keys = [p, rel, '/' + rel]
-    if (rel.startsWith('public/')) {
-      const pub = rel.slice('public/'.length)
-      keys.push(pub, '/' + pub)
-    }
-    for (const k of keys) runtimeAssets[k] = url
-  }
   const srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
     ${sheet}<script nonce="${nonce}" type="importmap">${JSON.stringify({ imports }).replaceAll('<', '\\u003c')}</script>
     <body><div id="${mount}"></div><script nonce="${nonce}" type="module">
     window.process = window.process || { env: { NODE_ENV: 'development' } }
     ${previewLayers}
-    const __flAssets=${JSON.stringify(runtimeAssets).replaceAll('<', '\\u003c')}
-    const resolveRuntimeAsset=raw=>{
-      if(!raw||raw.startsWith('data:')||raw.startsWith('blob:')||raw.startsWith('#'))return ''
-      const clean=raw.split(/[?#]/)[0]
-      let dec=clean
-      try{dec=decodeURIComponent(clean)}catch{}
-      for(const c of [clean,dec,clean.replace(/^\\.\\//,''),dec.replace(/^\\.\\//,''),clean.replace(/^\\/+/,''),dec.replace(/^\\/+/,'')]){
-        if(__flAssets[c])return __flAssets[c]
-        if(__flAssets['/'+c])return __flAssets['/'+c]
-      }
-      return ''
-    }
-    const fixAssets=()=>{
-      for(const img of document.querySelectorAll('img[src],source[src]')){
-        const mapped=resolveRuntimeAsset(img.getAttribute('src')||'')
-        if(mapped&&img.getAttribute('src')!==mapped)img.setAttribute('src',mapped)
-      }
-      for(const el of document.querySelectorAll('[style*="url("]')){
-        const bg=el.style.backgroundImage
-        if(!bg||bg.includes('data:'))continue
-        const next=bg.replace(/url\\(\\s*(['"]?)([^'")]+)\\1\\s*\\)/gi,(orig,_,ref)=>{
-          const mapped=resolveRuntimeAsset(ref)
-          return mapped?'url("'+mapped.replaceAll('"','%22')+'")':orig
-        })
-        if(next!==bg)el.style.backgroundImage=next
-      }
-    }
+    initAssets(${JSON.stringify([...urls]).replaceAll('<', '\\u003c')}, ${JSON.stringify(root).replaceAll('<', '\\u003c')})
     const send=data=>parent.postMessage({...data,token:"${nonce}"},"*")
     const fail=err=>send({error:String(err?.message||err).slice(0,500)})
     addEventListener("error",e=>fail(e.error||e.message))

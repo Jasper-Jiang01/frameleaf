@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { unzipSync, strFromU8 } from 'fflate'
+import { unzipSync, strFromU8, zipSync, strToU8 } from 'fflate'
 import { readFile } from 'node:fs/promises'
 const mode = (page: Page, name: string) =>
   page.locator('.modebar').getByRole('button', { name, exact: true })
@@ -330,4 +330,84 @@ test('static design mode keeps iframe untouched across edits and auto-writes net
   await expect(page.locator('.cm-content')).toContainText('border-radius:8px')
   await page.getByRole('button', { name: '同步到代码' }).click()
   await expect(page.locator('.cm-content')).toContainText('border-radius:24px')
+})
+
+test('visual autosave persists pending edits and undo/redo before any code sync', async ({
+  page
+}) => {
+  await upload(page).setInputFiles([
+    file('index.html', '<link rel="stylesheet" href="./main.css"><h1>Original</h1>'),
+    file('main.css', 'h1 { font-size: 23px }')
+  ])
+  const title = live(page).locator('h1')
+  const saved = page.getByText('网页已保存到本地')
+  await expect(title).toHaveCSS('font-size', '23px')
+  await expect(saved).toBeVisible()
+  await title.click()
+  const size = page.locator('[data-property="font-size"]')
+  await size.fill('32')
+  await size.press('Enter')
+  await expect(title).toHaveCSS('font-size', '32px')
+  await expect(saved).toBeVisible()
+  const text = page.locator('.property').getByLabel('文本内容')
+  await text.fill('Edited')
+  await text.press('Enter')
+  await expect(title).toHaveText('Edited')
+  await page.getByTitle('撤销修改', { exact: true }).click()
+  await expect(title).toHaveText('Original')
+  await expect(saved).toBeVisible()
+  await page.getByTitle('重做修改', { exact: true }).click()
+  await expect(title).toHaveText('Edited')
+  await expect(saved).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  await mode(page, '设计').click()
+  await expect(title).toHaveText('Edited')
+  await expect(title).toHaveCSS('font-size', '32px')
+  await expect(page.locator('.statusbar')).toContainText('2 项变更')
+})
+
+test('static ZIP keeps script bytes and dependencies without running scripts or including excluded files', async ({
+  page
+}) => {
+  const script = strToU8('\ufeffdocument.querySelector("h1").textContent="ran"\r\n')
+  const bundle = zipSync({
+    'index.html': strToU8('<h1>Safe</h1><script src="js/app.js"></script>'),
+    'js/app.js': script,
+    'js/data.json': strToU8('{"ok":true}'),
+    '.env': strToU8('excluded'),
+    'private.key': strToU8('excluded')
+  })
+  await upload(page).setInputFiles({
+    name: 'static.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(bundle)
+  })
+  await expect(live(page).locator('h1')).toHaveText('Safe')
+  await expect(live(page).locator('script')).toHaveCount(0)
+  const dl = page.waitForEvent('download')
+  await page.getByTitle('下载网页 ZIP').click()
+  const zip = unzipSync(await readFile(await (await dl).path()))
+  expect(Object.keys(zip).sort()).toEqual(['index.html', 'js/app.js', 'js/data.json'])
+  expect(zip['js/app.js']).toEqual(script)
+  expect(strFromU8(zip['index.html'])).toContain('js/app.js')
+})
+
+test('media query scope explains all-width inline overrides and the shared alternative', async ({
+  page
+}) => {
+  await upload(page).setInputFiles([
+    file(
+      'index.html',
+      '<style>@media (max-width: 620px) {.row {display:flex;gap:10px}}</style><div class="row">A</div><div class="row">B</div>'
+    )
+  ])
+  await page.getByTitle('在桌面与手机断点间快速切换复核').click()
+  const row = live(page).locator('.row').first()
+  await expect(row).toHaveCSS('gap', '10px')
+  await row.click()
+  await page.locator('[data-property="gap"]').focus()
+  await expect(page.locator('.property')).toContainText('所有屏宽')
+  await page.locator('.property').getByText('共享样式', { exact: true }).click()
+  await expect(page.locator('.property')).toContainText('仅在该媒体查询生效')
 })

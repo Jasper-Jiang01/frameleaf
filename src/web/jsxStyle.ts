@@ -149,7 +149,8 @@ export function parseJsxStyle(raw: string): string | undefined {
   const parts: string[] = []
   for (const m of scanned.members) {
     const v = m.rawValue
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    // A concatenation such as 'url(' + icon + ')' is a runtime binding, not a literal.
+    if (/^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(v)) {
       parts.push(m.prop + ': ' + v.slice(1, -1))
     } else if (/^-?(?:\d+\.?\d*|\.\d+)$/.test(v)) {
       const cssVal = unitlessCssProps.has(m.prop) || v === '0' ? v : v + 'px'

@@ -56,7 +56,7 @@ import {
 import { sample, rgb } from './sample'
 import { useI18n } from './i18n'
 import { download, localDraft, parse, serialize } from './files'
-import { isCode } from './web/project'
+import { isCode, type Project } from './web/project'
 import { pickLocalDir, readDirectoryHandle, supportsLocalDir } from './web/localDir'
 import { EditorProvider, useDesignTick } from './features/design/EditorContext'
 import { OpenPencilBridge } from './features/design/OpenPencilBridge'
@@ -106,6 +106,8 @@ function AppShell({ ed }: { ed: Editor }) {
     notifyTimerRef.current = window.setTimeout(() => setNotice(''), 3600)
   }, [])
 
+  const studioRef = useRef<StudioHandle>(null)
+  const readDraft = useCallback((project: Project) => studioRef.current?.draftUpdates(project), [])
   const {
     mode,
     web,
@@ -124,13 +126,12 @@ function AppShell({ ed }: { ed: Editor }) {
     dirHandle,
     setDirHandle,
     remove
-  } = useProject(ed, notify)
+  } = useProject(ed, notify, readDraft)
 
   const inputRef = useRef<HTMLInputElement>(null)
   const projectDirRef = useRef<HTMLInputElement>(null)
   const assetInputRef = useRef<HTMLInputElement>(null)
   const hubRef = useRef<HTMLDialogElement>(null)
-  const studioRef = useRef<StudioHandle>(null)
 
   const [hubOpen, setHubOpen] = useState(false)
   const [pendingTotal, setPendingTotal] = useState(0)

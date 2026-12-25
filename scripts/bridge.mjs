@@ -269,10 +269,58 @@ const overlayScript = `(() => {
     if (blockedParent || window.parent === window) return
     window.parent.postMessage(payload, parentOrigin || '*')
   }
+  // Apply edits to the actual CSSOM rule to preserve specificity, inheritance and media overrides.
+  // Vite may replace the sheet on HMR, so restore the old CSSRule object, never the new sheet.
+  let rules = []
+  const originals = new Map()
+  const fallback = document.createElement('style')
+  function previewRules(next) {
+    const hadRules = rules.length
+    rules = next
+    for (const [rule, text] of originals) rule.style.cssText = text
+    originals.clear()
+    fallback.remove()
+    if (!rules.length && !hadRules) return
+    const candidates = new Map()
+    for (const sheet of document.styleSheets) {
+      try {
+        for (const rule of sheet.cssRules) {
+          if (rule instanceof CSSStyleRule) candidates.set(rule.selectorText, rule)
+        }
+      } catch { /* Cross-origin stylesheets are not readable. */ }
+    }
+    for (const {selector, prop, value, important} of rules) {
+      if (!/^(?:[a-z][\\w-]*)?(?:[.#][a-z_-][\\w-]*)+$/i.test(selector)) continue
+      let rule = candidates.get(selector)
+      if (!rule) {
+        if (!fallback.isConnected) document.head.appendChild(fallback)
+        const sheet = fallback.sheet
+        if (!sheet) continue
+        try { rule = sheet.cssRules[sheet.insertRule(selector + '{}', sheet.cssRules.length)] }
+        catch { continue }
+        candidates.set(selector, rule)
+      }
+      if (!originals.has(rule)) originals.set(rule, rule.style.cssText)
+      rule.style.setProperty(prop, value, important ? 'important' : '')
+    }
+    sendCounts()
+    if (selectedEl?.isConnected) {
+      paint(selectBox, selectedEl)
+      postToParent({ flBridge: true, type: 'picked', element: describe(selectedEl), selectedId: selectedIdOf() })
+    }
+  }
+  function sendCounts() {
+    const counts = Object.create(null)
+    for (const {selector} of rules) {
+      try { counts[selector] ??= document.querySelectorAll(selector).length } catch {}
+    }
+    postToParent({ flBridge: true, type: 'ruleCounts', counts })
+  }
   let treeTimer = null
   function sendTree() {
     clearTimeout(treeTimer)
     treeTimer = setTimeout(() => {
+      if (rules.length) sendCounts()
       postToParent({ flBridge: true, type: 'tree', nodes: buildTree(), selectedId: selectedIdOf(), route: location.pathname + location.search })
     }, 60)
   }
@@ -298,7 +346,7 @@ const overlayScript = `(() => {
   window.addEventListener('scroll', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) }, true)
   window.addEventListener('resize', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) })
   window.addEventListener('message', (e) => {
-    if (!isLoopback(e.origin)) return
+    if (e.source !== window.parent || !isLoopback(e.origin)) return
     const d = e.data
     if (!d || !d.flBridge) return
     parentOrigin = e.origin
@@ -307,6 +355,8 @@ const overlayScript = `(() => {
       mode = d.mode === 'interact' ? 'interact' : 'pick'
       if (mode !== 'pick') { hoverBox.style.display = 'none'; selectBox.style.display = 'none' }
       else paint(selectBox, selectedEl)
+    } else if (d.type === 'previewRules' && Array.isArray(d.rules)) {
+      previewRules(d.rules)
     } else if (d.type === 'previewStyle' && selectedEl && d.prop) {
       selectedEl.style.setProperty(d.prop, d.value, 'important')
       paint(selectBox, selectedEl)

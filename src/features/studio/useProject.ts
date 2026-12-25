@@ -51,7 +51,11 @@ function updateDraft(item: Recent, snapshot?: Project) {
   })
 }
 
-export function useProject(ed: Editor, notify: (text: string) => void) {
+export function useProject(
+  ed: Editor,
+  notify: (text: string) => void,
+  readDraft: (project: Project) => { path: string; text: string }[] | undefined
+) {
   const [mode, setMode] = useState<Mode>('design')
   const [project, setProject] = useState<Project>()
   const [loading, setLoading] = useState(false)
@@ -117,9 +121,13 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
         const cur = currentRef.current
         const proj = projectRef.current
         if (id !== revisionRef.current || !cur || !proj) return
-        const changedCount = proj.sources.filter((f) => f.original !== f.text).length
+        // Save the same net diff as an explicit sync without mutating the editor or its history.
+        const updates = new Map(readDraft(proj)?.map((u) => [u.path, u.text]))
+        const snapshot = structuredClone(proj)
+        for (const file of snapshot.sources) file.text = updates.get(file.path) ?? file.text
+        const changedCount = snapshot.sources.filter((f) => f.original !== f.text).length
         const item = { ...cur, updated: Date.now(), changed: changedCount }
-        const list = await updateDraft(item, structuredClone(proj))
+        const list = await updateDraft(item, snapshot)
         recentRef.current = list
         setRecent(list)
         if (id === revisionRef.current) {
@@ -134,7 +142,7 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
         }
       })
     return queueRef.current
-  }, [])
+  }, [readDraft])
 
   const touchProject = useCallback(() => {
     if (!projectRef.current) return
@@ -149,8 +157,20 @@ export function useProject(ed: Editor, notify: (text: string) => void) {
   }, [save])
 
   useEffect(() => {
-    return () => window.clearTimeout(timerRef.current)
-  }, [])
+    const savePending = () => {
+      if (savedRef.current === '保存中…') void save()
+    }
+    const onVisibility = () => {
+      if (document.hidden) savePending()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', savePending)
+    return () => {
+      window.clearTimeout(timerRef.current)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', savePending)
+    }
+  }, [save])
 
   const remove = useCallback(async (item: Recent) => {
     if (loadingRef.current || !confirm('删除「' + item.name + '」的本地草稿？未导出的修改将丢失。'))

@@ -83,6 +83,10 @@ Focus a field to see the source file, selector and write target. Click the sourc
 | 仅此元素 (This element) | Add or update the HTML `style` attribute on this element. |
 | 原规则 (Original rule) | Edit the active rule, potentially changing every matching element. An existing inline declaration or missing rule leads to an inline edit. |
 
+**Mobile-only edits.** At the mobile width, focus the property and check for the intended `@media` condition. Choose **Shared rule** (**CSS rule** in Split) before typing. Matching elements change together within the query. Inline overrides apply at desktop widths too.
+
+**Local bridge.** For a uniquely identified CSS rule, check its selector and current page match count in the inspector and review dialog. Other pages may use the same rule. Uncheck the edit in the summary to preview its removal before writing to disk.
+
 For example, to change both buttons that share a `.btn` rule, select **原规则** before entering `8 16` in **内边距** (Padding). Auto keeps the change local. Remove an inline override in the source to follow the shared rule again.
 
 - Edit dimensions, colors, opacity, spacing, positioning, Flex and Grid layouts, typography, borders and shadows. Controls adapt to the layout. Plain text elements also have an editable text field.
@@ -118,10 +122,10 @@ Pixels are composited over white and counted when any RGB channel differs by mor
 
 ## Storage and preview boundaries
 
-- IndexedDB keeps one design and multiple project drafts per origin. Click the logo to resume or remove a draft. Switching modes preserves hand edits. Changes do not automatically flow back into design layers.
+- IndexedDB keeps one design and multiple project drafts per origin. Canvas edits to text and styles save without opening the code editor. Wait for the saved status before reloading. Click the logo to resume or remove a draft. Switching modes preserves hand edits. Changes do not automatically flow back into design layers.
 - Keep backups before importing another project, clearing browser data or moving to another port. Tabs can overwrite each other's saved drafts. Press Cmd/Ctrl + S in the editor to download the current file.
 - The workspace has no project upload backend. The design SDK may request external fonts or icons. Static HTML previews use sandboxed iframes with scripts, form submissions and external resources disabled.
-- Preview transformations leave the source intact. Inline scripts and external references may run when exported files are opened outside Frameleaf. Only run files you trust.
+- Static site folders and ZIPs retain imported local scripts at their original paths with their original bytes. Preview transformations leave the source intact. Inline scripts and external references may run when exported files are opened outside Frameleaf. Only run files you trust.
 
 ## Development
 

@@ -15,6 +15,7 @@ export function ChangesDialog({
   summary,
   changed,
   canResetActive,
+  impact,
   changes,
   conflicts,
   excludedEdits,
@@ -34,6 +35,7 @@ export function ChangesDialog({
   summary: boolean
   changed: number
   canResetActive: boolean
+  impact: string[]
   changes: FileChangeItem[]
   conflicts: string[]
   excludedEdits: Set<number>
@@ -95,6 +97,11 @@ export function ChangesDialog({
             {conflicts.join('；')}
           </div>
         )}
+        {impact.map((message) => (
+          <p className="bridgeHint" role="status" key={message}>
+            {message}
+          </p>
+        ))}
         {changes.map((file) => (
           <div key={file.path}>
             {summary ? (

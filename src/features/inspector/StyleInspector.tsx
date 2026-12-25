@@ -368,6 +368,23 @@ export function StyleInspector({
           </div>
         )}
         {field.block?.context && <div className="context">{field.block.context}</div>}
+        {field.block?.context.includes('@media') && (
+          <div className="hint" role="status">
+            {local
+              ? t(
+                  '行内修改会作用于所有屏宽。仅修改当前媒体查询，请选择「' +
+                    (visual ? '共享样式' : '原规则') +
+                    '」。',
+                  'Inline edits apply at all widths. Choose ' +
+                    (visual ? 'Shared rule' : 'CSS rule') +
+                    ' to edit this media query.'
+                )
+              : t(
+                  '仅在该媒体查询生效时修改所有匹配元素。',
+                  'Affects matching elements only while this media query applies.'
+                )}
+          </div>
+        )}
         {shared && scope !== 'inline' && (
           <div className="hint">
             {scope === 'rule'

@@ -104,12 +104,9 @@ export async function importProject(
   input: File[],
   options?: { synthesizeEntry?: boolean }
 ): Promise<Project> {
-  const items = await importTree(input)
-  const vue = items.some((i) => isVue(i.path))
-  const react = !vue && items.some((i) => isReact(i.path))
-  const files = items.filter(
-    ({ path }) => vue || react || /\.(html?|css|png|webp|gif|svg|jpe?g|avif|woff2?)$/i.test(path)
-  )
+  const files = await importTree(input)
+  const vue = files.some((i) => isVue(i.path))
+  const react = !vue && files.some((i) => isReact(i.path))
   if (!files.some((f) => isCode(f.path))) throw Error('请选择 Vue、React 工程、HTML 或 CSS 文件')
   checkTree(files)
   const sources: Source[] = [],
@@ -119,10 +116,14 @@ export async function importProject(
     safePath(path)
     if (names.has(path)) throw Error('有同名文件，请使用「导入文件夹」保留目录')
     names.add(path)
+    // Keep static scripts and other dependencies byte-for-byte, outside the editable sources.
     if (
-      /\.(vue|html?|css|[cm]?[jt]sx?|jsonc?|scss|sass|less|styl|md|txt|ya?ml|xml|graphql|gql|lock|toml|postcss)$/i.test(
-        path
-      )
+      isHtml(path) ||
+      /\.css$/i.test(path) ||
+      ((vue || react) &&
+        /\.(vue|[cm]?[jt]sx?|jsonc?|scss|sass|less|styl|md|txt|ya?ml|xml|graphql|gql|lock|toml|postcss)$/i.test(
+          path
+        ))
     )
       sources.push(source(path, await file.text()))
     else assets.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) })

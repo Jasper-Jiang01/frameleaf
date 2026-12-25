@@ -257,3 +257,47 @@ export default function Card({ active = true, dynClass = 'text-slate-500' }: { a
   expect(outCard).toContain("className={cn('px-4 py-2 rounded-3xl', active && 'bg-sky-500')}")
   expect(outCard).toContain('<span className={dynClass}>Note</span>')
 })
+
+test('React snapshots keep local image references compact and retain edits during runtime mutations', async ({
+  page
+}) => {
+  await page.evaluate(() => {
+    window.addEventListener('message', (e) => {
+      if (typeof e.data?.body === 'string')
+        document.body.dataset.snapshotSize = String(e.data.body.length)
+    })
+  })
+  const archive = zipSync({
+    'src/App.tsx': strToU8(`export default function App(){
+      const icon = '/icons/logo.svg'
+      return <main><h1>Title</h1><img src={icon}/><img src={icon}/><div style={{backgroundImage:'url('+icon+')'}}/></main>
+    }`),
+    'public/icons/logo.svg': strToU8(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="42" height="42">' +
+        ' '.repeat(120000) +
+        '</svg>'
+    )
+  })
+  await upload(page, Buffer.from(archive))
+  await trust(page)
+  const img = paper(page).locator('img').first()
+  await expect(img).toHaveJSProperty('naturalWidth', 42)
+  await expect(paper(page).locator('main div')).toHaveCSS(
+    'background-image',
+    /^url\("data:image\/svg/
+  )
+  expect(Number(await page.locator('body').getAttribute('data-snapshot-size'))).toBeLessThan(10000)
+  const title = paper(page).locator('h1')
+  await title.click()
+  await enter(page, 'font-size', '36')
+  await expect(title).toHaveCSS('font-size', '36px')
+  const size = await page.locator('body').getAttribute('data-snapshot-size')
+  await page
+    .frameLocator('.vueRuntime')
+    .locator('main')
+    .evaluate((el) => el.setAttribute('data-clock', 'updated'))
+  await expect(page.locator('body')).not.toHaveAttribute('data-snapshot-size', size!)
+  await expect(title).toHaveCSS('font-size', '36px')
+  const files = unzipSync(await download(page))
+  expect(strFromU8(files['src/App.tsx'])).toContain('36px')
+})

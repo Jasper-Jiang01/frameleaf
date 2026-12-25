@@ -1,7 +1,9 @@
 import { shallowReactive } from 'vue'
+import type { BridgeRulePreview } from './bridgeCss'
 import type { Project, Source } from './project'
 
 export interface EditNote {
+  bridgeRule?: BridgeRulePreview
   target: string
   label: string
   before: string

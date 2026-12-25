@@ -88,6 +88,7 @@ function BridgeColorPicker({
 }
 
 export function BridgeInspector({
+  impact,
   picked,
   matchedFile,
   designTokens,
@@ -99,6 +100,7 @@ export function BridgeInspector({
   onApplyToken,
   onOpenChanges
 }: {
+  impact: string[]
   picked: BridgePickedElement
   matchedFile: string
   designTokens: DesignTokens
@@ -140,6 +142,11 @@ export function BridgeInspector({
         </p>
       </div>
 
+      {impact.map((message) => (
+        <p className="bridgeHint" role="status" key={message}>
+          {message}
+        </p>
+      ))}
       {matchedFile && (
         <button className="outline bridgeLocate" onClick={() => onLocateFile(matchedFile)}>
           {t('定位源码：', 'Locate source: ')}

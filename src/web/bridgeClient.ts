@@ -172,7 +172,7 @@ export function patchBridgeCss(
   el: Pick<BridgePickedElement, 'id' | 'className'> & { tag?: string },
   prop: string,
   value: string
-): { path: string; next: string; before: string } | undefined {
+) {
   return patchBridgeCssSources(project.sources, el, prop, value)
 }
 

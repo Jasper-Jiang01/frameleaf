@@ -1,5 +1,12 @@
 import postcss from 'postcss'
 
+export interface BridgeRulePreview {
+  selector: string
+  prop: string
+  value: string
+  important: boolean
+}
+
 export interface BridgeCssSource {
   path: string
   text: string
@@ -20,9 +27,7 @@ function matchesDirectSelector(
   targetTag: string
 ): boolean {
   const sel = rawSelector.trim()
-  if (!sel) return false
-  // Reject combinators (descendant whitespace, >, +, ~) and pseudo-classes/elements or attr selectors.
-  if (/[\s>+~:\[\]]/.test(sel)) return false
+  if (!/^(?:[a-z][\w-]*)?(?:[.#][a-z_-][\w-]*)+$/i.test(sel)) return false
   const tagMatch = sel.match(/^([a-zA-Z][\w-]*)/)
   if (tagMatch && targetTag && tagMatch[1].toLowerCase() !== targetTag) return false
 
@@ -83,7 +88,7 @@ export function patchBridgeCssSources(
   el: BridgeCssTarget,
   prop: string,
   value: string
-): { path: string; next: string; before: string } | undefined {
+): { path: string; next: string; before: string; rule: BridgeRulePreview } | undefined {
   const cleanProp = prop.trim().toLowerCase()
   const hadExplicitImportant = /!\s*important\s*$/i.test(value.trim())
   const cleanValue = normalizeBridgeCssValue(cleanProp, value)
@@ -136,9 +141,15 @@ export function patchBridgeCssSources(
   // Check if property already exists in this rule.
   let existing: postcss.Declaration | undefined
   rule.walkDecls((decl) => {
-    if (decl.prop.toLowerCase() === cleanProp) existing = decl
+    if (decl.parent === rule && decl.prop.toLowerCase() === cleanProp) existing = decl
   })
 
+  const preview = {
+    selector: rule.selector.trim(),
+    prop: cleanProp,
+    value: cleanValue,
+    important: !!existing?.important || hadExplicitImportant
+  }
   if (
     existing &&
     existing.source?.start?.offset !== undefined &&
@@ -154,7 +165,7 @@ export function patchBridgeCssSources(
     const important = existing.important || hadExplicitImportant ? ' !important' : ''
     const replacement = `${declSlice.slice(0, colon + 1)} ${cleanValue}${important}${hasSemi ? ';' : ''}${trailingWs}`
     const next = file.text.slice(0, dStart) + replacement + file.text.slice(dEnd + 1)
-    return { path: file.path, next, before: existing.value }
+    return { path: file.path, next, rule: preview, before: existing.value }
   }
 
   const bodyStart = startOff + openBrace + 1
@@ -169,5 +180,5 @@ export function patchBridgeCssSources(
     ? `${trimmed}${sep}\n  ${cleanProp}: ${cleanValue}${impSuffix};\n`
     : `${trimmed}${sep}${trimmed ? ' ' : ''}${cleanProp}: ${cleanValue}${impSuffix};`
   const next = file.text.slice(0, bodyStart) + nextBody + file.text.slice(bodyEnd)
-  return { path: file.path, next, before: '' }
+  return { path: file.path, next, rule: preview, before: '' }
 }
