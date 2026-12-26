@@ -1576,6 +1576,50 @@
   line-height: 1.45;
 }
 
+.marqueeBox {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  border: 1px solid #0d99ff;
+  background: rgba(13, 153, 255, 0.12);
+  border-radius: 2px;
+}
+.multiMark {
+  pointer-events: none;
+  position: absolute;
+  box-shadow: inset 0 0 0 1px rgba(13, 153, 255, 0.72);
+  background: rgba(13, 153, 255, 0.05);
+}
+.groupMark {
+  pointer-events: none;
+  position: absolute;
+  border: 1.5px solid #0d99ff;
+  z-index: 4;
+}
+.multiBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--tint);
+  color: var(--tint-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.multiBanner button {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--tint-ink);
+  border: 1px solid rgba(13, 153, 255, 0.3);
+  background: rgba(255, 255, 255, 0.75);
+}
+.multiBanner button:hover {
+  background: #ffffff;
+}
+
 /* Switching the focused property must not move the controls under the pointer. */
 .tokenTray[aria-label] {
   grid-template-columns: minmax(0, 1fr);

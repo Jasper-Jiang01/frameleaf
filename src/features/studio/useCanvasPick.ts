@@ -16,13 +16,20 @@ function extractEditableText(el: HTMLElement, multiline: boolean): string {
   return (clone.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\r\n/g, '\n')
 }
 
+export interface MarqueeRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
 export function useCanvasPick(
   iframeRef: RefObject<HTMLIFrameElement | null>,
   index: LayerIndex,
   selection: string,
   enabled: boolean,
   zoom: number,
-  pick: (item: Layer, scroll?: boolean) => void,
+  pick: (item: Layer, scroll?: boolean, additive?: boolean) => void,
   onEditText?: (item: Layer, value: string) => boolean,
   panningRef?: RefObject<boolean>,
   onMoveDrag?: (
@@ -32,7 +39,15 @@ export function useCanvasPick(
     dy: number
   ) => void,
   canEditText?: (item: Layer) => boolean,
-  onNotice?: (message: string) => void
+  onNotice?: (message: string) => void,
+  selectedIdsRef?: RefObject<Set<string>>,
+  onMarquee?: (
+    phase: 'start' | 'move' | 'end' | 'cancel',
+    screenRect: MarqueeRect,
+    additive: boolean,
+    startContainerId?: string
+  ) => void,
+  onClearSelection?: () => void
 ) {
   const [hovered, setHovered] = useState<Layer>()
   const [hoverBounds, setHoverBounds] = useState<DOMRect>()
@@ -65,6 +80,10 @@ export function useCanvasPick(
   canEditTextRef.current = canEditText
   const onNoticeRef = useRef(onNotice)
   onNoticeRef.current = onNotice
+  const onMarqueeRef = useRef(onMarquee)
+  onMarqueeRef.current = onMarquee
+  const onClearSelectionRef = useRef(onClearSelection)
+  onClearSelectionRef.current = onClearSelection
 
   const node = useCallback(
     (id: string) =>
@@ -218,18 +237,132 @@ export function useCanvasPick(
       doc.addEventListener(
         'pointerdown',
         (e) => {
+          justDraggedRef.current = false
           closeOutside(e)
           if (
             e.button !== 0 ||
             e.altKey ||
             !enabledRef.current ||
             panningRef?.current ||
-            editingElRef.current ||
-            !onMoveDragRef.current
+            editingElRef.current
           )
             return
           const row = rowAt(e.target)
-          if (!row) return
+          const isSelected =
+            !!row && (selectedIdsRef?.current?.has(row.id) ?? row.id === selectionRef.current)
+          const wantMarquee =
+            Boolean(onMarqueeRef.current) &&
+            (e.shiftKey || !row || (row.branch && (!isSelected || !row.parent)))
+
+          if (wantMarquee) {
+            const frameEl = iframeRef.current
+            if (!frameEl) return
+            e.preventDefault()
+            cancelDragRef.current?.()
+            const ir = frameEl.getBoundingClientRect()
+            const activePointerId = e.pointerId
+            const startSX = ir.left + e.clientX * zoomRef.current
+            const startSY = ir.top + e.clientY * zoomRef.current
+            const additive = e.shiftKey
+            const startContainerId = row?.branch ? row.id : undefined
+            let curSX = startSX
+            let curSY = startSY
+            let moved = false
+            let finished = false
+            let rafId = 0
+
+            const makeRect = (): MarqueeRect => ({
+              left: Math.min(startSX, curSX),
+              top: Math.min(startSY, curSY),
+              right: Math.max(startSX, curSX),
+              bottom: Math.max(startSY, curSY)
+            })
+
+            const teardown = (commit: boolean) => {
+              if (finished) return
+              finished = true
+              draggingRef.current = false
+              if (rafId) {
+                cancelAnimationFrame(rafId)
+                rafId = 0
+              }
+              if (cancelDragRef.current === abortMarquee) cancelDragRef.current = null
+              doc.removeEventListener('pointermove', onDocMove, true)
+              doc.removeEventListener('pointerup', onUp, true)
+              doc.removeEventListener('pointercancel', onCancel, true)
+              window.removeEventListener('pointermove', onWinMove, true)
+              window.removeEventListener('pointerup', onUp, true)
+              window.removeEventListener('pointercancel', onCancel, true)
+              window.removeEventListener('blur', abortMarquee)
+              if (moved) {
+                justDraggedRef.current = true
+                setTimeout(() => {
+                  justDraggedRef.current = false
+                }, 80)
+                if (commit) onMarqueeRef.current?.('end', makeRect(), additive, startContainerId)
+                else onMarqueeRef.current?.('cancel', makeRect(), additive, startContainerId)
+              } else if (commit && !row) {
+                onClearSelectionRef.current?.()
+              }
+            }
+
+            const abortMarquee = () => teardown(false)
+            cancelDragRef.current = abortMarquee
+
+            const flushMarquee = () => {
+              rafId = 0
+              if (!finished && moved) {
+                onMarqueeRef.current?.('move', makeRect(), additive, startContainerId)
+              }
+            }
+
+            const updatePos = (sx: number, sy: number) => {
+              curSX = sx
+              curSY = sy
+              if (!moved) {
+                if (Math.hypot(curSX - startSX, curSY - startSY) < 5) return
+                moved = true
+                draggingRef.current = true
+                hover()
+                onMarqueeRef.current?.('start', makeRect(), additive, startContainerId)
+              }
+              if (!rafId) rafId = requestAnimationFrame(flushMarquee)
+            }
+
+            const onDocMove = (me: PointerEvent) => {
+              if (finished || me.pointerId !== activePointerId) return
+              const r = iframeRef.current?.getBoundingClientRect()
+              if (!r) return
+              updatePos(r.left + me.clientX * zoomRef.current, r.top + me.clientY * zoomRef.current)
+            }
+
+            const onWinMove = (me: PointerEvent) => {
+              if (finished || me.pointerId !== activePointerId) return
+              if (doc.contains(me.target as Node)) return
+              updatePos(me.clientX, me.clientY)
+            }
+
+            const onUp = (ue: PointerEvent) => {
+              if (ue.pointerId !== activePointerId) return
+              teardown(true)
+            }
+
+            const onCancel = (ce: PointerEvent) => {
+              if (ce.pointerId !== activePointerId) return
+              teardown(false)
+            }
+
+            doc.addEventListener('pointermove', onDocMove, true)
+            doc.addEventListener('pointerup', onUp, true)
+            doc.addEventListener('pointercancel', onCancel, true)
+            window.addEventListener('pointermove', onWinMove, true)
+            window.addEventListener('pointerup', onUp, true)
+            window.addEventListener('pointercancel', onCancel, true)
+            window.addEventListener('blur', abortMarquee)
+            return
+          }
+
+          if (!onMoveDragRef.current || !row) return
           e.preventDefault()
           cancelDragRef.current?.()
           const activePointerId = e.pointerId
@@ -253,6 +386,7 @@ export function useCanvasPick(
             doc.removeEventListener('pointermove', onMove, true)
             doc.removeEventListener('pointerup', onUp, true)
             doc.removeEventListener('pointercancel', onCancel, true)
+            window.removeEventListener('pointermove', onWinMove, true)
             window.removeEventListener('pointerup', onUp, true)
             window.removeEventListener('pointercancel', onCancel, true)
             window.removeEventListener('blur', abortDrag)
@@ -274,21 +408,36 @@ export function useCanvasPick(
             if (!finished && moved) onMoveDragRef.current?.('move', row.layer, lastDx, lastDy)
           }
 
-          const onMove = (me: PointerEvent) => {
-            if (finished || me.pointerId !== activePointerId) return
-            const dx = Math.round(me.clientX - startX)
-            const dy = Math.round(me.clientY - startY)
+          const stepMove = (dx: number, dy: number) => {
             if (!moved) {
               if (Math.hypot(dx, dy) < 6) return
               moved = true
               draggingRef.current = true
               hover()
-              pickRef.current(row.layer, false)
+              const alreadySelected =
+                selectedIdsRef?.current?.has(row.layer.id) ?? row.layer.id === selectionRef.current
+              if (!alreadySelected) pickRef.current(row.layer, false, false)
               onMoveDragRef.current?.('start', row.layer, 0, 0)
             }
             lastDx = dx
             lastDy = dy
             if (!rafId) rafId = requestAnimationFrame(flushMove)
+          }
+
+          const onMove = (me: PointerEvent) => {
+            if (finished || me.pointerId !== activePointerId) return
+            stepMove(Math.round(me.clientX - startX), Math.round(me.clientY - startY))
+          }
+
+          const onWinMove = (me: PointerEvent) => {
+            if (finished || me.pointerId !== activePointerId) return
+            if (doc.contains(me.target as Node)) return
+            const r = iframeRef.current?.getBoundingClientRect()
+            if (!r) return
+            stepMove(
+              Math.round((me.clientX - r.left) / zoomRef.current - startX),
+              Math.round((me.clientY - r.top) / zoomRef.current - startY)
+            )
           }
 
           const onUp = (ue: PointerEvent) => {
@@ -304,6 +453,7 @@ export function useCanvasPick(
           doc.addEventListener('pointermove', onMove, true)
           doc.addEventListener('pointerup', onUp, true)
           doc.addEventListener('pointercancel', onCancel, true)
+          window.addEventListener('pointermove', onWinMove, true)
           window.addEventListener('pointerup', onUp, true)
           window.addEventListener('pointercancel', onCancel, true)
           window.addEventListener('blur', abortDrag)
@@ -344,10 +494,13 @@ export function useCanvasPick(
           if (editingElRef.current?.contains(e.target as Node)) return
           e.preventDefault()
           const row = rowAt(e.target)
-          if (!row) return
+          if (!row) {
+            onClearSelectionRef.current?.()
+            return
+          }
           const target = e.altKey && row.parent ? row.parent : row
           hover()
-          pickRef.current(target.layer, false)
+          pickRef.current(target.layer, false, e.shiftKey)
         },
         true
       )
@@ -444,16 +597,26 @@ export function useCanvasPick(
           if (!enabledRef.current || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return
           const row = indexRef.current.elements.get(selectionRef.current)
           if (!row) return
-          const next =
-            e.key === 'Escape'
-              ? row.parent
-              : e.key === 'Enter' && row.branch
-                ? indexRef.current.elements.get(String(Number(row.id) + 1))
-                : undefined
-          if (next) {
+          if (e.key === 'Escape') {
+            if ((selectedIdsRef?.current?.size ?? 0) > 1) {
+              e.preventDefault()
+              hover()
+              pickRef.current(row.layer, false, false)
+              return
+            }
             e.preventDefault()
             hover()
-            pickRef.current(next.layer)
+            if (row.parent) pickRef.current(row.parent.layer)
+            else onClearSelectionRef.current?.()
+            return
+          }
+          if (e.key === 'Enter' && row.branch) {
+            const next = indexRef.current.elements.get(String(Number(row.id) + 1))
+            if (next) {
+              e.preventDefault()
+              hover()
+              pickRef.current(next.layer)
+            }
           }
         },
         true

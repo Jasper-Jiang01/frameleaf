@@ -222,3 +222,84 @@ test('BUG-08: isolate guard prevents double-click inline text edit from leaving 
   await expect(btn).toHaveText('Like note')
   await expect(page.locator('.statusbar')).toContainText('0 项变更')
 })
+
+test('Design mode supports marquee selection, Shift-click multi-select, batch style edit, batch delete, arrow nudge, and backdrop deselect', async ({
+  page
+}) => {
+  const html = `<!doctype html>
+<style>
+  body { margin: 0; padding: 48px; }
+  .wrap { display: flex; gap: 24px; padding: 32px; background: #f8fafc; }
+  button.chip { width: 100px; height: 44px; border: 0; border-radius: 6px; background: #e2e8f0; }
+</style>
+<div class="wrap">
+  <button class="chip a">One</button>
+  <button class="chip b">Two</button>
+  <button class="chip c">Three</button>
+</div>`
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([{ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) }])
+  await page.locator('.modebar').getByText('设计').click()
+
+  const iframe = page.frameLocator('.livePaper iframe')
+  const btnA = iframe.locator('button.a')
+  const btnB = iframe.locator('button.b')
+  const btnC = iframe.locator('button.c')
+  await expect(btnA).toBeVisible()
+
+  // 1) Marquee drag starting on unselected container background selects buttons A and B.
+  const boxA = (await btnA.boundingBox())!
+  const boxB = (await btnB.boundingBox())!
+  await page.mouse.move(boxA.x - 16, boxA.y - 16)
+  await page.mouse.down()
+  await page.mouse.move(boxB.x + boxB.width + 12, boxB.y + boxB.height + 12, { steps: 6 })
+  await expect(page.locator('.marqueeBox')).toBeVisible()
+  await page.mouse.up()
+
+  await expect(page.locator('.groupMark')).toBeVisible()
+  await expect(page.locator('.multiBanner')).toContainText('已选中 2 个图层')
+
+  // 2) Batch style edit updates border-radius on both selected buttons (and leaves C unchanged).
+  await field(page, 'border-radius').fill('20')
+  await field(page, 'border-radius').press('Enter')
+  await expect(btnA).toHaveCSS('border-radius', '20px')
+  await expect(btnB).toHaveCSS('border-radius', '20px')
+  await expect(btnC).toHaveCSS('border-radius', '6px')
+
+  // 3) Clicking empty .viewArea backdrop clears selection cleanly.
+  const vpBox = (await page.locator('.viewArea').boundingBox())!
+  await page.mouse.click(vpBox.x + 8, vpBox.y + 8)
+  await expect(page.locator('.multiBanner')).toHaveCount(0)
+  await expect(page.locator('.groupMark')).toHaveCount(0)
+
+  // 4) Single click + arrow key nudge from inside iframe moves button C by 1px and Shift+ArrowDown by 10px, then Cmd/Ctrl+Z undoes.
+  const beforeC = (await btnC.boundingBox())!
+  await btnC.click()
+  await expect(page.locator('.mark')).toBeVisible()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Shift+ArrowDown')
+  await expect(page.locator('[data-property="left"]')).toHaveValue('1px')
+  await expect(page.locator('[data-property="top"]')).toHaveValue('10px')
+  const afterC = (await btnC.boundingBox())!
+  expect(afterC.x - beforeC.x).toBeGreaterThanOrEqual(0.5)
+  expect(afterC.y - beforeC.y).toBeGreaterThanOrEqual(5)
+
+  // Undo reverts Shift+ArrowDown (top -> auto) then ArrowRight (position -> static, hides left/top).
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page.locator('[data-property="top"]')).toHaveValue('auto')
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page.locator('[data-property="top"]')).toHaveCount(0)
+  await expect(page.locator('[data-property="left"]')).toHaveCount(0)
+
+  // 5) Shift+Click adds button B to selection, then Delete removes both B and C cleanly.
+  await page.keyboard.down('Shift')
+  await btnB.click()
+  await page.keyboard.up('Shift')
+  await expect(page.locator('.multiBanner')).toContainText('已选中 2 个图层')
+  await page.keyboard.press('Delete')
+  await expect(btnA).toBeVisible()
+  await expect(btnB).toHaveCount(0)
+  await expect(btnC).toHaveCount(0)
+})

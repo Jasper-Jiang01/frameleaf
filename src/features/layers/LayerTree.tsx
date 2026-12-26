@@ -40,16 +40,17 @@ export const LayerTree = forwardRef<
   {
     index: LayerIndex
     selected: string
+    selectedIds?: Set<string>
     owner?: string
     hovered?: string
     visual: boolean
     vueProject: boolean
     ready: boolean
-    onPick: (row: Row) => void
+    onPick: (row: Row, additive?: boolean) => void
     onHover: (layer?: Layer) => void
   }
 >(function LayerTree(
-  { index, selected, owner, hovered, visual, vueProject, ready, onPick, onHover },
+  { index, selected, selectedIds, owner, hovered, visual, vueProject, ready, onPick, onHover },
   ref
 ) {
   const { t } = useI18n()
@@ -215,9 +216,9 @@ export const LayerTree = forwardRef<
     }
   }
 
-  function pick(row: Row) {
+  function pick(row: Row, additive = false) {
     setFocusId(row.id)
-    onPick(row)
+    onPick(row, componentMode ? false : additive)
   }
 
   function move(event: KeyboardEvent<HTMLDivElement>, row: Row, i: number) {
@@ -366,7 +367,11 @@ export const LayerTree = forwardRef<
           <div key={componentMode ? 'components' : 'layers'} className="outlineInner">
             {rows.map((row, i) => {
               const Icon = icon(row)
-              const isSelected = row.id === current
+              const isSelected = componentMode
+                ? row.id === current
+                : selectedIds
+                  ? selectedIds.has(row.id)
+                  : row.id === current
               const isLinked = row.id === linked
               const isAncestor = !!term && !matches.hits.has(row.id)
               return (
@@ -390,7 +395,7 @@ export const LayerTree = forwardRef<
                     [row.layer.name, row.layer.caption, row.layer.path].filter(Boolean).join(' · ')
                   }
                   onPointerEnter={() => onHover(row.layer)}
-                  onClick={() => pick(row)}
+                  onClick={(e) => pick(row, e.shiftKey || e.metaKey || e.ctrlKey)}
                   onDoubleClick={() => focusComponent(row)}
                   onKeyDown={(e) => move(e, row, i)}
                 >

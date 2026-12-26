@@ -135,7 +135,7 @@ import { applyProjectSync, planProjectSync } from '../../web/mergeProject'
 import { buildPage, type Layer, type VueSnapshot } from '../../web/render'
 import { download } from '../../files'
 import type { Mode, ProjectAction } from './useProject'
-import { useCanvasPick } from './useCanvasPick'
+import { useCanvasPick, type MarqueeRect } from './useCanvasPick'
 import { LayerTree, type LayerTreeHandle } from '../layers/LayerTree'
 import { StyleInspector } from '../inspector/StyleInspector'
 import type { BridgeRulePreview } from '../../web/bridgeCss'
@@ -333,6 +333,16 @@ export const Studio = forwardRef<
   const [problem, setProblem] = useState('')
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [selection, setSelection] = useState('0')
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(['0']))
+  const [multiBounds, setMultiBounds] = useState<
+    { id: string; left: number; top: number; width: number; height: number }[]
+  >([])
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
   const [ownerFocus, setOwnerFocus] = useState('')
   const [fields, setFields] = useState<Fields>()
   const [bounds, setBounds] = useState<{
@@ -392,6 +402,11 @@ export const Studio = forwardRef<
   frameRef.current = frame
   const selectionRef = useRef(selection)
   selectionRef.current = selection
+  const selectedIdsRef = useRef(selectedIds)
+  selectedIdsRef.current = selectedIds
+  const marqueeBaseRef = useRef<Set<string>>(new Set())
+  const groupMarkElRef = useRef<HTMLDivElement>(null)
+  const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {})
   const activeScopeRef = useRef(activeScope)
   activeScopeRef.current = activeScope
   const compiledRef = useRef(compiled)
@@ -436,15 +451,18 @@ export const Studio = forwardRef<
   >(() => {})
   const moveStateRef = useRef<
     | {
-        el: HTMLElement
-        origTransform: string
-        origWillChange: string
-        baseTransform: string
-        basePos: string
-        baseLeft: number
-        baseTop: number
-        hadStaticLeft: boolean
-        hadStaticTop: boolean
+        items: {
+          layer: Layer
+          el: HTMLElement
+          origTransform: string
+          origWillChange: string
+          baseTransform: string
+          basePos: string
+          baseLeft: number
+          baseTop: number
+          hadStaticLeft: boolean
+          hadStaticTop: boolean
+        }[]
       }
     | undefined
   >(undefined)
@@ -624,8 +642,23 @@ export const Studio = forwardRef<
   const instance = layer ? instances.indexOf(layer) : -1
 
   const selectRef = useRef<
-    (item: Layer, scroll?: boolean, componentId?: string, reveal?: boolean) => void
+    (
+      item: Layer,
+      scroll?: boolean,
+      componentId?: string,
+      reveal?: boolean,
+      additive?: boolean
+    ) => void
   >(() => {})
+  const handleMarqueeRef = useRef<
+    (
+      phase: 'start' | 'move' | 'end' | 'cancel',
+      rect: MarqueeRect,
+      additive: boolean,
+      startContainerId?: string
+    ) => void
+  >(() => {})
+  const clearSelectionRef = useRef<() => void>(() => {})
 
   const {
     attach,
@@ -647,7 +680,7 @@ export const Studio = forwardRef<
     selection,
     canvas && ready && inspecting && !problem,
     zoom,
-    (item, scroll) => selectRef.current(item, scroll),
+    (item, scroll, additive) => selectRef.current(item, scroll, '', true, additive),
     (item, value) => changeTextRef.current(value, item),
     spacePanRef,
     (phase, item, dx, dy) => moveDragRef.current(phase, item, dx, dy),
@@ -660,7 +693,11 @@ export const Studio = forwardRef<
       }
       return true
     },
-    onNotice
+    onNotice,
+    selectedIdsRef,
+    (phase, rect, additive, startContainerId) =>
+      handleMarqueeRef.current(phase, rect, additive, startContainerId),
+    () => clearSelectionRef.current()
   )
 
   const currentNode = useCallback(() => node(selectionRef.current), [node])
@@ -724,6 +761,21 @@ export const Studio = forwardRef<
       }
     }
     setPeerBounds(peers)
+    const ids = selectedIdsRef.current
+    if (ids.size > 1) {
+      const mBounds: { id: string; left: number; top: number; width: number; height: number }[] = []
+      for (const id of ids) {
+        const el = node(id)
+        if (!el) continue
+        const r = el.getBoundingClientRect()
+        if (r.width > 0 && r.height > 0) {
+          mBounds.push({ id, left: r.left, top: r.top, width: r.width, height: r.height })
+        }
+      }
+      setMultiBounds(mBounds)
+    } else {
+      setMultiBounds([])
+    }
   }, [app, currentNode, measureHover, node, project])
 
   const handleScopeChange = useCallback(
@@ -800,6 +852,10 @@ export const Studio = forwardRef<
       const nextSel = restored?.id ?? (clearSelection ? '' : (page.layers[0]?.id ?? ''))
       selectionRef.current = nextSel
       setSelection(nextSel)
+      const nextIds = nextSel ? new Set([nextSel]) : new Set<string>()
+      selectedIdsRef.current = nextIds
+      setSelectedIds(nextIds)
+      setMultiBounds([])
       if (!nextSel) {
         fieldsRef.current = undefined
         boundsRef.current = undefined
@@ -909,15 +965,182 @@ export const Studio = forwardRef<
         project.entry = path
         selectionRef.current = '0'
         setSelection('0')
+        const resetIds = new Set(['0'])
+        selectedIdsRef.current = resetIds
+        setSelectedIds(resetIds)
+        setMultiBounds([])
         refresh()
       }
     },
     [app, bump, project, refresh]
   )
 
-  const select = useCallback(
-    (item: Layer, scroll = true, componentId = '', reveal = true) => {
+  const clearSelection = useCallback(() => {
+    cancelPreview()
+    setOwnerFocus('')
+    selectionRef.current = ''
+    setSelection('')
+    const empty = new Set<string>()
+    selectedIdsRef.current = empty
+    setSelectedIds(empty)
+    boundsRef.current = undefined
+    fieldsRef.current = undefined
+    setBounds(undefined)
+    setFields(undefined)
+    setPeerBounds([])
+    setMultiBounds([])
+  }, [cancelPreview])
+  clearSelectionRef.current = clearSelection
+
+  const selectMany = useCallback(
+    (ids: string[]) => {
       cancelPreview()
+      const unique = [...new Set(ids)].filter((id) => index.elements.has(id))
+      if (!unique.length) {
+        clearSelection()
+        return
+      }
+      const nextSet = new Set(unique)
+      selectedIdsRef.current = nextSet
+      setSelectedIds(nextSet)
+      const primary = unique.includes(selectionRef.current) ? selectionRef.current : unique[0]
+      selectionRef.current = primary
+      setSelection(primary)
+      const primaryLayer = index.elements.get(primary)?.layer
+      if (primaryLayer) openFile(primaryLayer.path ?? project.entry)
+      requestAnimationFrame(() => measure())
+    },
+    [cancelPreview, clearSelection, index.elements, measure, openFile, project.entry]
+  )
+
+  const hitTestMarquee = useCallback(
+    (screenRect: MarqueeRect, startContainerId?: string): string[] => {
+      const frameEl = iframeRef.current
+      if (!frameEl) return []
+      const ir = frameEl.getBoundingClientRect()
+      const z = zoomRef.current
+      const mLeft = (screenRect.left - ir.left) / z
+      const mTop = (screenRect.top - ir.top) / z
+      const mRight = (screenRect.right - ir.left) / z
+      const mBottom = (screenRect.bottom - ir.top) / z
+
+      const candidates: { row: Row; rect: DOMRect; enclosed: boolean }[] = []
+      const hitSet = new Set<string>()
+      const enclosedSet = new Set<string>()
+
+      for (const row of index.elements.values()) {
+        if (startContainerId && row.id === startContainerId) continue
+        const el = node(row.id)
+        if (!el) continue
+        const r = el.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) continue
+        const overlaps = r.left < mRight && r.right > mLeft && r.top < mBottom && r.bottom > mTop
+        if (!overlaps) continue
+        // Skip any container that completely wraps the marquee box.
+        if (row.branch && r.left <= mLeft && r.right >= mRight && r.top <= mTop && r.bottom >= mBottom) {
+          continue
+        }
+        const enclosed =
+          r.left >= mLeft && r.right <= mRight && r.top >= mTop && r.bottom <= mBottom
+        candidates.push({ row, rect: r, enclosed })
+        hitSet.add(row.id)
+        if (row.branch && enclosed) enclosedSet.add(row.id)
+      }
+
+      const hasDescendantHit = (row: Row) => {
+        if (!row.branch) return false
+        for (const cand of candidates) {
+          if (cand.row.id === row.id) continue
+          for (let p = cand.row.parent; p; p = p.parent) {
+            if (p.id === row.id) return true
+          }
+        }
+        return false
+      }
+
+      const result: string[] = []
+      for (const cand of candidates) {
+        let coveredByParent = false
+        for (let p = cand.row.parent; p; p = p.parent) {
+          if (enclosedSet.has(p.id)) {
+            coveredByParent = true
+            break
+          }
+        }
+        if (coveredByParent) continue
+        if (cand.row.branch && !cand.enclosed && hasDescendantHit(cand.row)) continue
+        result.push(cand.row.id)
+      }
+      return result
+    },
+    [index.elements, node]
+  )
+
+  handleMarqueeRef.current = (phase, rect, additive, startContainerId) => {
+    if (phase === 'cancel') {
+      setMarqueeBox(null)
+      return
+    }
+    if (phase === 'start') {
+      marqueeBaseRef.current = additive ? new Set(selectedIdsRef.current) : new Set()
+    }
+    if (phase === 'start' || phase === 'move') {
+      setMarqueeBox({
+        left: rect.left,
+        top: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top
+      })
+      const hits = hitTestMarquee(rect, startContainerId)
+      const next = additive ? [...marqueeBaseRef.current, ...hits] : hits
+      if (next.length) {
+        const nextSet = new Set(next)
+        selectedIdsRef.current = nextSet
+        setSelectedIds(nextSet)
+        const primary = next.includes(selectionRef.current) ? selectionRef.current : next[0]
+        selectionRef.current = primary
+        setSelection(primary)
+        measure()
+      } else if (!additive) {
+        clearSelection()
+      }
+      return
+    }
+    // phase === 'end'
+    setMarqueeBox(null)
+    const hits = hitTestMarquee(rect, startContainerId)
+    const next = additive ? [...marqueeBaseRef.current, ...hits] : hits
+    if (next.length) selectMany(next)
+    else if (!additive) clearSelection()
+  }
+
+  const select = useCallback(
+    (item: Layer, scroll = true, componentId = '', reveal = true, additive = false) => {
+      cancelPreview()
+      if (additive && !componentId) {
+        const nextSet = new Set(selectedIdsRef.current)
+        if (nextSet.has(item.id)) {
+          if (nextSet.size > 1) {
+            nextSet.delete(item.id)
+            const fallback = [...nextSet][0]
+            selectedIdsRef.current = nextSet
+            setSelectedIds(nextSet)
+            selectionRef.current = fallback
+            setSelection(fallback)
+            requestAnimationFrame(() => measure())
+            return
+          }
+        } else {
+          nextSet.add(item.id)
+          selectedIdsRef.current = nextSet
+          setSelectedIds(nextSet)
+        }
+      } else {
+        const single = new Set([item.id])
+        selectedIdsRef.current = single
+        setSelectedIds(single)
+        setMultiBounds([])
+      }
       setOwnerFocus(componentId)
       selectionRef.current = item.id
       setSelection(item.id)
@@ -952,6 +1175,10 @@ export const Studio = forwardRef<
     if (app) openFile(app.component || project.entry)
     selectionRef.current = '0'
     setSelection('0')
+    const resetIds = new Set(['0'])
+    selectedIdsRef.current = resetIds
+    setSelectedIds(resetIds)
+    setMultiBounds([])
     routeRef.current = '/'
     setRoute('/')
     inspectingRef.current = true
@@ -1358,6 +1585,9 @@ export const Studio = forwardRef<
 
   const structureOpRef = useRef<(action: 'duplicate' | 'delete' | 'up' | 'down') => void>(() => {})
 
+  const nudgeSelectedRef = useRef<(dx: number, dy: number) => void>(() => {})
+  const selectAllRef = useRef<() => void>(() => {})
+
   const shortcut = useCallback(
     (e: KeyboardEvent) => {
       if (modeRef.current === 'design' || e.isComposing || document.querySelector('dialog[open]'))
@@ -1372,6 +1602,12 @@ export const Studio = forwardRef<
 
       // Figma-style canvas structural shortcuts when canvas is active and not typing.
       if (!inEditable && canvasRef.current && inspectingRef.current && !liveBridge) {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'a') {
+          e.preventDefault()
+          e.stopPropagation()
+          selectAllRef.current()
+          return
+        }
         if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === 'd') {
           e.preventDefault()
           e.stopPropagation()
@@ -1387,6 +1623,24 @@ export const Studio = forwardRef<
           e.preventDefault()
           e.stopPropagation()
           structureOpRef.current(e.key === 'ArrowUp' ? 'up' : 'down')
+          return
+        }
+        if (
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          !targetEl?.closest?.('[role="tree"],[role="treeitem"],[role="menu"],[role="listbox"]') &&
+          (e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight')
+        ) {
+          e.preventDefault()
+          e.stopPropagation()
+          const stepPx = e.shiftKey ? 10 : 1
+          const dx = e.key === 'ArrowLeft' ? -stepPx : e.key === 'ArrowRight' ? stepPx : 0
+          const dy = e.key === 'ArrowUp' ? -stepPx : e.key === 'ArrowDown' ? stepPx : 0
+          nudgeSelectedRef.current(dx, dy)
           return
         }
         if (
@@ -1426,6 +1680,8 @@ export const Studio = forwardRef<
     },
     [history, liveBridge, onExport, saveFile, showFiles]
   )
+
+  shortcutRef.current = shortcut
 
   useEffect(() => {
     window.addEventListener('keydown', shortcut, true)
@@ -1521,7 +1777,13 @@ export const Studio = forwardRef<
     doc.defaultView?.scrollTo(scrollPositionRef.current.x, scrollPositionRef.current.y)
     for (const { id, x, y } of nestedScrollRef.current) node(id)?.scrollTo(x, y)
     nestedScrollRef.current = []
-    doc.addEventListener('keydown', shortcut, true)
+    doc.addEventListener('keydown', (e) => shortcutRef.current(e), true)
+    doc.addEventListener('keydown', (e) => {
+      if (e.key === 'Alt') setAltHeld(true)
+    }, true)
+    doc.addEventListener('keyup', (e) => {
+      if (e.key === 'Alt') setAltHeld(false)
+    }, true)
     doc.addEventListener('keydown', (e) => spaceKeyRef.current(e, true), true)
     doc.addEventListener('keyup', (e) => spaceKeyRef.current(e, false), true)
     doc.addEventListener('wheel', (e) => wheelZoomRef.current(e), { passive: false })
@@ -1546,6 +1808,58 @@ export const Studio = forwardRef<
       problemRef.current
     )
       return
+
+    if (selectedIdsRef.current.size > 1) {
+      let applied = 0
+      let skipped = 0
+      for (const id of selectedIdsRef.current) {
+        const targetRow = baseIndexRef.current.elements.get(id)
+        if (!targetRow) continue
+        const targetLayer = targetRow.layer
+        if (scope === 'isolate' && (targetLayer.instances ?? 1) > 1) {
+          skipped++
+          continue
+        }
+        const targetFields = readUntouchedStyles(
+          doc,
+          id,
+          frameRef.current.styles,
+          draftBaseRef.current ?? project,
+          draftCacheRef.current
+        )
+        if (!targetFields) {
+          skipped++
+          continue
+        }
+        try {
+          const baseField = targetFields[name]
+          stylePatch(draftBaseRef.current ?? project, targetLayer, name, value, baseField, scope)
+          pushDraftAction({
+            kind: 'style',
+            layerId: id,
+            templateId: templateKey(targetLayer),
+            scope,
+            edits: [{ prop: name, value, field: baseField }],
+            label: propertyLabel(name)
+          })
+          applied++
+        } catch {
+          skipped++
+        }
+      }
+      if (skipped > 0 && applied > 0) {
+        onNotice(
+          t(
+            `已更新 ${applied} 个图层，跳过 ${skipped} 个受限图层`,
+            `Updated ${applied} layers; skipped ${skipped} restricted`
+          )
+        )
+      } else if (applied === 0 && skipped > 0) {
+        onNotice(t('所选图层均无法直接写入该属性', 'None of the selected layers accept this edit'))
+      }
+      return
+    }
+
     if (scope === 'isolate' && (curLayer.instances ?? 1) > 1) {
       onNotice('无法单独隔离共享模板中的单个实例，已停止写入。请通过 props 或独立样式区分。')
       return
@@ -1625,35 +1939,144 @@ export const Studio = forwardRef<
     )
   }
 
-  moveDragRef.current = (phase, item, dx, dy) => {
-    if (phase === 'start') {
-      if (!readyRef.current || buildingRef.current || problemRef.current) return
+  const topLevelSelectedLayers = useCallback(
+    (fallbackItem?: Layer): Layer[] => {
+      const ids = selectedIdsRef.current
+      if (ids.size <= 1 || (fallbackItem && !ids.has(fallbackItem.id))) {
+        return fallbackItem ? [fallbackItem] : layerRef.current ? [layerRef.current] : []
+      }
+      const list: Layer[] = []
+      for (const id of ids) {
+        const row = index.elements.get(id)
+        if (!row) continue
+        let hasSelectedAncestor = false
+        for (let p = row.parent; p; p = p.parent) {
+          if (ids.has(p.id)) {
+            hasSelectedAncestor = true
+            break
+          }
+        }
+        if (!hasSelectedAncestor) list.push(row.layer)
+      }
+      return list
+    },
+    [index.elements]
+  )
+
+  selectAllRef.current = () => {
+    const curRow = index.elements.get(selectionRef.current)
+    const parentId = curRow?.parent?.id
+    const hits: string[] = []
+    for (const row of index.elements.values()) {
+      if (parentId) {
+        if (row.parent?.id === parentId) hits.push(row.id)
+      } else if (row.depth === 1) {
+        hits.push(row.id)
+      }
+    }
+    if (!hits.length) {
+      for (const row of index.elements.values()) {
+        if (row.depth === 0) hits.push(row.id)
+      }
+    }
+    if (hits.length) selectMany(hits)
+  }
+
+  nudgeSelectedRef.current = (dx, dy) => {
+    if (!readyRef.current || buildingRef.current || problemRef.current) return
+    const doc = iframeRef.current?.contentDocument
+    if (!doc?.defaultView) return
+    const targets = topLevelSelectedLayers()
+    if (!targets.length) return
+    for (const item of targets) {
       if (activeScopeRef.current === 'isolate' && (item.instances ?? 1) > 1) {
         onNotice('无法单独隔离共享模板中的单个实例，已停止写入。')
-        return
+        continue
       }
       const el = node(item.id)
-      const doc = iframeRef.current?.contentDocument
-      if (!el || !doc?.defaultView) return
+      if (!el) continue
       const cs = doc.defaultView.getComputedStyle(el)
       const basePos = cs.position || 'static'
       const baseLeft = basePos === 'static' ? 0 : parseFloat(cs.left) || 0
       const baseTop = basePos === 'static' ? 0 : parseFloat(cs.top) || 0
-      const hadStaticLeft = basePos === 'static' && cs.left !== 'auto' && cs.left !== '0px'
-      const hadStaticTop = basePos === 'static' && cs.top !== 'auto' && cs.top !== '0px'
-      const baseTransform = cs.transform && cs.transform !== 'none' ? cs.transform : ''
-      moveStateRef.current = {
-        el,
-        origTransform: el.style.transform,
-        origWillChange: el.style.willChange,
-        baseTransform,
-        basePos,
-        baseLeft,
-        baseTop,
-        hadStaticLeft,
-        hadStaticTop
+      const baseFields = readUntouchedStyles(
+        doc,
+        item.id,
+        frameRef.current.styles,
+        draftBaseRef.current ?? project,
+        draftCacheRef.current
+      )
+      if (!baseFields) continue
+      const rawPairs: [Property, string][] = []
+      if (basePos === 'static') rawPairs.push(['position', 'relative'])
+      if (dx !== 0) rawPairs.push(['left', Math.round(baseLeft + dx) + 'px'])
+      if (dy !== 0) rawPairs.push(['top', Math.round(baseTop + dy) + 'px'])
+      if (!rawPairs.length) continue
+      const baseLayer = baseIndexRef.current.elements.get(item.id)?.layer ?? item
+      try {
+        const edits: DraftStyleEdit[] = rawPairs.map(([prop, val]) => {
+          const field = baseFields[prop]
+          stylePatch(
+            draftBaseRef.current ?? project,
+            baseLayer,
+            prop,
+            val,
+            field,
+            activeScopeRef.current
+          )
+          return { prop, value: val, field }
+        })
+        pushDraftAction({
+          kind: 'style',
+          layerId: item.id,
+          templateId: templateKey(baseLayer),
+          scope: activeScopeRef.current,
+          edits,
+          label: '位置'
+        })
+      } catch (err) {
+        onNotice((err as Error).message)
       }
-      el.style.willChange = 'transform'
+    }
+  }
+
+  moveDragRef.current = (phase, item, dx, dy) => {
+    if (phase === 'start') {
+      if (!readyRef.current || buildingRef.current || problemRef.current) return
+      const doc = iframeRef.current?.contentDocument
+      if (!doc?.defaultView) return
+      const targets = topLevelSelectedLayers(item)
+      const items: NonNullable<typeof moveStateRef.current>['items'] = []
+      for (const target of targets) {
+        if (activeScopeRef.current === 'isolate' && (target.instances ?? 1) > 1) {
+          onNotice('无法单独隔离共享模板中的单个实例，已停止写入。')
+          return
+        }
+        const el = node(target.id)
+        if (!el) continue
+        const cs = doc.defaultView.getComputedStyle(el)
+        const basePos = cs.position || 'static'
+        const baseLeft = basePos === 'static' ? 0 : parseFloat(cs.left) || 0
+        const baseTop = basePos === 'static' ? 0 : parseFloat(cs.top) || 0
+        const hadStaticLeft = basePos === 'static' && cs.left !== 'auto' && cs.left !== '0px'
+        const hadStaticTop = basePos === 'static' && cs.top !== 'auto' && cs.top !== '0px'
+        const baseTransform = cs.transform && cs.transform !== 'none' ? cs.transform : ''
+        items.push({
+          layer: target,
+          el,
+          origTransform: el.style.transform,
+          origWillChange: el.style.willChange,
+          baseTransform,
+          basePos,
+          baseLeft,
+          baseTop,
+          hadStaticLeft,
+          hadStaticTop
+        })
+        el.style.willChange = 'transform'
+      }
+      if (!items.length) return
+      moveStateRef.current = { items }
       setDragDelta({ dx: 0, dy: 0 })
       return
     }
@@ -1661,19 +2084,27 @@ export const Studio = forwardRef<
     if (!st) return
     if (phase === 'cancel') {
       moveStateRef.current = undefined
-      st.el.style.transform = st.origTransform
-      st.el.style.willChange = st.origWillChange
+      for (const it of st.items) {
+        it.el.style.transform = it.origTransform
+        it.el.style.willChange = it.origWillChange
+      }
       if (markElRef.current) markElRef.current.style.transform = ''
+      if (groupMarkElRef.current) groupMarkElRef.current.style.transform = ''
       setDragDelta(null)
       measure()
       return
     }
     if (phase === 'move') {
       const t = `translate3d(${dx}px, ${dy}px, 0)`
-      st.el.style.transform = st.baseTransform ? `${t} ${st.baseTransform}` : t
+      for (const it of st.items) {
+        it.el.style.transform = it.baseTransform ? `${t} ${it.baseTransform}` : t
+      }
+      const z = zoomRef.current
       if (markElRef.current) {
-        const z = zoomRef.current
         markElRef.current.style.transform = `translate3d(${dx * z}px, ${dy * z}px, 0)`
+      }
+      if (groupMarkElRef.current) {
+        groupMarkElRef.current.style.transform = `translate3d(${dx * z}px, ${dy * z}px, 0)`
       }
       if (sizeBadgeRef.current) {
         sizeBadgeRef.current.textContent = `${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}`
@@ -1682,9 +2113,12 @@ export const Studio = forwardRef<
     }
     // phase === 'end'
     moveStateRef.current = undefined
-    st.el.style.transform = st.origTransform
-    st.el.style.willChange = st.origWillChange
+    for (const it of st.items) {
+      it.el.style.transform = it.origTransform
+      it.el.style.willChange = it.origWillChange
+    }
     if (markElRef.current) markElRef.current.style.transform = ''
+    if (groupMarkElRef.current) groupMarkElRef.current.style.transform = ''
     setDragDelta(null)
     if (dx === 0 && dy === 0) {
       measure()
@@ -1695,53 +2129,49 @@ export const Studio = forwardRef<
       measure()
       return
     }
-    const baseFields = readUntouchedStyles(
-      doc,
-      item.id,
-      frameRef.current.styles,
-      project,
-      draftCacheRef.current
-    )
-    if (!baseFields) {
-      measure()
-      return
+    for (const it of st.items) {
+      const baseFields = readUntouchedStyles(
+        doc,
+        it.layer.id,
+        frameRef.current.styles,
+        draftBaseRef.current ?? project,
+        draftCacheRef.current
+      )
+      if (!baseFields) continue
+      const rawPairs: [Property, string][] = []
+      if (it.basePos === 'static') rawPairs.push(['position', 'relative'])
+      const nextLeft = Math.round(it.baseLeft + dx)
+      const nextTop = Math.round(it.baseTop + dy)
+      if (dx !== 0 || it.hadStaticLeft) rawPairs.push(['left', nextLeft + 'px'])
+      if (dy !== 0 || it.hadStaticTop) rawPairs.push(['top', nextTop + 'px'])
+      if (!rawPairs.length) continue
+      const baseLayer = baseIndexRef.current.elements.get(it.layer.id)?.layer ?? it.layer
+      try {
+        const edits: DraftStyleEdit[] = rawPairs.map(([prop, val]) => {
+          const field = baseFields[prop]
+          stylePatch(
+            draftBaseRef.current ?? project,
+            baseLayer,
+            prop,
+            val,
+            field,
+            activeScopeRef.current
+          )
+          return { prop, value: val, field }
+        })
+        pushDraftAction({
+          kind: 'style',
+          layerId: it.layer.id,
+          templateId: templateKey(baseLayer),
+          scope: activeScopeRef.current,
+          edits,
+          label: '位置'
+        })
+      } catch (err) {
+        onNotice((err as Error).message)
+      }
     }
-    const rawPairs: [Property, string][] = []
-    if (st.basePos === 'static') rawPairs.push(['position', 'relative'])
-    const nextLeft = Math.round(st.baseLeft + dx)
-    const nextTop = Math.round(st.baseTop + dy)
-    if (dx !== 0 || st.hadStaticLeft) rawPairs.push(['left', nextLeft + 'px'])
-    if (dy !== 0 || st.hadStaticTop) rawPairs.push(['top', nextTop + 'px'])
-    if (!rawPairs.length) {
-      measure()
-      return
-    }
-    const baseLayer = baseIndexRef.current.elements.get(item.id)?.layer ?? item
-    try {
-      const edits: DraftStyleEdit[] = rawPairs.map(([prop, val]) => {
-        const field = baseFields[prop]
-        stylePatch(
-          draftBaseRef.current ?? project,
-          baseLayer,
-          prop,
-          val,
-          field,
-          activeScopeRef.current
-        )
-        return { prop, value: val, field }
-      })
-      pushDraftAction({
-        kind: 'style',
-        layerId: item.id,
-        templateId: templateKey(baseLayer),
-        scope: activeScopeRef.current,
-        edits,
-        label: '位置'
-      })
-    } catch (err) {
-      onNotice((err as Error).message)
-      measure()
-    }
+    measure()
   }
 
   function startResize(axis: 'e' | 's' | 'se', e: PointerEvent<HTMLSpanElement>) {
@@ -1881,6 +2311,67 @@ export const Studio = forwardRef<
   }
 
   function structureOp(action: 'duplicate' | 'delete' | 'up' | 'down') {
+    if (action === 'delete' && selectedIdsRef.current.size > 1) {
+      const targets = topLevelSelectedLayers().filter((l) => canEditStructure(l))
+      if (!targets.length) return
+      let updates: ReturnType<typeof syncDraft>
+      try {
+        updates = syncDraft()
+      } catch (err) {
+        onNotice((err as Error).message)
+        return
+      }
+      const updateMap = new Map(updates.map((u) => [u.path, u]))
+      const byFile = new Map<string, Layer[]>()
+      for (const l of targets) {
+        const p = l.path ?? project.entry
+        const list = byFile.get(p) ?? []
+        list.push(l)
+        byFile.set(p, list)
+      }
+      flushDraft(false)
+      if (draftBaseRef.current) return
+      const editsToWrite: { file: Project['sources'][number]; next: string; count: number }[] = []
+      for (const [path, list] of byFile) {
+        const file = project.sources.find((f) => f.path === path)
+        if (!file) continue
+        const u = updateMap.get(path)
+        const mapped = list
+          .map((item) =>
+            u ? { ...item, from: u.mapOffset(item.from), to: u.mapOffset(item.to) } : item
+          )
+          .sort((a, b) => b.from - a.from)
+        let text = file.text
+        let deleted = 0
+        for (const item of mapped) {
+          const nextText = deleteElement(text, item)
+          if (nextText && nextText !== text) {
+            text = nextText
+            deleted++
+          }
+        }
+        if (deleted > 0 && text !== file.text) {
+          editsToWrite.push({ file, next: text, count: deleted })
+        }
+      }
+      if (!editsToWrite.length) {
+        onNotice('当前选中的元素结构较复杂，暂无法批量删除')
+        return
+      }
+      const batchId = editsToWrite.length > 1 ? ++batchSeqRef.current : undefined
+      for (const item of editsToWrite) {
+        write(
+          item.file,
+          item.next,
+          { target: `${item.count} 个图层`, label: '删除元素', before: '', after: '已移除' },
+          batchId
+        )
+      }
+      clearSelection()
+      openFile(editsToWrite[0].file.path)
+      refresh()
+      return
+    }
     const selected = layerRef.current
     if (!selected || !canEditStructure(selected)) return
     const targetPath = selected.path ?? project.entry
@@ -2571,9 +3062,12 @@ export const Studio = forwardRef<
                 vueProject={!!app}
                 ready={ready && (!app || trusted)}
                 selected={selection}
+                selectedIds={selectedIds}
                 owner={owner?.id}
                 hovered={hovered?.id}
-                onPick={(row: Row) => select(row.layer, true, row.path ? row.id : '', false)}
+                onPick={(row: Row, additive?: boolean) =>
+                  select(row.layer, true, row.path ? row.id : '', false, additive)
+                }
                 onHover={hover}
               />
             )}
@@ -2794,7 +3288,71 @@ export const Studio = forwardRef<
               </div>
             )}
 
-            <div className="viewArea" ref={viewportRef}>
+            <div
+              className="viewArea"
+              ref={viewportRef}
+              onPointerDown={(e) => {
+                if (
+                  e.button !== 0 ||
+                  !canvas ||
+                  !ready ||
+                  !inspecting ||
+                  problem ||
+                  liveBridge ||
+                  spacePan ||
+                  e.target !== viewportRef.current
+                )
+                  return
+                e.preventDefault()
+                const startX = e.clientX
+                const startY = e.clientY
+                const additive = e.shiftKey
+                const pid = e.pointerId
+                let moved = false
+                let curX = startX
+                let curY = startY
+
+                const rect = (): MarqueeRect => ({
+                  left: Math.min(startX, curX),
+                  top: Math.min(startY, curY),
+                  right: Math.max(startX, curX),
+                  bottom: Math.max(startY, curY)
+                })
+
+                const cleanup = () => {
+                  window.removeEventListener('pointermove', onMove, true)
+                  window.removeEventListener('pointerup', onUp, true)
+                  window.removeEventListener('pointercancel', onCancel, true)
+                }
+                const onMove = (me: globalThis.PointerEvent) => {
+                  if (me.pointerId !== pid) return
+                  curX = me.clientX
+                  curY = me.clientY
+                  if (!moved) {
+                    if (Math.hypot(curX - startX, curY - startY) < 5) return
+                    moved = true
+                    hover()
+                    handleMarqueeRef.current('start', rect(), additive)
+                    return
+                  }
+                  handleMarqueeRef.current('move', rect(), additive)
+                }
+                const onUp = (ue: globalThis.PointerEvent) => {
+                  if (ue.pointerId !== pid) return
+                  cleanup()
+                  if (moved) handleMarqueeRef.current('end', rect(), additive)
+                  else clearSelectionRef.current()
+                }
+                const onCancel = (ce: globalThis.PointerEvent) => {
+                  if (ce.pointerId !== pid) return
+                  cleanup()
+                  if (moved) handleMarqueeRef.current('cancel', rect(), additive)
+                }
+                window.addEventListener('pointermove', onMove, true)
+                window.addEventListener('pointerup', onUp, true)
+                window.addEventListener('pointercancel', onCancel, true)
+              }}
+            >
               {spacePan && (
                 <div
                   className={'panOverlay' + (panGrabbing ? ' grabbing' : '')}
@@ -2931,7 +3489,41 @@ export const Studio = forwardRef<
                   {(inspecting && ready ? peerBounds : []).map((peer, idx) => (
                     <div className="peerMark" key={idx} style={rectStyle(peer)} />
                   ))}
-                  {bounds && inspecting && ready && bounds.width > 0 && bounds.height > 0 && (
+                  {selectedIds.size > 1 && inspecting && ready && multiBounds.length > 0 && (() => {
+                    const left = Math.min(...multiBounds.map((b) => b.left))
+                    const top = Math.min(...multiBounds.map((b) => b.top))
+                    const right = Math.max(...multiBounds.map((b) => b.left + b.width))
+                    const bottom = Math.max(...multiBounds.map((b) => b.top + b.height))
+                    const union = { left, top, width: right - left, height: bottom - top }
+                    return (
+                      <>
+                        {multiBounds.map((b) => (
+                          <div className="multiMark" key={b.id} style={rectStyle(b)} />
+                        ))}
+                        <div className="groupMark" ref={groupMarkElRef} style={rectStyle(union)}>
+                          <span
+                            ref={sizeBadgeRef}
+                            className={
+                              'sizeBadge' +
+                              ((union.top + union.height) * zoom + 23 > project.height * zoom
+                                ? ' inside'
+                                : '')
+                            }
+                          >
+                            {dragDelta
+                              ? `${dragDelta.dx >= 0 ? '+' : ''}${dragDelta.dx}, ${dragDelta.dy >= 0 ? '+' : ''}${dragDelta.dy}`
+                              : t(`已选 ${selectedIds.size} 个图层`, `${selectedIds.size} selected`)}
+                          </span>
+                        </div>
+                      </>
+                    )
+                  })()}
+                  {selectedIds.size <= 1 &&
+                    bounds &&
+                    inspecting &&
+                    ready &&
+                    bounds.width > 0 &&
+                    bounds.height > 0 && (
                     <div className="mark" ref={markElRef} style={outline}>
                       <span
                         className="resizeHandle e"
@@ -3530,6 +4122,22 @@ export const Studio = forwardRef<
               </div>
             ) : layer && fields && bounds && !problem ? (
               <div className="propertyScroll">
+                {selectedIds.size > 1 && (
+                  <div className="multiBanner" role="status">
+                    <span>
+                      {t(
+                        `已选中 ${selectedIds.size} 个图层`,
+                        `${selectedIds.size} layers selected`
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => select(layer, false, '', false, false)}
+                    >
+                      {t('取消多选', 'Clear multi')}
+                    </button>
+                  </div>
+                )}
                 {componentTrail.length > 0 && (
                   <div className="ownerNav">
                     <nav aria-label="组件路径">
@@ -3821,6 +4429,19 @@ export const Studio = forwardRef<
         }
         onConfirm={confirmSync}
       />
+
+      {marqueeBox && (
+        <div
+          className="marqueeBox"
+          aria-hidden="true"
+          style={{
+            left: marqueeBox.left + 'px',
+            top: marqueeBox.top + 'px',
+            width: marqueeBox.width + 'px',
+            height: marqueeBox.height + 'px'
+          }}
+        />
+      )}
     </div>
   )
 })
