@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react'
-import { ArrowUpRight, Check, Copy, Download, FileDiff, RotateCcw } from 'lucide-react'
+import { ArrowUpRight, Check, Copy, Download, FileDiff, RotateCcw, Sparkles } from 'lucide-react'
 import type { Change } from 'diff'
 import type { Edit } from '../../web/history'
+import type { DeferredIntent } from '../../web/visualDraft'
 import { useI18n } from '../../i18n'
 
 export interface FileChangeItem {
@@ -29,7 +30,9 @@ export function ChangesDialog({
   onExportZip,
   canApplyLocal,
   hasLocalDir,
-  onApplyLocal
+  onApplyLocal,
+  deferred = [],
+  onOpenAiHandoff
 }: {
   open: boolean
   summary: boolean
@@ -50,6 +53,8 @@ export function ChangesDialog({
   canApplyLocal?: boolean
   hasLocalDir?: boolean
   onApplyLocal?: () => void
+  deferred?: DeferredIntent[]
+  onOpenAiHandoff?: () => void
 }) {
   const { t } = useI18n()
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -91,7 +96,40 @@ export function ChangesDialog({
             {t('关闭', 'Close')}
           </button>
         </div>
-        {!changed && <p>{t('与打开时的源码一致。', 'No changes since opening this project.')}</p>}
+        {!changed && !deferred.length && (
+          <p>{t('与打开时的源码一致。', 'No changes since opening this project.')}</p>
+        )}
+        {deferred.length > 0 && (
+          <section
+            className="fileSummary"
+            aria-label={t('设计意图说明', 'Deferred design intents')}
+          >
+            <strong>
+              {t(
+                `动态代码安全降级 · ${deferred.length} 项设计意图（已保护源码编译）`,
+                `Compile-Safe Fallback · ${deferred.length} design intents`
+              )}
+            </strong>
+            {deferred.map((d) => (
+              <div key={d.id} className="stepCheck">
+                <div>
+                  <b>
+                    {d.path} · L{d.line} · {d.target} · {d.label}
+                  </b>
+                  <span>
+                    {d.before || t('默认', 'default')} → <em>{d.after}</em>（{d.reason}）
+                  </span>
+                </div>
+              </div>
+            ))}
+            {onOpenAiHandoff && (
+              <button className="outline" type="button" onClick={onOpenAiHandoff}>
+                <Sparkles />
+                {t('转交 AI 协同修改动态逻辑', 'Hand off dynamic logic to AI')}
+              </button>
+            )}
+          </section>
+        )}
         {summary && conflicts.length > 0 && (
           <div className="patchConflict" role="alert">
             {conflicts.join('；')}

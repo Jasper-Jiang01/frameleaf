@@ -441,3 +441,53 @@ test('duplicating a layer after idle edits uses the updated opening tag position
   await expect(button).toHaveCount(1)
   await expect(button).toHaveCSS('width', '132px')
 })
+
+test('deleting sole root element in HTML succeeds freely and syntaxGate guards JSX/Vue slots', async ({
+  page
+}) => {
+  const { deleteElement, duplicateElement } = await import('../src/web/elementOps')
+  const { verifyFileSyntax } = await import('../src/web/syntaxGate')
+
+  // 1) Unit checks for JSX conditional slot, bare return slot, and Vue empty template guard.
+  const condTsx = `export const View = ({ ok }: { ok: boolean }) => (<div>{ok ? <span>Yes</span> : <b>No</b>}</div>)`
+  const spanFrom = condTsx.indexOf('<span>')
+  const condDeleted = deleteElement(
+    condTsx,
+    { tag: 'span', from: spanFrom, to: spanFrom + 6 },
+    'src/View.tsx'
+  )!
+  expect(condDeleted).toContain('{ok ? null : <b>No</b>}')
+  expect(verifyFileSyntax('src/View.tsx', condDeleted).ok).toBe(true)
+
+  const bareTsx = `export default function Card() {\n  return <section className="card">Hi</section>\n}`
+  const secFrom = bareTsx.indexOf('<section')
+  const secTo = bareTsx.indexOf('>', secFrom) + 1
+  const bareDup = duplicateElement(bareTsx, { tag: 'section', from: secFrom, to: secTo }, 'Card.tsx')!
+  expect(bareDup).toContain('<>')
+  expect(verifyFileSyntax('Card.tsx', bareDup).ok).toBe(true)
+
+  const vueSrc = `<template>\n  <main class="only">Hello</main>\n</template>\n<script setup lang="ts">\nconst x: number = 1\n</script>`
+  const mainFrom = vueSrc.indexOf('<main')
+  const mainTo = vueSrc.indexOf('>', mainFrom) + 1
+  const vueDeleted = deleteElement(vueSrc, { tag: 'main', from: mainFrom, to: mainTo }, 'App.vue')!
+  expect(vueDeleted).toContain('<!-- empty -->')
+  expect(verifyFileSyntax('App.vue', vueDeleted).ok).toBe(true)
+
+  // Verify syntaxGate rejects broken JSX/CSS cleanly.
+  expect(verifyFileSyntax('Bad.tsx', 'export default () => (').ok).toBe(false)
+  expect(verifyFileSyntax('bad.css', '.a { color: ').ok).toBe(false)
+
+  // 2) E2E check: deleting the sole root element on an HTML page clears the canvas without blocking, and undoes cleanly.
+  await page.goto('/')
+  await expect(page.getByText('空白项目')).toBeVisible({ timeout: 18000 })
+  await upload(page).setInputFiles([
+    file('index.html', '<!doctype html><body><main id="sole">Only card</main></body>')
+  ])
+  const sole = live(page).locator('#sole')
+  await expect(sole).toBeVisible()
+  await sole.click()
+  await page.keyboard.press('Backspace')
+  await expect(sole).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(sole).toBeVisible()
+})

@@ -77,15 +77,17 @@ function skipBraceExpr(text: string, start: number): number {
   return depth === 0 ? i : -1
 }
 
-// Detect whether a JSX element at [start, end) sits in a single-expression JS slot
-// (e.g. `return (<div/>)`, `() => <div/>`, `cond ? <div/> : null`, `cond && <div/>`)
-// where inserting a sibling JSX node directly would produce invalid TSX/JSX.
-export function isSingleJsxRoot(text: string, start: number): boolean {
+export type JsxSlotKind = 'none' | 'conditional' | 'parenthesized' | 'bare-expr'
+
+// Classify where a JSX element at `start` sits in JavaScript/JSX grammar:
+// - 'none': normal JSX child inside a parent tag or fragment (`<div><Child/></div>`)
+// - 'conditional': branch of `? :`, `&&`, `||`, `??`, array literal, or comma expr
+// - 'parenthesized': top expression wrapped in `(...)` (e.g. `return (\n  <App/>\n)`)
+// - 'bare-expr': unparenthesized single expression (e.g. `return <App/>`, `() => <App/>`)
+export function classifyJsxSlot(text: string, start: number): JsxSlotKind {
   let i = start - 1
   while (i >= 0) {
-    // Skip whitespace
     while (i >= 0 && /\s/.test(text[i])) i--
-    // Skip block comments /* ... */
     if (i >= 1 && text[i] === '/' && text[i - 1] === '*') {
       const open = text.lastIndexOf('/*', i - 2)
       if (open < 0) break
@@ -94,13 +96,26 @@ export function isSingleJsxRoot(text: string, start: number): boolean {
     }
     break
   }
-  if (i < 0) return true
+  if (i < 0) return 'bare-expr'
+  if (text[i] === '>' && text[i - 1] !== '=') return 'none'
+  if (text[i] === '}') return 'none'
+
+  if (text[i] === '(') {
+    let k = i - 1
+    while (k >= 0 && /\s/.test(text[k])) k--
+    const preParen = text.slice(Math.max(0, k - 16), k + 1)
+    if (/(?:\?|:|&&|\|\||\?\?)$/.test(preParen)) return 'conditional'
+    return 'parenthesized'
+  }
+
   const before = text.slice(Math.max(0, i - 16), i + 1)
-  // Inside a parent JSX element or fragment (`>` precedes it, unless it's `=>`).
-  if (text[i] === '>' && text[i - 1] !== '=') return false
-  // Preceded by a JSX expression sibling `}` inside a parent JSX element? Check if it's a JS block or JSX child.
-  if (/(?:return|=>|\?|:|&&|\|\||\?\?|\(|=|\[|,)$/.test(before)) return true
-  return false
+  if (/(?:\?|:|&&|\|\||\?\?|,|\[)$/.test(before)) return 'conditional'
+  if (/(?:return|=>|=)$/.test(before)) return 'bare-expr'
+  return 'none'
+}
+
+export function isSingleJsxRoot(text: string, start: number): boolean {
+  return classifyJsxSlot(text, start) !== 'none'
 }
 
 // Locate the complete element range [start, end) in HTML / Vue template / JSX
@@ -229,13 +244,10 @@ export function canEditStructure(layer: Pick<Layer, 'tag' | 'from' | 'to'> | und
 export function canDuplicateElement(
   text: string,
   layer: Pick<Layer, 'tag' | 'from' | 'to'>,
-  path?: string
+  _path?: string
 ): boolean {
   if (!canEditStructure(layer)) return false
-  const span = findElementSpan(text, layer)
-  if (!span) return false
-  if (path && /\.[cm]?[jt]sx$/i.test(path) && isSingleJsxRoot(text, span.start)) return false
-  return true
+  return Boolean(findElementSpan(text, layer))
 }
 
 export function duplicateElement(
@@ -250,17 +262,44 @@ export function duplicateElement(
   const beforeOnLine = text.slice(lineStart, span.start)
   const indent = /^\s*$/.test(beforeOnLine) ? beforeOnLine : ''
   const snippet = text.slice(span.start, span.end)
+
+  if (path && /\.[cm]?[jt]sx$/i.test(path)) {
+    const slot = classifyJsxSlot(text, span.start)
+    if (slot !== 'none') {
+      const childIndent = indent + '  '
+      const reindented = snippet
+        .split('\n')
+        .map((line, idx) => (idx === 0 ? line : '  ' + line))
+        .join('\n')
+      const frag = `<>\n${childIndent}${reindented}\n${childIndent}${reindented}\n${indent}</>`
+      const wrapped = slot === 'parenthesized' ? frag : `(${frag})`
+      return text.slice(0, span.start) + wrapped + text.slice(span.end)
+    }
+  }
+
   const sep = /^\s*$/.test(beforeOnLine) ? '\n' + indent : ''
   return text.slice(0, span.end) + sep + snippet + text.slice(span.end)
 }
 
 export function deleteElement(
   text: string,
-  layer: Pick<Layer, 'tag' | 'from' | 'to'>
+  layer: Pick<Layer, 'tag' | 'from' | 'to'>,
+  path?: string
 ): string | undefined {
   if (!canEditStructure(layer)) return undefined
   const span = findElementSpan(text, layer)
   if (!span) return undefined
+
+  if (path && /\.[cm]?[jt]sx$/i.test(path)) {
+    const slot = classifyJsxSlot(text, span.start)
+    if (slot === 'conditional') {
+      return text.slice(0, span.start) + 'null' + text.slice(span.end)
+    }
+    if (slot !== 'none') {
+      return text.slice(0, span.start) + '<></>' + text.slice(span.end)
+    }
+  }
+
   let start = span.start
   let end = span.end
   const lineStart = text.lastIndexOf('\n', start - 1) + 1
@@ -271,7 +310,15 @@ export function deleteElement(
     start = lineStart
     end = nextNewline >= 0 ? nextNewline + 1 : text.length
   }
-  return text.slice(0, start) + text.slice(end)
+  const removed = text.slice(0, start) + text.slice(end)
+
+  if (path && /\.vue$/i.test(path)) {
+    return removed.replace(
+      /(<template(?:\s[^>]*)?>)\s*(<\/template>)/i,
+      '$1\n  <!-- empty -->\n$2'
+    )
+  }
+  return removed
 }
 
 export function swapSiblingElements(

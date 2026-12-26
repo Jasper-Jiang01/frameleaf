@@ -2,6 +2,7 @@ import type { Project } from './project'
 import type { Layer } from './render'
 import type { Fields, Property } from './styleSource'
 import { hasTailwind } from './tailwindSource'
+import type { DeferredIntent } from './visualDraft'
 
 export interface CheckItem {
   id: string
@@ -17,6 +18,7 @@ export interface HandoffInput {
   route: string
   goal: string
   checks: CheckItem[]
+  deferred?: DeferredIntent[]
 }
 
 const keyProps: Property[] = [
@@ -46,7 +48,7 @@ function sourceSnippet(project: Project, path: string, line: number): string {
 // Build a compact, high-precision handoff prompt for Codex / Claude Code so
 // designers can delegate logic/state changes without losing source accuracy.
 export function buildAiPrompt(input: HandoffInput): string {
-  const { project, layer, componentPath, fields, route, goal, checks } = input
+  const { project, layer, componentPath, fields, route, goal, checks, deferred } = input
   const framework = project.vue ? 'Vue 3' : project.react ? 'React' : 'HTML + CSS'
   const styling = hasTailwind(project) ? 'Tailwind CSS' : 'CSS'
   const targetPath = layer?.path ?? project.entry
@@ -84,6 +86,17 @@ export function buildAiPrompt(input: HandoffInput): string {
     }
   }
 
+  if (deferred && deferred.length > 0) {
+    lines.push(
+      '',
+      '## 3. 画布待落地的设计意图（动态代码安全降级项）',
+      ...deferred.map(
+        (d) =>
+          `- \`${d.path}\` L${d.line} \`<${d.tag}>\` (${d.target}) · **${d.label}**：\`${d.before || '默认'}\` → \`${d.after}\`（原因：${d.reason}）`
+      )
+    )
+  }
+
   if (fields) {
     const summary: string[] = []
     for (const prop of keyProps) {
@@ -98,7 +111,7 @@ export function buildAiPrompt(input: HandoffInput): string {
       summary.push(`  - \`${prop}: ${val}\`${src}`)
     }
     if (summary.length) {
-      lines.push('', '## 3. 当前生效样式参考', ...summary)
+      lines.push('', '## 4. 当前生效样式参考', ...summary)
     }
   }
 

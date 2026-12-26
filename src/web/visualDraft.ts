@@ -19,6 +19,19 @@ import {
   type StyleIndex
 } from './styleSource'
 import { extractClassAttrValue, hasTailwind, tailwindPatch } from './tailwindSource'
+import { verifyFileSyntax } from './syntaxGate'
+
+export interface DeferredIntent {
+  id: string
+  path: string
+  line: number
+  target: string
+  tag: string
+  label: string
+  before: string
+  after: string
+  reason: string
+}
 
 export interface DraftStyleEdit {
   prop: Property
@@ -284,7 +297,15 @@ export function compileDraftActions(
   index: LayerIndex,
   actions: DraftAction[]
 ): CompiledFileUpdate[] {
-  if (!actions.length) return []
+  return compileDraftActionsWithGate(project, index, actions).updates
+}
+
+export function compileDraftActionsWithGate(
+  project: Project,
+  index: LayerIndex,
+  actions: DraftAction[]
+): { updates: CompiledFileUpdate[]; deferred: DeferredIntent[] } {
+  if (!actions.length) return { updates: [], deferred: [] }
 
   // 1. Fold actions into net final edits keyed by (templateId + target rule/local slot).
   type StyleSlot = {
@@ -348,26 +369,45 @@ export function compileDraftActions(
     opsByFile.set(path, list)
   }
 
+  const deferred: DeferredIntent[] = []
+
   for (const { layer, prop, value, scope, field } of styleSlots.values()) {
     if (value === field.css) continue
-    const patch = stylePatch(project, layer, prop, value, field, scope)
-    if (latest?.kind === 'style' && latest.edits.some((e) => e.field === field && e.prop === prop))
-      latestPath = patch.path
-    pushOp(patch.path, {
-      type: 'style',
-      layer,
-      field,
-      prop,
-      value,
-      scope,
-      patch,
-      note: {
+    const beforeVal = field.css || field.computed
+    const targetPath =
+      !isLocal(field, scope) && field.block ? field.block.path : (layer.path ?? project.entry)
+    try {
+      const patch = stylePatch(project, layer, prop, value, field, scope)
+      if (latest?.kind === 'style' && latest.edits.some((e) => e.field === field && e.prop === prop))
+        latestPath = patch.path
+      pushOp(patch.path, {
+        type: 'style',
+        layer,
+        field,
+        prop,
+        value,
+        scope,
+        patch,
+        note: {
+          target: layerTitle(layer),
+          label: propertyLabel(prop),
+          before: beforeVal,
+          after: value
+        }
+      })
+    } catch (err) {
+      deferred.push({
+        id: `${targetPath}:${layer.line}:${prop}`,
+        path: targetPath,
+        line: layer.line,
         target: layerTitle(layer),
+        tag: layer.tag,
         label: propertyLabel(prop),
-        before: field.css || field.computed,
-        after: value
-      }
-    })
+        before: beforeVal,
+        after: value,
+        reason: err instanceof Error ? err.message : String(err)
+      })
+    }
   }
 
   for (const { layer, value: text } of textSlots.values()) {
@@ -410,10 +450,10 @@ export function compileDraftActions(
       spanGroups.set(key, list)
     }
 
-    const merged: { from: number; to: number; insert: string }[] = []
+    const merged: { from: number; to: number; insert: string; group: RawFileOp[] }[] = []
     for (const group of spanGroups.values()) {
       if (group.length === 1) {
-        merged.push(group[0].patch)
+        merged.push({ ...group[0].patch, group })
         continue
       }
       const { from, to } = group[0].patch
@@ -421,7 +461,7 @@ export function compileDraftActions(
         (g): g is Extract<RawFileOp, { type: 'style' }> => g.type === 'style'
       )
       if (styleOps.length !== group.length) {
-        merged.push(group[group.length - 1].patch)
+        merged.push({ ...group[group.length - 1].patch, group })
         continue
       }
 
@@ -448,7 +488,7 @@ export function compileDraftActions(
             }
           }
           if (lastPatch) {
-            merged.push({ from, to, insert: lastPatch.insert })
+            merged.push({ from, to, insert: lastPatch.insert, group })
             continue
           }
         }
@@ -458,20 +498,52 @@ export function compileDraftActions(
         if (isInlineSpan) {
           if (isReact(path)) {
             const patched = patchJsxStyleAttr(text.slice(from, to), pairs)
-            if (!patched) throw Error('此 JSX 样式对象包含动态表达式，请在源码中修改')
-            merged.push({ from, to, insert: patched })
+            if (!patched) {
+              for (const s of styleOps) {
+                deferred.push({
+                  id: `${path}:${s.layer.line}:${s.prop}`,
+                  path,
+                  line: s.layer.line,
+                  target: s.note.target,
+                  tag: s.layer.tag,
+                  label: s.note.label,
+                  before: s.note.before,
+                  after: s.note.after,
+                  reason: '此 JSX 样式对象包含动态表达式，已转为设计意图说明'
+                })
+              }
+              continue
+            }
+            merged.push({ from, to, insert: patched, group })
           } else {
-            const pairsWithImportant: [Property, string][] = styleOps.map((s) => [
-              s.prop,
-              s.value + (s.field.entry?.important ? ' !important' : '')
-            ])
-            const mergedCss = mergeInlineCss(repLayer.inline?.css ?? '', pairsWithImportant)
-            merged.push({ from, to, insert: 'style="' + escapeAttribute(mergedCss) + '"' })
+            try {
+              const pairsWithImportant: [Property, string][] = styleOps.map((s) => [
+                s.prop,
+                s.value + (s.field.entry?.important ? ' !important' : '')
+              ])
+              const mergedCss = mergeInlineCss(repLayer.inline?.css ?? '', pairsWithImportant)
+              merged.push({ from, to, insert: 'style="' + escapeAttribute(mergedCss) + '"', group })
+            } catch (err) {
+              for (const s of styleOps) {
+                deferred.push({
+                  id: `${path}:${s.layer.line}:${s.prop}`,
+                  path,
+                  line: s.layer.line,
+                  target: s.note.target,
+                  tag: s.layer.tag,
+                  label: s.note.label,
+                  before: s.note.before,
+                  after: s.note.after,
+                  reason: err instanceof Error ? err.message : String(err)
+                })
+              }
+              continue
+            }
           }
           continue
         }
 
-        merged.push(styleOps[styleOps.length - 1].patch)
+        merged.push({ ...styleOps[styleOps.length - 1].patch, group })
       } else {
         const allLocal = styleOps.every((s) => isLocal(s.field, s.scope))
         if (allLocal) {
@@ -484,42 +556,98 @@ export function compileDraftActions(
           const attr = isReact(path)
             ? ' style=' + cssToJsxStyle(css)
             : ' style="' + escapeAttribute(css) + '"'
-          merged.push({ from, to, insert: attr })
+          merged.push({ from, to, insert: attr, group })
         } else {
           const deduped = new Map<Property, Extract<RawFileOp, { type: 'style' }>>()
           for (const s of styleOps) deduped.set(s.prop, s)
           const combined = [...deduped.values()]
             .map((s, i) => (i === 0 ? s.patch.insert : s.patch.insert.replace(/^;/, '')))
             .join('')
-          merged.push({ from, to, insert: combined })
+          merged.push({ from, to, insert: combined, group })
         }
       }
     }
 
     merged.sort((a, b) => b.from - a.from)
-    for (let i = 1; i < merged.length; i++) {
-      if (merged[i].to > merged[i - 1].from) {
-        throw Error('多处修改位置重叠，请先应用当前修改再继续')
+    // Filter out any overlapping span rather than crashing the entire flush; defer the conflicting lower-priority span.
+    const nonOverlapping: typeof merged = []
+    for (const candidate of merged) {
+      const prev = nonOverlapping[nonOverlapping.length - 1]
+      if (prev && candidate.to > prev.from) {
+        for (const op of candidate.group) {
+          deferred.push({
+            id: `${path}:${op.layer.line}:${op.note.label}`,
+            path,
+            line: op.layer.line,
+            target: op.note.target,
+            tag: op.layer.tag,
+            label: op.note.label,
+            before: op.note.before,
+            after: op.note.after,
+            reason: '源码区间重叠，已自动隔离为设计意图说明'
+          })
+        }
+        continue
       }
+      nonOverlapping.push(candidate)
     }
 
     let nextText = text
     let lastHighlight: { from: number; to: number } | undefined
-    for (const op of merged) {
+    for (const op of nonOverlapping) {
       nextText = nextText.slice(0, op.from) + op.insert + nextText.slice(op.to)
       lastHighlight = { from: op.from, to: op.from + op.insert.length }
     }
 
+    // Layer 2 & 3: Pre-flight Compile Gate + Per-Node Transactional Fallback!
+    let acceptedSpans = nonOverlapping
     if (nextText !== text) {
+      const gate = verifyFileSyntax(path, nextText)
+      if (!gate.ok) {
+        // Isolate per span group so valid edits still land while offending ones degrade gracefully.
+        let safeText = text
+        const safeSpans: typeof nonOverlapping = []
+        let safeHighlight: { from: number; to: number } | undefined
+        for (const span of nonOverlapping) {
+          const trial = safeText.slice(0, span.from) + span.insert + safeText.slice(span.to)
+          const trialCheck = verifyFileSyntax(path, trial)
+          if (trialCheck.ok) {
+            safeText = trial
+            safeSpans.push(span)
+            safeHighlight = { from: span.from, to: span.from + span.insert.length }
+          } else {
+            for (const op of span.group) {
+              deferred.push({
+                id: `${path}:${op.layer.line}:${op.note.label}`,
+                path,
+                line: op.layer.line,
+                target: op.note.target,
+                tag: op.layer.tag,
+                label: op.note.label,
+                before: op.note.before,
+                after: op.note.after,
+                reason: '预编译语法安检拦截，已自动转为设计说明以保护编译'
+              })
+            }
+          }
+        }
+        nextText = safeText
+        acceptedSpans = safeSpans
+        lastHighlight = safeHighlight
+      }
+    }
+
+    if (nextText !== text) {
+      const acceptedNotes = acceptedSpans.flatMap((s) => s.group.map((o) => o.note))
       updates.push({
         path,
         text: nextText,
-        notes: ops.map((o) => o.note),
+        notes: acceptedNotes,
         highlightRange: lastHighlight,
         // The canvas still uses the original opening tag positions until refreshed.
         mapOffset(offset) {
           let mapped = offset
-          for (const op of merged) {
+          for (const op of acceptedSpans) {
             if (op.to <= offset && op.from < offset) mapped += op.insert.length - (op.to - op.from)
           }
           return mapped
@@ -532,7 +660,7 @@ export function compileDraftActions(
   // earlier actions in the same draft targeted a different file.
   const preferred = updates.findIndex((u) => u.path === latestPath)
   if (preferred > 0) updates.unshift(...updates.splice(preferred, 1))
-  return updates
+  return { updates, deferred }
 }
 
 export function countDraftTouchedFiles(

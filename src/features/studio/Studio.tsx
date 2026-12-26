@@ -79,15 +79,18 @@ import {
   applyDraftToStaticDom,
   coalesceDraftAction,
   compileDraftActions,
+  compileDraftActionsWithGate,
   countDraftTouchedFiles,
   createDraftDomCache,
   overlayDraftFields,
   overlayDraftText,
   readUntouchedStyles,
   restoreStaticDom,
+  type DeferredIntent,
   type DraftAction,
   type DraftStyleEdit
 } from '../../web/visualDraft'
+import { verifyFileSyntax } from '../../web/syntaxGate'
 import {
   filename,
   importProject,
@@ -564,6 +567,7 @@ export const Studio = forwardRef<
 
   const [draftPast, setDraftPast] = useState<DraftAction[]>([])
   const [draftFuture, setDraftFuture] = useState<DraftAction[]>([])
+  const [deferredIntents, setDeferredIntents] = useState<DeferredIntent[]>([])
   // Source ranges in the canvas refer to the initial revision, even after an idle sync.
   const draftBaseRef = useRef<Project | null>(null)
   const [syncedDraft, setSyncedDraft] = useState<DraftAction[]>()
@@ -1370,12 +1374,17 @@ export const Studio = forwardRef<
       const baselineTexts = new Map(base.sources.map((f) => [f.path, f.text]))
       const prefixStates: ReturnType<typeof compileDraftActions>[] = []
       let pastUpdates: ReturnType<typeof compileDraftActions> = []
+      let pastDeferred: DeferredIntent[] = []
       let allUpdates: ReturnType<typeof compileDraftActions> = []
       try {
         for (let i = 0; i < actions.length; i++) {
-          prefixStates.push(
-            compileDraftActions(base, baseIndexRef.current, actions.slice(0, i + 1))
+          const compiled = compileDraftActionsWithGate(
+            base,
+            baseIndexRef.current,
+            actions.slice(0, i + 1)
           )
+          prefixStates.push(compiled.updates)
+          if (i === actions.length - 1) pastDeferred = compiled.deferred
         }
         pastUpdates = prefixStates[prefixStates.length - 1] ?? []
         allUpdates = undone.length
@@ -1387,6 +1396,14 @@ export const Studio = forwardRef<
           applyDraftToStaticDom(doc, baseIndexRef.current, actions, draftCacheRef.current)
         }
         return false
+      }
+
+      if (pastDeferred.length > 0) {
+        setDeferredIntents((prev) => {
+          const map = new Map(prev.map((d) => [d.id, d]))
+          for (const d of pastDeferred) map.set(d.id, d)
+          return [...map.values()]
+        })
       }
 
       // Replay from the immutable revision so already published edits enter history just once.
@@ -1868,10 +1885,6 @@ export const Studio = forwardRef<
       ? (draftCacheRef.current.origStyles.get(curLayer.id) ?? '')
       : (currentNode()?.getAttribute('style') ?? '')
     const boundProp = new RegExp(`(?:^|;)\\s*${name}\\s*:`, 'i').test(origInline)
-    if (curLayer.bound && boundProp) {
-      onNotice('此属性由动态样式控制，请在模板或脚本中修改绑定')
-      return
-    }
     const baseLayer = baseIndexRef.current.elements.get(curLayer.id)?.layer ?? curLayer
     const baseFields =
       readUntouchedStyles(
@@ -1882,6 +1895,23 @@ export const Studio = forwardRef<
         draftCacheRef.current
       ) ?? curFields
     const baseField = baseFields[name]
+    if (curLayer.bound && boundProp) {
+      pushDraftAction({
+        kind: 'style',
+        layerId: curLayer.id,
+        templateId: templateKey(baseLayer),
+        scope,
+        edits: [{ prop: name, value, field: baseField }],
+        label: propertyLabel(name)
+      })
+      onNotice(
+        t(
+          '此属性由动态样式控制：画布已保留视觉效果，写回时将自动转为设计意图说明以保护编译',
+          'Controlled by dynamic style: previewed on canvas and converted to design intent on writeback'
+        )
+      )
+      return
+    }
     try {
       // Dry-run validate against baseline source offsets so errors surface immediately
       stylePatch(draftBaseRef.current ?? project, baseLayer, name, value, baseField, scope)
@@ -1894,7 +1924,26 @@ export const Studio = forwardRef<
         label: propertyLabel(name)
       })
     } catch (e) {
-      onNotice((e as Error).message)
+      const msg = (e as Error).message
+      if (scope !== 'rule' && scope !== 'isolate' && /动态/.test(msg)) {
+        pushDraftAction({
+          kind: 'style',
+          layerId: curLayer.id,
+          templateId: templateKey(baseLayer),
+          scope,
+          edits: [{ prop: name, value, field: baseField }],
+          label: propertyLabel(name)
+        })
+        onNotice(
+          msg +
+            t(
+              '（画布已保留视觉预览，写回时将自动转为设计意图说明）',
+              ' (previewed on canvas; safely deferred on writeback)'
+            )
+        )
+        return
+      }
+      onNotice(msg)
     }
   }
 
@@ -2344,8 +2393,8 @@ export const Studio = forwardRef<
         let text = file.text
         let deleted = 0
         for (const item of mapped) {
-          const nextText = deleteElement(text, item)
-          if (nextText && nextText !== text) {
+          const nextText = deleteElement(text, item, path)
+          if (nextText && nextText !== text && verifyFileSyntax(path, nextText).ok) {
             text = nextText
             deleted++
           }
@@ -2406,11 +2455,7 @@ export const Studio = forwardRef<
       before = '<' + cur.tag + '>'
       after = '×2'
     } else if (action === 'delete') {
-      if (!selectedRow?.parent && sameFileSiblings.length <= 1) {
-        onNotice('不能删除页面唯一根元素')
-        return
-      }
-      next = deleteElement(file.text, cur)
+      next = deleteElement(file.text, cur, targetPath)
       label = '删除元素'
       before = '<' + cur.tag + '>'
       after = '已移除'
@@ -2424,6 +2469,30 @@ export const Studio = forwardRef<
     }
     if (!next || next === file.text) {
       onNotice('当前元素结构较复杂，暂无法安全修改，请在源码中调整')
+      return
+    }
+    const syntaxCheck = verifyFileSyntax(targetPath, next)
+    if (!syntaxCheck.ok) {
+      setDeferredIntents((prev) => [
+        ...prev,
+        {
+          id: `${targetPath}:${cur.line}:${label}`,
+          path: targetPath,
+          line: cur.line,
+          target: layerTitle(cur),
+          tag: cur.tag,
+          label,
+          before,
+          after,
+          reason: '预编译语法安检拦截，已自动转为设计说明以保护编译'
+        }
+      ])
+      onNotice(
+        t(
+          '该节点受复杂语法表达式约束，为防止破坏编译已自动转为「设计意图说明」',
+          'Protected by compile gate: recorded as a Design Intent instead of breaking build'
+        )
+      )
       return
     }
     flushDraft(false)
@@ -2782,7 +2851,8 @@ export const Studio = forwardRef<
         fields,
         route,
         goal: aiGoal,
-        checks
+        checks,
+        deferred: deferredIntents
       })
     : ''
 
@@ -3718,7 +3788,6 @@ export const Studio = forwardRef<
                             type="button"
                             className="danger"
                             title={t('删除 (Delete)', 'Delete (Delete)')}
-                            disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
                             onClick={() => structureOp('delete')}
                           >
                             <Trash2 />
@@ -4217,7 +4286,6 @@ export const Studio = forwardRef<
                       type="button"
                       className="danger"
                       title={t('删除当前元素 (Delete)', 'Delete element (Delete)')}
-                      disabled={!selectedRow?.parent && sameFileSiblings.length <= 1}
                       onClick={() => structureOp('delete')}
                     >
                       <Trash2 />
@@ -4398,6 +4466,11 @@ export const Studio = forwardRef<
         canApplyLocal={supportsLocalDir() || !!dirHandle || !!bridge}
         hasLocalDir={!!dirHandle || !!bridge}
         onApplyLocal={() => void applyToLocal()}
+        deferred={deferredIntents}
+        onOpenAiHandoff={() => {
+          setChangesOpen(false)
+          setAiOpen(true)
+        }}
       />
 
       <AiHandoffDialog

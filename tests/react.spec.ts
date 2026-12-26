@@ -186,18 +186,27 @@ export default function Card() {
   )
 })
 
-test('BUG-03: duplicating a React component single root JSX element is blocked cleanly without breaking compilation', async ({
+test('duplicating or deleting a React component single root JSX element auto-wraps Fragment / empty Fragment without breaking compilation', async ({
   page
 }) => {
   await page.locator('input[webkitdirectory]').setInputFiles(resolve('examples/react-notes'))
   await trust(page)
 
-  // Select root `.page` element of App.tsx and attempt to duplicate it.
+  // 1) Select root `.page` element of App.tsx and duplicate it -> auto-wraps in <>...</>.
   await page.locator('.outlineList .treeRow').filter({ hasText: '.page' }).first().click()
   await page.getByLabel('元素结构操作').getByRole('button', { name: '复制' }).click()
 
-  await expect(page.locator('.toast')).toContainText('只能返回一个节点')
-  await expect(page.locator('.statusbar')).toContainText('0 项变更')
+  await expect(paper(page).locator('.page')).toHaveCount(2)
+  await expect(page.locator('.statusbar')).toContainText('1 项变更')
+  await expect(page.locator('.vueProblem')).toHaveCount(0)
+
+  // Undo back to 1 root `.page`, then delete the sole root `.page` -> replaces with <></> cleanly!
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(paper(page).locator('.page')).toHaveCount(1)
+  await page.locator('.outlineList .treeRow').filter({ hasText: '.page' }).first().click()
+  await page.getByLabel('元素结构操作').getByRole('button', { name: '删除' }).click()
+
+  await expect(paper(page).locator('.page')).toHaveCount(0)
   await expect(page.locator('.vueProblem')).toHaveCount(0)
 })
 
