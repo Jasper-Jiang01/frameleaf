@@ -15,11 +15,15 @@ const STORAGE_KEY = 'frameleaf.locale'
 function detectInitialLocale(): Locale {
   if (typeof window === 'undefined') return 'zh'
   try {
-    const param = new URLSearchParams(window.location.search).get('lang')?.toLowerCase()
+    const params = new URLSearchParams(window.location.search)
+    const param = params.get('lang')?.toLowerCase()
     if (param === 'en' || param === 'en-us') return 'en'
     if (param === 'zh' || param === 'zh-cn') return 'zh'
     const saved = window.localStorage.getItem(STORAGE_KEY)
     if (saved === 'en' || saved === 'zh') return saved
+    if (window.location.hostname.endsWith('.github.io') || params.get('autoLang') === '1') {
+      return /^zh\b/i.test(window.navigator.language || '') ? 'zh' : 'en'
+    }
   } catch {
     // Ignore storage/URL access errors in restricted environments
   }

@@ -1,29 +1,63 @@
 {
   "name": "frameleaf",
-  "version": "1.0.3",
-  "private": true,
+  "version": "1.1.0",
+  "description": "Visually tweak your live React, Vue & Tailwind app and write back minimal code diffs — built for AI coding workflows.",
   "type": "module",
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
+  "homepage": "https://jasper-jiang01.github.io/frameleaf/?lang=en&demo=aurora&mode=split",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jasper-Jiang01/frameleaf.git"
+  },
+  "keywords": [
+    "visual-editor",
+    "tailwind",
+    "tailwindcss",
+    "react",
+    "vue",
+    "minimal-diff",
+    "cursor",
+    "claude-code",
+    "codex",
+    "mcp",
+    "vite-plugin",
+    "design-engineering",
+    "inspector"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "bin": {
     "frameleaf": "./bin/frameleaf.mjs"
+  },
+  "exports": {
+    ".": "./scripts/vite-plugin.mjs",
+    "./vite": "./scripts/vite-plugin.mjs"
   },
   "files": [
     "dist",
     "bin",
     "scripts/bridge.mjs",
+    "scripts/overlay-client.js",
+    "scripts/mcp.mjs",
+    "scripts/vite-plugin.mjs",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md"
   ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "prepack": "npm run build",
     "preview": "vite preview",
     "test": "playwright test",
     "format": "prettier --write src tests bin scripts *.ts index.html",
     "vue:deps": "node scripts/vue-deps.mjs",
-    "bridge": "node scripts/bridge.mjs"
+    "bridge": "node scripts/bridge.mjs",
+    "mcp": "node scripts/mcp.mjs"
   },
-  "dependencies": {
+  "dependencies": {},
+  "devDependencies": {
     "@codemirror/commands": "6.11.2",
     "@codemirror/lang-css": "6.3.1",
     "@codemirror/lang-html": "6.4.12",
@@ -38,6 +72,12 @@
     "@open-pencil/core": "0.18.0",
     "@open-pencil/scene-graph": "0.18.0",
     "@open-pencil/vue": "0.18.0",
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-vue": "6.1.2",
     "@vue/compiler-sfc": "3.5.48",
     "codemirror": "6.0.2",
     "diff": "9.0.0",
@@ -47,22 +87,14 @@
     "parse5": "8.1.1",
     "pinia": "3.0.4",
     "postcss": "8.5.35",
+    "prettier": "3.10.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sucrase": "3.35.1",
-    "vue": "3.5.48",
-    "vue-router": "4.6.5"
-  },
-  "devDependencies": {
-    "@playwright/test": "1.66.1",
-    "@types/node": "26.6.12",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "@vitejs/plugin-vue": "6.1.2",
-    "prettier": "3.10.3",
     "typescript": "6.0.3",
     "vite": "8.4.4",
+    "vue": "3.5.48",
+    "vue-router": "4.6.5",
     "vue-tsc": "3.4.3"
   }
 }

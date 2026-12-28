@@ -59,7 +59,6 @@ import { download, localDraft, parse, serialize } from './files'
 import { isCode, type Project } from './web/project'
 import { pickLocalDir, readDirectoryHandle, supportsLocalDir } from './web/localDir'
 import { EditorProvider, useDesignTick } from './features/design/EditorContext'
-import { OpenPencilBridge } from './features/design/OpenPencilBridge'
 import { Inspector } from './features/design/Inspector'
 import { Review } from './features/design/Review'
 import { CodePanel } from './features/design/CodePanel'
@@ -67,6 +66,9 @@ import { useProject, type ProjectAction } from './features/studio/useProject'
 import type { StudioHandle } from './features/studio/Studio'
 
 const Studio = lazy(() => import('./features/studio/Studio').then((m) => ({ default: m.Studio })))
+const OpenPencilBridge = lazy(() =>
+  import('./features/design/OpenPencilBridge').then((m) => ({ default: m.OpenPencilBridge }))
+)
 
 const tools = [
   ['SELECT', MousePointer2, '选择', 'V'],
@@ -148,9 +150,19 @@ function AppShell({ ed }: { ed: Editor }) {
   const [search, setSearch] = useState(false)
   const [query, setQuery] = useState('')
   const [folded, setFolded] = useState<Set<string>>(() => new Set())
+  const [isDirectWebBoot] = useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('design') === '1') return false
+    if (params.get('bridge') && params.get('token')) return true
+    if (params.get('demo')) return true
+    if (window.location.hostname.endsWith('.github.io')) return true
+    return false
+  })
+  const [bootingWeb, setBootingWeb] = useState(() => isDirectWebBoot)
+  const [designMounted, setDesignMounted] = useState(() => !isDirectWebBoot)
   const [title, setTitle] = useState('未命名')
   const [status, setStatus] = useState('准备中')
-  const [busy, setBusy] = useState('正在加载画布…')
+  const [busy, setBusy] = useState(() => (isDirectWebBoot ? '' : '正在加载画布…'))
   const [fatal, setFatal] = useState('')
   const [help, setHelp] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -190,7 +202,10 @@ function AppShell({ ed }: { ed: Editor }) {
     if (rawUrl && rawToken) {
       try {
         const parsed = new URL(rawUrl)
-        if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) return
+        if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) {
+          setBootingWeb(false)
+          return
+        }
         params.delete('bridge')
         params.delete('token')
         const clean =
@@ -200,18 +215,37 @@ function AppShell({ ed }: { ed: Editor }) {
         window.history.replaceState(null, '', clean)
         setBridgeUrl(parsed.origin)
         setBridgeToken(rawToken)
-        void open('visual', { bridge: { url: parsed.origin, token: rawToken } })
+        const bridgeMode = params.get('mode') === 'split' ? 'split' : 'visual'
+        void open(bridgeMode, { bridge: { url: parsed.origin, token: rawToken } }).finally(() =>
+          setBootingWeb(false)
+        )
       } catch {
-        // Ignore malformed bridge query parameters
+        setBootingWeb(false)
       }
       return
     }
     const demo = params.get('demo')?.toLowerCase()
     const targetMode = params.get('mode') === 'split' ? 'split' : 'visual'
-    if (demo === 'aurora' || demo === 'example') void open(targetMode, 'example')
-    else if (demo === 'vue') void open(targetMode, 'vue')
-    else if (demo === 'react') void open(targetMode, 'react')
+    if (demo === 'aurora' || demo === 'example') {
+      void open(targetMode, 'example').finally(() => setBootingWeb(false))
+    } else if (demo === 'vue') {
+      void open(targetMode, 'vue').finally(() => setBootingWeb(false))
+    } else if (demo === 'react') {
+      void open(targetMode, 'react').finally(() => setBootingWeb(false))
+    } else if (window.location.hostname.endsWith('.github.io') && params.get('design') !== '1') {
+      const ghMode = params.get('mode') === 'visual' ? 'visual' : 'split'
+      void open(ghMode, 'example').finally(() => setBootingWeb(false))
+    } else {
+      setBootingWeb(false)
+    }
   }, [open])
+
+  useEffect(() => {
+    if (((!web && !bootingWeb) || reviewing) && !designMounted) {
+      setBusy(locale === 'en' ? 'Loading vector canvas…' : '正在加载画布…')
+      setDesignMounted(true)
+    }
+  }, [bootingWeb, designMounted, locale, reviewing, web])
 
   useEffect(() => {
     const compact = window.matchMedia('(max-width: 700px)')
@@ -1053,11 +1087,22 @@ function AppShell({ ed }: { ed: Editor }) {
         )}
 
         <div className="stage">
-          <OpenPencilBridge
-            editor={ed}
-            onReady={() => void ready()}
-            onFailed={() => setFatal('无法初始化画布，请启用 WebGL 后刷新')}
-          />
+          {designMounted && (
+            <Suspense fallback={null}>
+              <OpenPencilBridge
+                editor={ed}
+                onReady={() => void ready()}
+                onFailed={() =>
+                  setFatal(
+                    t(
+                      '无法初始化画布，请启用 WebGL 后刷新',
+                      'Failed to initialize WebGL canvas. Please enable WebGL and reload.'
+                    )
+                  )
+                }
+              />
+            </Suspense>
+          )}
           {!web && !hubOpen && rows.length === 0 && !busy && state.activeTool === 'SELECT' && (
             <div className="emptyWelcome" aria-label={t('快速开始', 'Quick start')}>
               <div className="welcomeCard">
@@ -1170,7 +1215,9 @@ function AppShell({ ed }: { ed: Editor }) {
             minWidth: 0
           }}
         >
-          <Suspense fallback={<div className="overlay">正在加载编辑器…</div>}>
+          <Suspense
+            fallback={<div className="overlay">{t('正在加载编辑器…', 'Loading Studio…')}</div>}
+          >
             <Studio
               key={version}
               ref={studioRef}
@@ -1221,12 +1268,12 @@ function AppShell({ ed }: { ed: Editor }) {
 
       {dragging && (
         <div className="overlay drop" onDragLeave={() => setDragging(false)}>
-          松开以导入设计或网页文件
+          {t('松开以导入设计或网页文件', 'Drop to import design or web files')}
         </div>
       )}
 
       {(busy || fatal || loading) && (
-        <div className="overlay">{fatal || busy || '正在准备网页…'}</div>
+        <div className="overlay">{fatal || busy || t('正在准备网页…', 'Preparing project…')}</div>
       )}
 
       {help && (

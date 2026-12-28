@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check } from 'lucide-react'
+import { Check, Copy } from 'lucide-react'
 import type { BridgePickedElement } from '../../web/bridgeClient'
 import { tokensForProperty, type DesignTokens } from '../../web/designTokens'
 import { groups, propertyLabel } from '../../web/inspectorGroups'
@@ -145,7 +145,8 @@ export function BridgeInspector({
   onEditStyle,
   onPreviewStyle,
   onApplyToken,
-  onOpenChanges
+  onOpenChanges,
+  onQuickCopyAi
 }: {
   impact: string[]
   picked: BridgePickedElement
@@ -158,6 +159,7 @@ export function BridgeInspector({
   onPreviewStyle: (prop: Property, value: string) => void
   onApplyToken: (prop: Property, ref: string) => void
   onOpenChanges: () => void
+  onQuickCopyAi?: () => void
 }) {
   const { locale, t } = useI18n()
   const [focusProp, setFocusProp] = useState<Property>('border-radius')
@@ -199,6 +201,12 @@ export function BridgeInspector({
           {t('定位源码：', 'Locate source: ')}
           {matchedFile}
           {picked.sourceLine ? `:${picked.sourceLine}` : ''}
+        </button>
+      )}
+      {onQuickCopyAi && (
+        <button className="outline bridgeLocate" onClick={onQuickCopyAi}>
+          <Copy />
+          {t('一键复制给 Cursor / Claude Code', 'Copy Context for Cursor / Claude Code')}
         </button>
       )}
 

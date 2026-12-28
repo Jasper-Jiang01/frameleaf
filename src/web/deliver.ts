@@ -174,14 +174,16 @@ export function createUnifiedPatch(project: Project, selectedTexts: Map<string, 
   return chunks.join('\n')
 }
 
-// Generate a concise Chinese delivery summary strictly matching the selected patch files.
+// Generate a concise delivery summary strictly matching the selected patch files.
 export function createDeliverySummary(
   project: Project,
   past: readonly Edit[],
-  excluded: ReadonlySet<number>
+  excluded: ReadonlySet<number>,
+  locale: 'zh' | 'en' = 'zh'
 ): string {
+  const en = locale === 'en'
   const selective = buildSelectiveTexts(project, past, excluded)
-  const lines: string[] = ['# Frameleaf 视觉修改摘要', '']
+  const lines: string[] = [en ? '# Frameleaf Visual Edit Summary' : '# Frameleaf 视觉修改摘要', '']
   const byFile = new Map<string, Edit[]>()
   past.forEach((edit, index) => {
     if (excluded.has(index)) return
@@ -196,15 +198,17 @@ export function createDeliverySummary(
     if (steps?.length) {
       for (const s of steps) {
         if (s.note) {
+          const empty = en ? 'empty' : '空'
+          const sep = en ? ': ' : '：'
           lines.push(
-            `- ${s.note.target} · ${s.note.label}：\`${s.note.before || '空'}\` → \`${s.note.after || '空'}\``
+            `- ${s.note.target} · ${s.note.label}${sep}\`${s.note.before || empty}\` → \`${s.note.after || empty}\``
           )
         } else {
-          lines.push('- 手动源码调整')
+          lines.push(en ? '- Manual source edit' : '- 手动源码调整')
         }
       }
     } else {
-      lines.push('- 包含已保存草稿的源码变更')
+      lines.push(en ? '- Includes saved draft source changes' : '- 包含已保存草稿的源码变更')
     }
     lines.push('')
   }

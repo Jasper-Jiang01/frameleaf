@@ -313,10 +313,7 @@ export function deleteElement(
   const removed = text.slice(0, start) + text.slice(end)
 
   if (path && /\.vue$/i.test(path)) {
-    return removed.replace(
-      /(<template(?:\s[^>]*)?>)\s*(<\/template>)/i,
-      '$1\n  <!-- empty -->\n$2'
-    )
+    return removed.replace(/(<template(?:\s[^>]*)?>)\s*(<\/template>)/i, '$1\n  <!-- empty -->\n$2')
   }
   return removed
 }

@@ -16,8 +16,25 @@ const layerKinds: Record<string, string> = {
   div: '容器',
   span: '文字'
 }
+const layerKindsEn: Record<string, string> = {
+  main: 'main',
+  nav: 'nav',
+  header: 'header',
+  footer: 'footer',
+  section: 'section',
+  article: 'article',
+  img: 'image',
+  button: 'button',
+  a: 'link',
+  ul: 'list',
+  li: 'item',
+  div: 'div',
+  span: 'span'
+}
 export function layerTitle(item: Layer) {
-  return item.caption || (item.name !== item.tag ? item.name : layerKinds[item.tag] || item.name)
+  const isEn = typeof document !== 'undefined' && document.documentElement.lang === 'en'
+  const kinds = isEn ? layerKindsEn : layerKinds
+  return item.caption || (item.name !== item.tag ? item.name : kinds[item.tag] || item.name)
 }
 
 export interface Row {

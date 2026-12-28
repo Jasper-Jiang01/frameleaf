@@ -191,7 +191,8 @@ npm run vue:deps -- /path/to/my-project @lucide/vue
 | v0.7 | 双断点快速复核、按项勾选交付、标准 `git apply` 统一 Diff 补丁与中文摘要 | 已完成 |
 | v0.8 | AI 协同上下文交接与多状态验收清单 | 已完成 |
 | v0.9 | 同步新版工程行级三方合并、冲突对比与基线推进 | 已完成 |
-| v1.0 | 明确支持矩阵、全量端到端回归验证与稳定收口 | 当前版本 |
+| v1.0 | 明确支持矩阵、全量端到端回归验证与稳定收口 | 已完成 |
+| v1.1 | 0 依赖 `npx frameleaf` CLI、原地悬浮微调胶囊（`Alt+Click`）、`frameleaf/vite` 插件、内置 `--mcp` 服务与双语 AI 协同 | 当前版本 |
 
 ## 参与开发
 
@@ -220,4 +221,4 @@ npm test
 
 欢迎提交 [Issue](https://github.com/Jasper-Jiang01/frameleaf/issues) 或 Pull Request。报告还原问题时，请附上浏览器版本、视口尺寸、最小可复现文件和预期截图，先移除敏感内容。修改导入、导出或编辑行为时，建议一起补上对应的浏览器用例。
 
-[AGPL-3.0 License](../LICENSE) · [品牌与商标声明](../TRADEMARKS.md) © Frameleaf contributors。第三方依赖与字体遵循各自的许可证。
+[MIT License](../LICENSE) · [品牌说明](../TRADEMARKS.md) © Jasper Jiang and Frameleaf contributors。第三方依赖与字体遵循各自的许可证。

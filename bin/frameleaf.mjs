@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Frameleaf CLI — launch local bridge + Frameleaf Studio UI in one command.
+// Frameleaf CLI — zero-dependency visual inspector, minimal-diff Studio & MCP server.
 // Usage:
-//   npx frameleaf [project-dir] [--url http://localhost:5174] [--port 5390] [--ui-port 5389] [--no-detect] [--no-open]
+//   npx frameleaf [project-dir] [--url http://localhost:5173] [--hud] [--mcp]
 
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
@@ -15,18 +15,31 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const pkgRoot = resolve(__dirname, '..')
 const distDir = resolve(pkgRoot, 'dist')
 const bridgeScript = resolve(pkgRoot, 'scripts', 'bridge.mjs')
+const mcpScript = resolve(pkgRoot, 'scripts', 'mcp.mjs')
 
 const args = process.argv.slice(2)
+
+// Delegate directly to zero-dependency stdio MCP server when `--mcp` is passed.
+if (args.includes('--mcp') || args[0] === 'mcp') {
+  const mcpArgs = args.filter((a, i) => !(i === 0 && a === 'mcp'))
+  const child = spawn(process.execPath, [mcpScript, ...mcpArgs], { stdio: 'inherit' })
+  child.on('exit', (code) => process.exit(code ?? 0))
+  await new Promise(() => {})
+}
+
 if (args.includes('-h') || args.includes('--help')) {
-  console.log(`Frameleaf — Visual workbench for existing web projects
+  console.log(`Frameleaf — Visually tweak your live React, Vue & Tailwind app with minimal diffs
 
 Usage:
-  frameleaf [project-dir] [options]
+  npx frameleaf [project-dir] [options]
 
 Options:
-  --url <dev-server-url>  Proxy a running local dev server (e.g. http://localhost:5174)
+  --url <dev-server-url>  Connect to a specific local dev server (auto-detected by default)
+  --hud                   Open your live app directly with the In-Page Floating HUD
+  --mcp                   Run as an MCP server (stdio) for Claude Code, Cursor, or Antigravity
   --port <number>         Local bridge port (default: 5390)
-  --ui-port <number>      Local Studio UI port when serving dist/ (default: 5389)
+  --ui-port <number>      Local Studio UI port (default: 5389)
+  --lang <en|zh>          Force UI language (auto-detected from system locale by default)
   --no-detect             Do not auto-probe common local dev server ports
   --no-open               Do not automatically open the browser
   -v, --version           Print version
@@ -45,7 +58,20 @@ function readFlag(name, fallback) {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback
 }
 
-const flagValues = new Set(['--url', '--port', '--ui-port'])
+function detectCliLang() {
+  const explicit = readFlag('--lang', '').toLowerCase()
+  if (explicit === 'en' || explicit === 'zh') return explicit
+  const envLocale = (
+    process.env.LC_ALL ||
+    process.env.LC_MESSAGES ||
+    process.env.LANG ||
+    Intl.DateTimeFormat().resolvedOptions().locale ||
+    ''
+  ).toLowerCase()
+  return envLocale.startsWith('zh') ? 'zh' : 'en'
+}
+
+const flagValues = new Set(['--url', '--port', '--ui-port', '--lang'])
 let dirArg = '.'
 for (let i = 0; i < args.length; i++) {
   if (flagValues.has(args[i])) {
@@ -62,12 +88,16 @@ const projectDir = resolve(dirArg)
 const bridgePort = Number(readFlag('--port', process.env.PORT || '5390'))
 const uiPort = Number(readFlag('--ui-port', '5389'))
 let targetUrl = readFlag('--url', '')
+const hudOnly = args.includes('--hud')
 const noDetect = args.includes('--no-detect')
 const noOpen = args.includes('--no-open')
+const lang = detectCliLang()
 const token = process.env.FRAMELEAF_BRIDGE_TOKEN || randomBytes(16).toString('hex')
 
 async function detectDevServer(excludePorts) {
-  const candidates = [5173, 5174, 3000, 4173, 3001, 8080, 8000].filter((p) => !excludePorts.has(p))
+  const candidates = [5173, 5174, 3000, 4173, 3001, 8080, 8000, 4321].filter(
+    (p) => !excludePorts.has(p)
+  )
   const checks = await Promise.all(
     candidates.map(async (p) => {
       const origin = `http://localhost:${p}`
@@ -91,20 +121,37 @@ if (!targetUrl && !noDetect) {
   const detected = await detectDevServer(new Set([bridgePort, uiPort]))
   if (detected) {
     targetUrl = detected
-    console.log(`Auto-detected local dev server: ${detected}`)
+    console.log(`✓ Auto-detected running dev server: ${detected}`)
   } else {
     console.log(
-      'No running local dev server detected; starting folder bridge only. Pass --url http://localhost:<port> if needed.'
+      'ℹ No running local dev server detected; starting local folder bridge. (Pass --url http://localhost:<port> if your app runs on a custom port.)'
     )
   }
 }
+
+const hasStudioDist = existsSync(resolve(distDir, 'index.html'))
+const bridgeUrl = `http://127.0.0.1:${bridgePort}`
+const studioLaunchUrl = hasStudioDist
+  ? `http://127.0.0.1:${uiPort}/?lang=${lang}&bridge=${encodeURIComponent(bridgeUrl)}&token=${encodeURIComponent(token)}`
+  : ''
 
 const bridgeArgs = [bridgeScript, projectDir, '--port', String(bridgePort)]
 if (targetUrl) bridgeArgs.push('--url', targetUrl)
 
 const bridgeProc = spawn(process.execPath, bridgeArgs, {
-  stdio: 'inherit',
-  env: { ...process.env, FRAMELEAF_BRIDGE_TOKEN: token }
+  stdio: ['ignore', 'pipe', 'inherit'],
+  env: {
+    ...process.env,
+    FRAMELEAF_BRIDGE_TOKEN: token,
+    ...(studioLaunchUrl ? { FRAMELEAF_STUDIO_URL: studioLaunchUrl } : {})
+  }
+})
+
+bridgeProc.stdout.on('data', (chunk) => {
+  const text = String(chunk).trim()
+  if (!text.startsWith('{"ready":true')) {
+    console.log(text)
+  }
 })
 
 const mimeTypes = {
@@ -124,7 +171,6 @@ const mimeTypes = {
 }
 
 let uiServer = null
-const bridgeUrl = `http://127.0.0.1:${bridgePort}`
 
 function openBrowser(url) {
   const cmd =
@@ -138,7 +184,7 @@ function openBrowser(url) {
   }
 }
 
-if (existsSync(resolve(distDir, 'index.html'))) {
+if (hasStudioDist) {
   uiServer = createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${uiPort}`)
@@ -166,14 +212,24 @@ if (existsSync(resolve(distDir, 'index.html'))) {
   })
 
   uiServer.listen(uiPort, '127.0.0.1', () => {
-    const launchUrl = `http://127.0.0.1:${uiPort}/?bridge=${encodeURIComponent(bridgeUrl)}&token=${encodeURIComponent(token)}`
-    console.log(`\nFrameleaf Studio UI: http://127.0.0.1:${uiPort}`)
-    console.log(`Auto-connect URL:    ${launchUrl}\n`)
-    if (!noOpen) openBrowser(launchUrl)
+    const hudUrl = targetUrl ? `${bridgeUrl}/` : ''
+    console.log('\n🍃 Frameleaf is ready!')
+    if (hudUrl) {
+      console.log(`  ➜ In-Page Floating HUD:  ${hudUrl}`)
+    }
+    console.log(`  ➜ Full Visual Studio:    ${studioLaunchUrl}`)
+    console.log(`  ➜ MCP for Cursor/Claude: npx frameleaf --mcp\n`)
+    if (!noOpen) {
+      openBrowser(hudOnly && hudUrl ? hudUrl : studioLaunchUrl)
+    }
   })
+} else if (targetUrl) {
+  console.log(`\n🍃 Frameleaf In-Page Floating HUD: ${bridgeUrl}/`)
+  console.log(`   (Tip: run \`npm run build\` to also enable Full Visual Studio)\n`)
+  if (!noOpen) openBrowser(`${bridgeUrl}/`)
 } else {
   console.log(
-    `\nNote: dist/ not found. Run \`npm run build\` first or open your running Frameleaf dev server and connect to ${bridgeUrl}\n`
+    `\nNote: dist/ not found. Run \`npm run build\` first or connect a running Frameleaf Studio to ${bridgeUrl}\n`
   )
 }
 

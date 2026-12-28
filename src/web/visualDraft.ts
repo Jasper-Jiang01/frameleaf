@@ -378,7 +378,10 @@ export function compileDraftActionsWithGate(
       !isLocal(field, scope) && field.block ? field.block.path : (layer.path ?? project.entry)
     try {
       const patch = stylePatch(project, layer, prop, value, field, scope)
-      if (latest?.kind === 'style' && latest.edits.some((e) => e.field === field && e.prop === prop))
+      if (
+        latest?.kind === 'style' &&
+        latest.edits.some((e) => e.field === field && e.prop === prop)
+      )
         latestPath = patch.path
       pushOp(patch.path, {
         type: 'style',

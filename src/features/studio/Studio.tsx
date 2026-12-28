@@ -215,7 +215,7 @@ export const Studio = forwardRef<
   },
   ref
 ) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const bridge = project.bridge
   const liveBridge = Boolean(bridge?.targetUrl)
   const app = liveBridge ? undefined : (project.vue ?? project.react)
@@ -381,11 +381,19 @@ export const Studio = forwardRef<
   const [aiOpen, setAiOpen] = useState(false)
   const [aiGoal, setAiGoal] = useState('')
   const [newCheckText, setNewCheckText] = useState('')
-  const [checks, setChecks] = useState<CheckItem[]>([
-    { id: 'empty', label: '空状态 / 初始状态显示正常', done: false },
-    { id: 'interact', label: '交互操作后状态与文案更新正确', done: false },
-    { id: 'mobile', label: '手机端（390px）布局无溢出', done: false }
-  ])
+  const [checks, setChecks] = useState<CheckItem[]>(() =>
+    locale === 'en'
+      ? [
+          { id: 'empty', label: 'Empty / initial state renders cleanly', done: false },
+          { id: 'interact', label: 'Interaction updates state and copy accurately', done: false },
+          { id: 'mobile', label: 'Mobile (390px) layout has zero overflow', done: false }
+        ]
+      : [
+          { id: 'empty', label: '空状态 / 初始状态显示正常', done: false },
+          { id: 'interact', label: '交互操作后状态与文案更新正确', done: false },
+          { id: 'mobile', label: '手机端（390px）布局无溢出', done: false }
+        ]
+  )
   const [syncState, setSyncState] = useState<(SyncState & { incoming: Project }) | undefined>()
 
   const [opened, setOpened] = useState<Set<string>>(() => new Set([project.active]))
@@ -1041,7 +1049,13 @@ export const Studio = forwardRef<
         const overlaps = r.left < mRight && r.right > mLeft && r.top < mBottom && r.bottom > mTop
         if (!overlaps) continue
         // Skip any container that completely wraps the marquee box.
-        if (row.branch && r.left <= mLeft && r.right >= mRight && r.top <= mTop && r.bottom >= mBottom) {
+        if (
+          row.branch &&
+          r.left <= mLeft &&
+          r.right >= mRight &&
+          r.top <= mTop &&
+          r.bottom >= mBottom
+        ) {
           continue
         }
         const enclosed =
@@ -1795,12 +1809,20 @@ export const Studio = forwardRef<
     for (const { id, x, y } of nestedScrollRef.current) node(id)?.scrollTo(x, y)
     nestedScrollRef.current = []
     doc.addEventListener('keydown', (e) => shortcutRef.current(e), true)
-    doc.addEventListener('keydown', (e) => {
-      if (e.key === 'Alt') setAltHeld(true)
-    }, true)
-    doc.addEventListener('keyup', (e) => {
-      if (e.key === 'Alt') setAltHeld(false)
-    }, true)
+    doc.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'Alt') setAltHeld(true)
+      },
+      true
+    )
+    doc.addEventListener(
+      'keyup',
+      (e) => {
+        if (e.key === 'Alt') setAltHeld(false)
+      },
+      true
+    )
     doc.addEventListener('keydown', (e) => spaceKeyRef.current(e, true), true)
     doc.addEventListener('keyup', (e) => spaceKeyRef.current(e, false), true)
     doc.addEventListener('wheel', (e) => wheelZoomRef.current(e), { passive: false })
@@ -2594,9 +2616,9 @@ export const Studio = forwardRef<
   async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text)
-      onNotice('已复制')
+      onNotice(t('已复制', 'Copied to clipboard'))
     } catch {
-      onNotice('剪贴板不可用')
+      onNotice(t('剪贴板不可用', 'Clipboard unavailable'))
     }
   }
 
@@ -2677,7 +2699,7 @@ export const Studio = forwardRef<
   }
 
   function copySummary() {
-    void copy(createDeliverySummary(project, past, excludedEdits))
+    void copy(createDeliverySummary(project, past, excludedEdits, locale))
   }
 
   // Rebuild previews from active edits, so undo, redo, selective delivery and apply all
@@ -2774,6 +2796,22 @@ export const Studio = forwardRef<
           project.active = matched.path
           setOpened((prev) => new Set(prev).add(matched.path))
         }
+        // Sync picked element to local bridge `/selection` so `npx frameleaf --mcp` stays live.
+        void fetch(bridge.url + '/selection', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Frameleaf-Token': bridge.token
+          },
+          body: JSON.stringify({
+            route: typeof e.data.route === 'string' ? e.data.route : routeRef.current,
+            element: {
+              ...el,
+              sourceFile: (matched ? matched.path : '') || el.sourceFile || ''
+            },
+            tweaks: []
+          })
+        }).catch(() => {})
       }
     }
     window.addEventListener('message', onMsg)
@@ -2843,18 +2881,50 @@ export const Studio = forwardRef<
         }))
     : []
 
-  const aiPrompt = aiOpen
-    ? buildAiPrompt({
+  const stagedEditsSummary = useMemo(
+    () =>
+      past
+        .filter((e) => e.note)
+        .map(
+          (e) =>
+            `\`${e.path}\` (${e.note!.target} · **${e.note!.label}**): \`${e.note!.before || 'default'}\` → \`${e.note!.after}\``
+        ),
+    [past, localTick]
+  )
+
+  const buildCurrentAiPrompt = useCallback(
+    () =>
+      buildAiPrompt({
         project,
         layer,
+        bridgePicked,
+        bridgeMatchedFile,
         componentPath: componentTrail.map((r) => r.title),
         fields,
         route,
         goal: aiGoal,
         checks,
-        deferred: deferredIntents
-      })
-    : ''
+        deferred: deferredIntents,
+        stagedEdits: stagedEditsSummary,
+        locale
+      }),
+    [
+      aiGoal,
+      bridgeMatchedFile,
+      bridgePicked,
+      checks,
+      componentTrail,
+      deferredIntents,
+      fields,
+      layer,
+      locale,
+      project,
+      route,
+      stagedEditsSummary
+    ]
+  )
+
+  const aiPrompt = aiOpen ? buildCurrentAiPrompt() : ''
 
   function addCheck() {
     const label = newCheckText.trim()
@@ -2863,9 +2933,14 @@ export const Studio = forwardRef<
     setNewCheckText('')
   }
 
-  async function copyAiPrompt() {
-    await copy(aiPrompt)
-    onNotice('已复制结构化上下文，可粘贴给 Codex 或编程助手')
+  async function copyAiPrompt(directText?: string) {
+    await copy(directText ?? aiPrompt)
+    onNotice(
+      t(
+        '已复制结构化上下文，可粘贴给 Cursor / Claude Code / Codex',
+        'Copied structured context — paste directly into Cursor, Claude Code, or Codex'
+      )
+    )
   }
 
   async function loadSyncFiles(event: ChangeEvent<HTMLInputElement>) {
@@ -3316,7 +3391,9 @@ export const Studio = forwardRef<
                     if (trusted) previewApp()
                   }}
                 >
-                  <option value="">应用 · {app.main || project.entry}</option>
+                  <option value="">
+                    {t('应用', 'App')} · {app.main || project.entry}
+                  </option>
                   {components.map((file) => (
                     <option key={file.path} value={file.path}>
                       {file.path}
@@ -3559,86 +3636,93 @@ export const Studio = forwardRef<
                   {(inspecting && ready ? peerBounds : []).map((peer, idx) => (
                     <div className="peerMark" key={idx} style={rectStyle(peer)} />
                   ))}
-                  {selectedIds.size > 1 && inspecting && ready && multiBounds.length > 0 && (() => {
-                    const left = Math.min(...multiBounds.map((b) => b.left))
-                    const top = Math.min(...multiBounds.map((b) => b.top))
-                    const right = Math.max(...multiBounds.map((b) => b.left + b.width))
-                    const bottom = Math.max(...multiBounds.map((b) => b.top + b.height))
-                    const union = { left, top, width: right - left, height: bottom - top }
-                    return (
-                      <>
-                        {multiBounds.map((b) => (
-                          <div className="multiMark" key={b.id} style={rectStyle(b)} />
-                        ))}
-                        <div className="groupMark" ref={groupMarkElRef} style={rectStyle(union)}>
-                          <span
-                            ref={sizeBadgeRef}
-                            className={
-                              'sizeBadge' +
-                              ((union.top + union.height) * zoom + 23 > project.height * zoom
-                                ? ' inside'
-                                : '')
-                            }
-                          >
-                            {dragDelta
-                              ? `${dragDelta.dx >= 0 ? '+' : ''}${dragDelta.dx}, ${dragDelta.dy >= 0 ? '+' : ''}${dragDelta.dy}`
-                              : t(`已选 ${selectedIds.size} 个图层`, `${selectedIds.size} selected`)}
-                          </span>
-                        </div>
-                      </>
-                    )
-                  })()}
+                  {selectedIds.size > 1 &&
+                    inspecting &&
+                    ready &&
+                    multiBounds.length > 0 &&
+                    (() => {
+                      const left = Math.min(...multiBounds.map((b) => b.left))
+                      const top = Math.min(...multiBounds.map((b) => b.top))
+                      const right = Math.max(...multiBounds.map((b) => b.left + b.width))
+                      const bottom = Math.max(...multiBounds.map((b) => b.top + b.height))
+                      const union = { left, top, width: right - left, height: bottom - top }
+                      return (
+                        <>
+                          {multiBounds.map((b) => (
+                            <div className="multiMark" key={b.id} style={rectStyle(b)} />
+                          ))}
+                          <div className="groupMark" ref={groupMarkElRef} style={rectStyle(union)}>
+                            <span
+                              ref={sizeBadgeRef}
+                              className={
+                                'sizeBadge' +
+                                ((union.top + union.height) * zoom + 23 > project.height * zoom
+                                  ? ' inside'
+                                  : '')
+                              }
+                            >
+                              {dragDelta
+                                ? `${dragDelta.dx >= 0 ? '+' : ''}${dragDelta.dx}, ${dragDelta.dy >= 0 ? '+' : ''}${dragDelta.dy}`
+                                : t(
+                                    `已选 ${selectedIds.size} 个图层`,
+                                    `${selectedIds.size} selected`
+                                  )}
+                            </span>
+                          </div>
+                        </>
+                      )
+                    })()}
                   {selectedIds.size <= 1 &&
                     bounds &&
                     inspecting &&
                     ready &&
                     bounds.width > 0 &&
                     bounds.height > 0 && (
-                    <div className="mark" ref={markElRef} style={outline}>
-                      <span
-                        className="resizeHandle e"
-                        data-handle="e"
-                        title="拖动调整宽度"
-                        onPointerDown={(e) => startResize('e', e)}
-                        onPointerMove={moveResize}
-                        onPointerUp={endResize}
-                        onLostPointerCapture={endResize}
-                      />
-                      <span
-                        className="resizeHandle s"
-                        data-handle="s"
-                        title="拖动调整高度"
-                        onPointerDown={(e) => startResize('s', e)}
-                        onPointerMove={moveResize}
-                        onPointerUp={endResize}
-                        onLostPointerCapture={endResize}
-                      />
-                      <span
-                        className="resizeHandle se"
-                        data-handle="se"
-                        title="拖动调整宽高"
-                        onPointerDown={(e) => startResize('se', e)}
-                        onPointerMove={moveResize}
-                        onPointerUp={endResize}
-                        onLostPointerCapture={endResize}
-                      />
-                      {(visual || dragDelta) && (bounds.width * zoom > 68 || dragDelta) && (
+                      <div className="mark" ref={markElRef} style={outline}>
                         <span
-                          ref={sizeBadgeRef}
-                          className={
-                            'sizeBadge' +
-                            ((bounds.top + bounds.height) * zoom + 23 > project.height * zoom
-                              ? ' inside'
-                              : '')
-                          }
-                        >
-                          {dragDelta
-                            ? `${dragDelta.dx >= 0 ? '+' : ''}${dragDelta.dx}, ${dragDelta.dy >= 0 ? '+' : ''}${dragDelta.dy}`
-                            : `${Math.round(bounds.width)} × ${Math.round(bounds.height)}`}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                          className="resizeHandle e"
+                          data-handle="e"
+                          title="拖动调整宽度"
+                          onPointerDown={(e) => startResize('e', e)}
+                          onPointerMove={moveResize}
+                          onPointerUp={endResize}
+                          onLostPointerCapture={endResize}
+                        />
+                        <span
+                          className="resizeHandle s"
+                          data-handle="s"
+                          title="拖动调整高度"
+                          onPointerDown={(e) => startResize('s', e)}
+                          onPointerMove={moveResize}
+                          onPointerUp={endResize}
+                          onLostPointerCapture={endResize}
+                        />
+                        <span
+                          className="resizeHandle se"
+                          data-handle="se"
+                          title="拖动调整宽高"
+                          onPointerDown={(e) => startResize('se', e)}
+                          onPointerMove={moveResize}
+                          onPointerUp={endResize}
+                          onLostPointerCapture={endResize}
+                        />
+                        {(visual || dragDelta) && (bounds.width * zoom > 68 || dragDelta) && (
+                          <span
+                            ref={sizeBadgeRef}
+                            className={
+                              'sizeBadge' +
+                              ((bounds.top + bounds.height) * zoom + 23 > project.height * zoom
+                                ? ' inside'
+                                : '')
+                            }
+                          >
+                            {dragDelta
+                              ? `${dragDelta.dx >= 0 ? '+' : ''}${dragDelta.dx}, ${dragDelta.dy >= 0 ? '+' : ''}${dragDelta.dy}`
+                              : `${Math.round(bounds.width)} × ${Math.round(bounds.height)}`}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   {hovered &&
                     hoverBounds &&
                     hoverBounds.width > 0 &&
@@ -4172,12 +4256,18 @@ export const Studio = forwardRef<
                     }
                   }}
                   onOpenChanges={showChanges}
+                  onQuickCopyAi={() => void copyAiPrompt(buildCurrentAiPrompt())}
                 />
               ) : (
                 <div className="vueMessage">
                   <MousePointer2 />
-                  <strong>已连接本地 Dev Server</strong>
-                  <p>在左侧实时画布上点击任意元素，即可查看组件、计算样式并定位对应源码。</p>
+                  <strong>{t('已连接本地 Dev Server', 'Connected to Local Dev Server')}</strong>
+                  <p>
+                    {t(
+                      '在左侧实时画布上点击任意元素，即可查看组件、计算样式并定位对应源码。',
+                      'Click any element on the live canvas to inspect its component, styles, and exact source file.'
+                    )}
+                  </p>
                 </div>
               )
             ) : app && !inspecting && !problem ? (
@@ -4199,10 +4289,7 @@ export const Studio = forwardRef<
                         `${selectedIds.size} layers selected`
                       )}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => select(layer, false, '', false, false)}
-                    >
+                    <button type="button" onClick={() => select(layer, false, '', false, false)}>
                       {t('取消多选', 'Clear multi')}
                     </button>
                   </div>
@@ -4398,13 +4485,25 @@ export const Studio = forwardRef<
         {(!frame.missing.length || saved.startsWith('未保存')) && (
           <span>
             {saved.startsWith('网页') && <Check />}
-            {saved}
+            {locale === 'en'
+              ? saved === '网页已保存到本地'
+                ? 'Saved locally'
+                : saved === '保存中…'
+                  ? 'Saving…'
+                  : saved.startsWith('未保存')
+                    ? 'Unsaved — export ZIP'
+                    : saved
+              : saved}
           </span>
         )}
         <span className="entry">{app ? project.active : project.entry}</span>
         {!visual && (
           <>
-            <span>{position}</span>
+            <span>
+              {locale === 'en'
+                ? position.replace(/^行 (\d+) · 列 (\d+)$/, 'Ln $1 · Col $2')
+                : position}
+            </span>
             <span>{language(active.path)}</span>
           </>
         )}

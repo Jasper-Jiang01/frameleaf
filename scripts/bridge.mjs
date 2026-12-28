@@ -1,12 +1,19 @@
 // Frameleaf Local Dev Bridge
 // Exposes a strictly loopback-only HTTP bridge & dev-server proxy for real local
 // frontend projects so Frameleaf renders the target project's native Dev Server
-// (100% faithful private UI libs, Tailwind v4, plugins, APIs) and applies
-// verified minimal diffs directly to disk with instant HMR.
+// (100% faithful private UI libs, Tailwind v4, plugins, APIs), supports the In-Page
+// Floating HUD, syncs selection state to `--mcp`, and writes verified minimal diffs.
+
 import { createServer } from 'node:http'
-import { randomBytes } from 'node:crypto'
-import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, relative, resolve, sep } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const overlayClientPath = resolve(__dirname, 'overlay-client.js')
+const overlayScript = await readFile(overlayClientPath, 'utf8')
 
 const args = process.argv.slice(2)
 const flagValues = new Set(['--port', '--url'])
@@ -23,7 +30,7 @@ for (let i = 0; i < args.length; i++) {
 }
 if (!dirArg) {
   console.error(
-    '用法：npm run bridge -- <本地项目目录> [--port 5390] [--url http://localhost:5174]'
+    'Usage: npm run bridge -- <project-dir> [--port 5390] [--url http://localhost:5174]'
   )
   process.exit(1)
 }
@@ -48,9 +55,13 @@ if (rawTargetUrl) {
   targetOrigin = parsed.origin
 }
 const root = resolve(dirArg)
+const realRoot = await realpath(root).catch(() => root)
 const token = process.env.FRAMELEAF_BRIDGE_TOKEN || randomBytes(16).toString('hex')
+const studioUrl = process.env.FRAMELEAF_STUDIO_URL || ''
 
-const skipDir = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', 'vendor'])
+let latestSelection = null
+
+const skipDir = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', 'vendor', '.next'])
 const skipExt = /\.(pem|key|p12|pfx|jks|keystore|crt|cer|env|zip|tar|gz|7z|db|sqlite|log)$/i
 const textExt = /\.(vue|html?|css|[cm]?[jt]sx?|jsonc?|scss|sass|less|md|txt)$/i
 
@@ -123,270 +134,368 @@ function corsHeaders(origin) {
   }
 }
 
-// Lightweight overlay injected into proxied local dev HTML for visual picking & live style preview.
-const overlayScript = `(() => {
-  if (window.__flBridgeOverlay) return
-  window.__flBridgeOverlay = true
-  let mode = 'pick'
-  let selectedEl = null
-  let hoveredEl = null
-  const nodeMap = new Map()
-  const hoverBox = document.createElement('div')
-  const selectBox = document.createElement('div')
-  for (const [el, color, dashed] of [[hoverBox, '#14b8a6', true], [selectBox, '#7c3aed', false]]) {
-    el.setAttribute('data-fl-overlay', '1')
-    Object.assign(el.style, {
-      position: 'fixed', pointerEvents: 'none', zIndex: '2147483646',
-      border: (dashed ? '1.5px dashed ' : '2px solid ') + color,
-      borderRadius: '3px', display: 'none', boxSizing: 'border-box'
-    })
-    document.documentElement.appendChild(el)
-  }
-  function paint(box, el) {
-    if (!el || !el.isConnected || mode !== 'pick') { box.style.display = 'none'; return }
-    const r = el.getBoundingClientRect()
-    if (!r.width && !r.height) { box.style.display = 'none'; return }
-    Object.assign(box.style, {
-      display: 'block', left: r.left + 'px', top: r.top + 'px',
-      width: r.width + 'px', height: r.height + 'px'
-    })
-  }
-  function componentOf(el) {
-    for (let cur = el; cur; cur = cur.parentElement) {
-      const fk = Object.keys(cur).find(k => k.startsWith('__reactFiber$'))
-      if (fk) {
-        let f = cur[fk]
-        while (f) {
-          if (typeof f.type === 'function' && f.type.name) return f.type.name
-          f = f.return
-        }
-      }
-      if (cur.__vueParentComponent?.type?.__name) return cur.__vueParentComponent.type.__name
-    }
-    return ''
-  }
-  function sourceOf(el) {
-    for (let cur = el; cur; cur = cur.parentElement) {
-      const fk = Object.keys(cur).find(k => k.startsWith('__reactFiber$'))
-      if (fk) {
-        let f = cur[fk]
-        while (f) {
-          const dbg = f._debugSource || f._debugOwner?._debugSource
-          if (dbg && typeof dbg.fileName === 'string' && dbg.fileName) {
-            return { file: dbg.fileName, line: Number(dbg.lineNumber) || 0 }
-          }
-          f = f.return
-        }
-      }
-      let comp = cur.__vueParentComponent
-      while (comp) {
-        if (typeof comp.type?.__file === 'string' && comp.type.__file) {
-          return { file: comp.type.__file, line: 0 }
-        }
-        comp = comp.parent
-      }
-    }
-    return { file: '', line: 0 }
-  }
-  function describe(el) {
-    const r = el.getBoundingClientRect()
-    const cs = getComputedStyle(el)
-    const src = sourceOf(el)
-    const directText = [...el.childNodes].every(n => n.nodeType === 3) ? (el.textContent || '').trim() : ''
+// --- Zero-Dep Minimal Quick-Patch Engine for In-Page Floating HUD ---
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function lineOfOffset(text, offset) {
+  let line = 1
+  for (let i = 0; i < offset; i++) if (text.charCodeAt(i) === 10) line++
+  return line
+}
+
+const TW_RADIUS = {
+  '0px': 'rounded-none',
+  '2px': 'rounded-xs',
+  '4px': 'rounded-sm',
+  '6px': 'rounded-md',
+  '8px': 'rounded-lg',
+  '12px': 'rounded-xl',
+  '16px': 'rounded-2xl',
+  '24px': 'rounded-3xl',
+  '9999px': 'rounded-full'
+}
+
+const TW_PX_SCALE = {
+  '0px': '0',
+  '4px': '1',
+  '8px': '2',
+  '12px': '3',
+  '16px': '4',
+  '20px': '5',
+  '24px': '6',
+  '32px': '8',
+  '40px': '10',
+  '48px': '12'
+}
+
+const TW_FONT_SIZE = {
+  '12px': 'text-xs',
+  '14px': 'text-sm',
+  '16px': 'text-base',
+  '18px': 'text-lg',
+  '20px': 'text-xl',
+  '24px': 'text-2xl',
+  '30px': 'text-3xl',
+  '36px': 'text-4xl'
+}
+
+const TW_FONT_WEIGHT = {
+  300: 'font-light',
+  400: 'font-normal',
+  500: 'font-medium',
+  600: 'font-semibold',
+  700: 'font-bold'
+}
+
+function tailwindTokensFor(prop, rawValue) {
+  const val = String(rawValue || '').trim()
+  if (!val || /[;"'`{}]/.test(val)) return null
+  const bracketSafe = val.replace(/\s+/g, '_')
+
+  if (prop === 'border-radius') {
+    const token = TW_RADIUS[val] || `rounded-[${bracketSafe}]`
     return {
-      tag: el.tagName.toLowerCase(),
-      id: el.id || '',
-      className: typeof el.className === 'string' ? el.className : '',
-      text: directText,
-      component: componentOf(el),
-      sourceFile: src.file || '',
-      sourceLine: src.line || 0,
-      bounds: { left: r.left, top: r.top, width: r.width, height: r.height },
-      styles: {
-        width: cs.width,
-        height: cs.height,
-        padding: cs.padding,
-        margin: cs.margin,
-        borderRadius: cs.borderRadius,
-        backgroundColor: cs.backgroundColor,
-        color: cs.color,
-        fontSize: cs.fontSize,
-        fontWeight: cs.fontWeight,
-        lineHeight: cs.lineHeight,
-        letterSpacing: cs.letterSpacing,
-        textAlign: cs.textAlign,
-        display: cs.display,
-        position: cs.position,
-        flexDirection: cs.flexDirection,
-        justifyContent: cs.justifyContent,
-        alignItems: cs.alignItems,
-        gap: cs.gap,
-        opacity: cs.opacity,
-        border: cs.border,
-        boxShadow: cs.boxShadow,
-        gridTemplateColumns: cs.gridTemplateColumns
+      removeRe: /^rounded(?:-(?:none|xs|sm|md|lg|xl|2xl|3xl|full|\[[^\]]+\]))?$/,
+      add: [token]
+    }
+  }
+  if (prop === 'gap') {
+    const step = TW_PX_SCALE[val]
+    const token = step ? `gap-${step}` : `gap-[${bracketSafe}]`
+    return { removeRe: /^gap-(?:\d+(?:\.\d+)?|px|\[[^\]]+\])$/, add: [token] }
+  }
+  if (prop === 'padding' || prop === 'margin') {
+    const pfx = prop === 'padding' ? 'p' : 'm'
+    const parts = val.split(/\s+/)
+    const removeRe = new RegExp(`^${pfx}[xytrbl]?-(?:\\d+(?:\\.\\d+)?|px|auto|\\[[^\\]]+\\])$`)
+    if (parts.length === 1) {
+      const s = TW_PX_SCALE[parts[0]]
+      return { removeRe, add: [s ? `${pfx}-${s}` : `${pfx}-[${parts[0]}]`] }
+    }
+    if (parts.length === 2) {
+      const sy = TW_PX_SCALE[parts[0]]
+      const sx = TW_PX_SCALE[parts[1]]
+      return {
+        removeRe,
+        add: [
+          sy ? `${pfx}y-${sy}` : `${pfx}y-[${parts[0]}]`,
+          sx ? `${pfx}x-${sx}` : `${pfx}x-[${parts[1]}]`
+        ]
+      }
+    }
+    return { removeRe, add: [`${pfx}-[${bracketSafe}]`] }
+  }
+  if (prop === 'font-size') {
+    const token = TW_FONT_SIZE[val] || `text-[${bracketSafe}]`
+    return {
+      removeRe: /^text-(?:xs|sm|base|lg|xl|[2-9]xl|\[\d+[^\]]*\])$/,
+      add: [token]
+    }
+  }
+  if (prop === 'font-weight') {
+    const token = TW_FONT_WEIGHT[val] || `font-[${bracketSafe}]`
+    return {
+      removeRe:
+        /^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black|\[\d+\])$/,
+      add: [token]
+    }
+  }
+  if (prop === 'background-color') {
+    return {
+      removeRe: /^bg-(?!gradient|none|clip|origin|repeat|center|cover|contain)[a-z0-9[\]#.,%-]+$/i,
+      add: [`bg-[${bracketSafe}]`]
+    }
+  }
+  if (prop === 'color') {
+    return {
+      removeRe:
+        /^text-(?!(?:xs|sm|base|lg|xl|[2-9]xl|left|center|right|justify|wrap|nowrap|balance|pretty|\[\d+[^\]]*\])$)[a-z0-9[\]#.,%-]+$/i,
+      add: [`text-[${bracketSafe}]`]
+    }
+  }
+  return null
+}
+
+async function applyQuickPatch(element, tweaks, nextText) {
+  const list = await scanFiles(root)
+  const sources = []
+  for (const item of list) {
+    const full = safeTarget(item.path)
+    if (!full) continue
+    sources.push({ path: item.path, full, text: await readFile(full, 'utf8') })
+  }
+
+  let preferredPath = ''
+  if (element?.sourceFile) {
+    const norm = String(element.sourceFile).replace(/\\/g, '/').split(/[?#]/)[0]
+    for (const s of sources) {
+      if (norm === s.path || norm.endsWith('/' + s.path)) {
+        if (!preferredPath || s.path.length > preferredPath.length) preferredPath = s.path
       }
     }
   }
-  function buildTree() {
-    nodeMap.clear()
-    const nodes = []
-    let seq = 0
-    const skipTags = new Set(['script', 'style', 'noscript', 'link', 'meta'])
-    function walk(el, depth) {
-      if (!el || depth > 8 || nodes.length >= 200) return
-      const tag = el.tagName.toLowerCase()
-      if (skipTags.has(tag) || el.hasAttribute('data-fl-overlay')) return
-      const id = 'b' + (++seq)
-      nodeMap.set(id, el)
-      const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join('.') : ''
-      const directText = [...el.childNodes].every(n => n.nodeType === 3) ? (el.textContent || '').trim().slice(0, 28) : ''
-      nodes.push({ id, tag, cls, text: directText, depth, component: componentOf(el) })
-      for (const child of el.children) walk(child, depth + 1)
-    }
-    if (document.body) {
-      for (const child of document.body.children) walk(child, 0)
-    }
-    return nodes
+  if (!preferredPath && element?.component) {
+    const re = new RegExp(`(^|/)${escapeRe(element.component)}\\.(tsx|jsx|vue)$`, 'i')
+    preferredPath = sources.find((s) => re.test(s.path))?.path || ''
   }
-  function selectedIdOf() {
-    for (const [id, el] of nodeMap) if (el === selectedEl) return id
-    return ''
-  }
-  const isLoopback = (origin) =>
-    typeof origin === 'string' &&
-    /^https?:\\/\\/(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?$/i.test(origin)
-  let parentOrigin = ''
-  let blockedParent = false
-  if (document.referrer) {
-    try {
-      const refOrigin = new URL(document.referrer).origin
-      if (isLoopback(refOrigin)) parentOrigin = refOrigin
-      else blockedParent = true
-    } catch {}
-  }
-  function postToParent(payload) {
-    if (blockedParent || window.parent === window) return
-    window.parent.postMessage(payload, parentOrigin || '*')
-  }
-  // Apply edits to the actual CSSOM rule to preserve specificity, inheritance and media overrides.
-  // Vite may replace the sheet on HMR, so restore the old CSSRule object, never the new sheet.
-  let rules = []
-  const originals = new Map()
-  const fallback = document.createElement('style')
-  function previewRules(next) {
-    const hadRules = rules.length
-    rules = next
-    for (const [rule, text] of originals) rule.style.cssText = text
-    originals.clear()
-    fallback.remove()
-    if (!rules.length && !hadRules) return
-    const candidates = new Map()
-    for (const sheet of document.styleSheets) {
-      try {
-        for (const rule of sheet.cssRules) {
-          if (rule instanceof CSSStyleRule) candidates.set(rule.selectorText, rule)
+
+  const usesTailwind = sources.some(
+    (s) =>
+      (s.path.endsWith('package.json') && s.text.includes('tailwindcss')) ||
+      (s.path.endsWith('.css') && /@tailwind\b|@import\s+["']tailwindcss/i.test(s.text))
+  )
+
+  const templateFiles = [
+    ...sources.filter((s) => s.path === preferredPath && /\.(tsx|jsx|vue|html?)$/i.test(s.path)),
+    ...sources.filter((s) => s.path !== preferredPath && /\.(tsx|jsx|vue|html?)$/i.test(s.path))
+  ]
+
+  let touchedFile = null
+
+  // 1) Optional static text edit
+  if (typeof nextText === 'string' && element?.text && nextText !== element.text && element?.tag) {
+    const safeTag = String(element.tag).toLowerCase()
+    const re = new RegExp(
+      `(>\\s*)(${escapeRe(element.text.trim())})(\\s*<\\/${escapeRe(safeTag)}\\s*>)`,
+      'g'
+    )
+    const matches = []
+    for (const file of templateFiles) {
+      for (const m of file.text.matchAll(re)) {
+        let score = 10
+        if (file.path === preferredPath) score += 20
+        const beforeCtx = file.text.slice(Math.max(0, m.index - 180), m.index)
+        if (
+          element.className &&
+          element.className.split(/\s+/).some((c) => c.length > 2 && beforeCtx.includes(c))
+        ) {
+          score += 30
         }
-      } catch { /* Cross-origin stylesheets are not readable. */ }
-    }
-    for (const {selector, prop, value, important} of rules) {
-      if (!/^(?:[a-z][\\w-]*)?(?:[.#][a-z_-][\\w-]*)+$/i.test(selector)) continue
-      let rule = candidates.get(selector)
-      if (!rule) {
-        if (!fallback.isConnected) document.head.appendChild(fallback)
-        const sheet = fallback.sheet
-        if (!sheet) continue
-        try { rule = sheet.cssRules[sheet.insertRule(selector + '{}', sheet.cssRules.length)] }
-        catch { continue }
-        candidates.set(selector, rule)
-      }
-      if (!originals.has(rule)) originals.set(rule, rule.style.cssText)
-      rule.style.setProperty(prop, value, important ? 'important' : '')
-    }
-    sendCounts()
-    if (selectedEl?.isConnected) {
-      paint(selectBox, selectedEl)
-      postToParent({ flBridge: true, type: 'picked', element: describe(selectedEl), selectedId: selectedIdOf() })
-    }
-  }
-  function sendCounts() {
-    const counts = Object.create(null)
-    for (const {selector} of rules) {
-      try { counts[selector] ??= document.querySelectorAll(selector).length } catch {}
-    }
-    postToParent({ flBridge: true, type: 'ruleCounts', counts })
-  }
-  let treeTimer = null
-  function sendTree() {
-    clearTimeout(treeTimer)
-    treeTimer = setTimeout(() => {
-      if (rules.length) sendCounts()
-      postToParent({ flBridge: true, type: 'tree', nodes: buildTree(), selectedId: selectedIdOf(), route: location.pathname + location.search })
-    }, 60)
-  }
-  document.addEventListener('pointermove', (e) => {
-    if (mode !== 'pick') return
-    const target = e.target instanceof Element && !e.target.hasAttribute('data-fl-overlay') ? e.target : null
-    hoveredEl = target
-    paint(hoverBox, target)
-  }, true)
-  document.addEventListener('click', (e) => {
-    if (mode !== 'pick') return
-    let target = e.target instanceof Element && !e.target.hasAttribute('data-fl-overlay') ? e.target : null
-    if (!target) return
-    if (e.altKey && target.parentElement && target.parentElement !== document.documentElement) {
-      target = target.parentElement
-    }
-    e.preventDefault()
-    e.stopPropagation()
-    selectedEl = target
-    paint(selectBox, target)
-    postToParent({ flBridge: true, type: 'picked', element: describe(target), selectedId: selectedIdOf(), route: location.pathname + location.search })
-  }, true)
-  window.addEventListener('scroll', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) }, true)
-  window.addEventListener('resize', () => { paint(selectBox, selectedEl); paint(hoverBox, hoveredEl) })
-  window.addEventListener('message', (e) => {
-    if (e.source !== window.parent || !isLoopback(e.origin)) return
-    const d = e.data
-    if (!d || !d.flBridge) return
-    parentOrigin = e.origin
-    blockedParent = false
-    if (d.type === 'mode') {
-      mode = d.mode === 'interact' ? 'interact' : 'pick'
-      if (mode !== 'pick') { hoverBox.style.display = 'none'; selectBox.style.display = 'none' }
-      else paint(selectBox, selectedEl)
-    } else if (d.type === 'previewRules' && Array.isArray(d.rules)) {
-      previewRules(d.rules)
-    } else if (d.type === 'previewStyle' && selectedEl && d.prop) {
-      selectedEl.style.setProperty(d.prop, d.value, 'important')
-      paint(selectBox, selectedEl)
-      postToParent({ flBridge: true, type: 'picked', element: describe(selectedEl), route: location.pathname + location.search })
-    } else if (d.type === 'previewText' && selectedEl && typeof d.text === 'string') {
-      selectedEl.textContent = d.text
-      paint(selectBox, selectedEl)
-      postToParent({ flBridge: true, type: 'picked', element: describe(selectedEl), selectedId: selectedIdOf(), route: location.pathname + location.search })
-    } else if (d.type === 'selectById' && typeof d.id === 'string') {
-      const target = nodeMap.get(d.id)
-      if (target && target.isConnected) {
-        selectedEl = target
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-        paint(selectBox, target)
-        postToParent({ flBridge: true, type: 'picked', element: describe(target), selectedId: d.id, route: location.pathname + location.search })
+        matches.push({
+          file,
+          start: m.index + m[1].length,
+          end: m.index + m[1].length + m[2].length,
+          score
+        })
       }
     }
-  })
-  if (document.body) {
-    new MutationObserver(sendTree).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] })
+    matches.sort((a, b) => b.score - a.score)
+    if (!matches.length || (matches.length > 1 && matches[0].score === matches[1].score)) {
+      return { ok: false, error: 'Ambiguous or dynamic text node — use Copy for AI or Studio ↗' }
+    }
+    const best = matches[0]
+    const safe = nextText.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    best.file.text = best.file.text.slice(0, best.start) + safe + best.file.text.slice(best.end)
+    touchedFile = best.file
   }
-  postToParent({ flBridge: true, type: 'ready', route: location.pathname + location.search })
-  sendTree()
-})();`
+
+  // 2) Style tweaks (Tailwind static className/cn() OR unique CSS rule)
+  if (Array.isArray(tweaks) && tweaks.length > 0) {
+    let patchedStyles = false
+    const rawClass = String(element?.className || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+
+    if (usesTailwind && rawClass && element?.tag) {
+      const wanted = rawClass.split(' ')
+      const runtimeSet = new Set(wanted)
+      const attrRe = /\b(className|class)\s*=\s*(["'])([^"']+)\2/g
+      const helperRe =
+        /\bclassName\s*=\s*\{\s*(cn|clsx|twMerge|cx)\s*\(\s*(["'])([^"'\\]+)\2(?=\s*[,)])/g
+      const candidates = []
+
+      const scoreMatch = (file, from, to, base) => {
+        let s = base
+        if (file.path === preferredPath) s += 15
+        const nearby = file.text.slice(
+          Math.max(0, from - 120),
+          Math.min(file.text.length, to + 160)
+        )
+        if (new RegExp(`<${escapeRe(element.tag)}\\b`, 'i').test(nearby)) s += 20
+        if (element.text && nearby.includes(element.text)) s += 20
+        if (
+          element.sourceLine > 0 &&
+          Math.abs(lineOfOffset(file.text, from) - element.sourceLine) <= 5
+        )
+          s += 20
+        return s
+      }
+
+      for (const file of templateFiles) {
+        for (const m of file.text.matchAll(attrRe)) {
+          const val = m[3]
+          const norm = val.trim().replace(/\s+/g, ' ')
+          let base = norm === rawClass ? 100 : 0
+          if (!base) {
+            const set = new Set(norm.split(' '))
+            if (wanted.every((t) => set.has(t))) base = 65
+          }
+          if (!base) continue
+          const valStart = m.index + m[0].indexOf(m[2]) + 1
+          candidates.push({
+            file,
+            valStart,
+            valEnd: valStart + val.length,
+            val,
+            score: scoreMatch(file, m.index, m.index + m[0].length, base)
+          })
+        }
+        for (const m of file.text.matchAll(helperRe)) {
+          const val = m[3]
+          const norm = val.trim().replace(/\s+/g, ' ')
+          const toks = norm.split(' ').filter(Boolean)
+          const base =
+            norm === rawClass ? 100 : toks.length && toks.every((t) => runtimeSet.has(t)) ? 80 : 0
+          if (!base) continue
+          const valStart = m.index + m[0].indexOf(m[2]) + 1
+          candidates.push({
+            file,
+            valStart,
+            valEnd: valStart + val.length,
+            val,
+            score: scoreMatch(file, m.index, m.index + m[0].length, base)
+          })
+        }
+      }
+
+      candidates.sort((a, b) => b.score - a.score)
+      if (
+        candidates.length === 1 ||
+        (candidates.length > 1 && candidates[0].score > candidates[1].score)
+      ) {
+        const best = candidates[0]
+        let tokens = best.val.trim().split(/\s+/).filter(Boolean)
+        let allMapped = true
+        for (const tw of tweaks) {
+          const mapped = tailwindTokensFor(tw.prop, tw.after)
+          if (!mapped) {
+            allMapped = false
+            break
+          }
+          tokens = tokens.filter((tok) => !mapped.removeRe.test(tok))
+          tokens.push(...mapped.add)
+        }
+        if (allMapped) {
+          const nextClass = tokens.join(' ')
+          best.file.text =
+            best.file.text.slice(0, best.valStart) + nextClass + best.file.text.slice(best.valEnd)
+          touchedFile = best.file
+          patchedStyles = true
+        }
+      }
+    }
+
+    // Fallback to unique CSS rule if not Tailwind-patched
+    if (!patchedStyles) {
+      const cssFiles = sources.filter((s) => /\.css$/i.test(s.path))
+      const selectors = []
+      if (element?.id) selectors.push('#' + element.id)
+      if (rawClass) {
+        for (const cls of rawClass.split(' ')) {
+          if (/^[a-zA-Z_-][\w-]*$/.test(cls)) selectors.push('.' + cls)
+        }
+      }
+      for (const sel of selectors) {
+        const ruleRe = new RegExp(`(^|[}\\n]\\s*)(${escapeRe(sel)})\\s*\\{([^}]*)\\}`, 'gm')
+        const hits = []
+        for (const file of cssFiles) {
+          for (const m of file.text.matchAll(ruleRe)) {
+            hits.push({ file, match: m })
+          }
+        }
+        if (hits.length === 1) {
+          const { file, match } = hits[0]
+          let body = match[3]
+          for (const tw of tweaks) {
+            const propRe = new RegExp(`(^|[;\\s])(${escapeRe(tw.prop)}\\s*:\\s*)([^;\\n}]+)`, 'i')
+            if (propRe.test(body)) {
+              body = body.replace(propRe, `$1$2${tw.after}`)
+            } else {
+              const indent = body.includes('\n') ? '\n  ' : ' '
+              body =
+                body.trimEnd() +
+                `${body.trim().endsWith(';') || !body.trim() ? '' : ';'}${indent}${tw.prop}: ${tw.after}; `
+            }
+          }
+          const fullStart = match.index + match[1].length
+          const fullEnd = match.index + match[0].length
+          file.text =
+            file.text.slice(0, fullStart) + `${match[2]} {${body}}` + file.text.slice(fullEnd)
+          touchedFile = file
+          patchedStyles = true
+          break
+        }
+      }
+    }
+
+    if (!patchedStyles) {
+      return {
+        ok: false,
+        error: 'Dynamic or shared styling — click "Copy for AI" or open Full Studio ↗'
+      }
+    }
+  }
+
+  if (!touchedFile) {
+    return { ok: false, error: 'No matching source target found' }
+  }
+
+  await writeFile(touchedFile.full, touchedFile.text, 'utf8')
+  return { ok: true, path: touchedFile.path }
+}
 
 const frameAncestorsCsp =
   'frame-ancestors http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:*'
 
 function injectOverlayHtml(html) {
-  const inject = '<script src="/__frameleaf_overlay.js"></script>'
+  const hudBoot = `<script>window.__FRAMELEAF_HUD__=${JSON.stringify({
+    bridgeUrl: '',
+    token,
+    studioUrl
+  })};</script>`
+  const inject = `${hudBoot}<script src="/__frameleaf_overlay.js"></script>`
   if (/<\/head\s*>/i.test(html)) return html.replace(/<\/head\s*>/i, (m) => inject + m)
   if (/<body\b[^>]*>/i.test(html)) return html.replace(/<body\b[^>]*>/i, (m) => m + inject)
   if (/<!doctype\b[^>]*>/i.test(html)) return html.replace(/<!doctype\b[^>]*>/i, (m) => m + inject)
@@ -447,7 +556,10 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1')
   try {
     if (req.method === 'GET' && url.pathname === '/__frameleaf_overlay.js') {
-      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
+      res.writeHead(200, {
+        ...headers,
+        'Content-Type': 'application/javascript; charset=utf-8'
+      })
       res.end(overlayScript)
       return
     }
@@ -461,6 +573,33 @@ const server = createServer(async (req, res) => {
         targetUrl: targetOrigin,
         filesCount: files.length
       })
+    }
+    if (url.pathname === '/selection') {
+      if (req.headers['x-frameleaf-token'] !== token) {
+        return send(401, { error: 'Missing or invalid X-Frameleaf-Token' })
+      }
+      if (req.method === 'GET') {
+        return send(200, { ok: true, selection: latestSelection })
+      }
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        latestSelection = {
+          updatedAt: new Date().toISOString(),
+          route: typeof body.route === 'string' ? body.route : '/',
+          element: body.element || null,
+          tweaks: Array.isArray(body.tweaks) ? body.tweaks : [],
+          note: typeof body.note === 'string' ? body.note : ''
+        }
+        return send(200, { ok: true })
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/quick-patch') {
+      if (req.headers['x-frameleaf-token'] !== token) {
+        return send(401, { error: 'Missing or invalid X-Frameleaf-Token' })
+      }
+      const { element, tweaks, nextText } = await readJson(req)
+      const result = await applyQuickPatch(element, tweaks, nextText)
+      return send(result.ok ? 200 : 422, result)
     }
     if (req.method === 'GET' && url.pathname === '/files') {
       if (req.headers['x-frameleaf-token'] !== token) {
@@ -623,13 +762,52 @@ const server = createServer(async (req, res) => {
   }
 })
 
-server.listen(port, '127.0.0.1', () => {
+const sessionHash = createHash('sha256').update(realRoot).digest('hex').slice(0, 16)
+const sessionPath = join(tmpdir(), `frameleaf-session-${sessionHash}.json`)
+
+async function cleanupSession() {
+  try {
+    const raw = await readFile(sessionPath, 'utf8')
+    if (JSON.parse(raw)?.pid === process.pid) {
+      await unlink(sessionPath)
+    }
+  } catch {
+    // Ignore missing session file
+  }
+}
+
+process.on('SIGINT', async () => {
+  await cleanupSession()
+  process.exit(0)
+})
+process.on('SIGTERM', async () => {
+  await cleanupSession()
+  process.exit(0)
+})
+
+server.listen(port, '127.0.0.1', async () => {
   const addr = server.address()
   const actualPort = typeof addr === 'object' && addr ? addr.port : port
+  const actualUrl = `http://127.0.0.1:${actualPort}`
+  try {
+    await writeFile(
+      sessionPath,
+      JSON.stringify({
+        url: actualUrl,
+        token,
+        root: realRoot,
+        targetUrl: targetOrigin,
+        pid: process.pid
+      }),
+      { encoding: 'utf8', mode: 0o600 }
+    )
+  } catch {
+    // Non-fatal if tmpdir session write is unavailable
+  }
   console.log(
     JSON.stringify({
       ready: true,
-      url: `http://127.0.0.1:${actualPort}`,
+      url: actualUrl,
       project: basename(root),
       targetUrl: targetOrigin,
       token

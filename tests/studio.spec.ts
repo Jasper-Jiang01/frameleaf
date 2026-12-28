@@ -462,7 +462,11 @@ test('deleting sole root element in HTML succeeds freely and syntaxGate guards J
   const bareTsx = `export default function Card() {\n  return <section className="card">Hi</section>\n}`
   const secFrom = bareTsx.indexOf('<section')
   const secTo = bareTsx.indexOf('>', secFrom) + 1
-  const bareDup = duplicateElement(bareTsx, { tag: 'section', from: secFrom, to: secTo }, 'Card.tsx')!
+  const bareDup = duplicateElement(
+    bareTsx,
+    { tag: 'section', from: secFrom, to: secTo },
+    'Card.tsx'
+  )!
   expect(bareDup).toContain('<>')
   expect(verifyFileSyntax('Card.tsx', bareDup).ok).toBe(true)
 

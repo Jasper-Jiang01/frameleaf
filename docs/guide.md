@@ -4,7 +4,7 @@
 
 ## Visual workspace
 
-![Editing a Vue 3 project in the visual workspace](visual-studio.png)
+![Editing a project in the visual workspace](visual-studio-en.png)
 
 - **Open a project.** The Frameleaf logo opens local folders, files, examples and recent drafts. Imported websites and Vue projects open in **可视化** (Visual). From Design, Visual resumes the current or most recent project.
 - **Select a layer.** Click the canvas or layer list. Use the path under the canvas to move up to a parent. Edit styles or plain text in the inspector. Check instance counts before changing a shared template. **当前模板** and **共享样式** in Visual correspond to **模板行内** and **原规则** in Split.
@@ -141,8 +141,8 @@ Playwright starts a local production preview on port 5387. On macOS or Linux wit
 
 ## Roadmap
 
-v1.0.2 includes standalone visual editing for HTML/CSS, Vue 3, React 19, and Tailwind CSS, pre-run project diagnostics, local dev bridge PoC, canvas resize handles with single-step undo, shared-instance highlights and isolation guards, per-item `git apply` patch delivery, structured AI context handoff, and cluster-based three-way project sync.
+v1.1 includes zero-dependency `npx frameleaf` CLI auto-detection, the Shadow-DOM In-Page Floating HUD (`Alt + Click`), the `frameleaf/vite` dev plugin, zero-dependency stdio MCP server (`npx frameleaf --mcp`), bilingual AI context handoff, standalone visual editing for HTML/CSS, Vue 3, React 19, and Tailwind CSS, selective `git apply` `.patch` delivery, and cluster-based three-way project sync.
 
 [Issues](https://github.com/Jasper-Jiang01/frameleaf/issues) and pull requests are welcome. Include a minimal reproduction, browser version, viewport dimensions and expected rendering when reporting a visual issue. Remove private content from examples and screenshots.
 
-[AGPL-3.0 License](../LICENSE) · [Trademarks](../TRADEMARKS.md) © Frameleaf contributors. Third-party libraries and fonts retain their own licenses.
+[MIT License](../LICENSE) · [Brand Guidelines](../TRADEMARKS.md) © Jasper Jiang and Frameleaf contributors. Third-party libraries and fonts retain their own licenses.
