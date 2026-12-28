@@ -6,14 +6,15 @@ All notable changes to `uitune` are documented in this file.
 
 ### Added
 
-- **48 KB Zero-Dependency Package (`npx uitune`)**: Pure Node.js (`>=20.0.0`) CLI, HTTP + raw TCP WebSocket HMR bridge, Vite plugin, QR pairing engine, and stdio MCP server with `0` runtime npm dependencies.
-- **Shadow-DOM Direct-Manipulation Inspector**: `Alt + Click` (or tap) any element to inspect live **Padding (mint)** and **Margin (amber)** box-model bands, scrub `Padding`, `Radius`, `Gap`, and `Font Size` horizontally (`↔`) at 60fps, or apply 1-click Tailwind presets.
-- **Web + Desktop Clients (`Tauri` / `Electron`) + Real Mobile (`LAN QR`)**:
-  - Works on any local Web dev server (`React`, `Next.js`, `Vue`, `Nuxt`, `Vite`, `Astro`, or static HTML).
-  - 1-line `<script src="http://127.0.0.1:5390/__uitune.js">` or `uitune/vite` integration for frameless **Tauri** and **Electron** windows without opening bulky DevTools.
-  - `npx uitune --host --remote` terminal QR pairing + Mac Remote Console for picking elements on a real iPhone/Android and scrubbing parameters across screens at 60fps over WebSocket.
-- **Deterministic 1-Line Source Diffs**:
-  - Exact `file:line` resolution via `uitune/vite` dev source-stamping, React 19 `_debugStack`, React 18 `_debugSource`, and Vue SFC `__file`.
-  - In-place patching for Tailwind CSS v3/v4 utilities (including base literals inside `cn()`, `clsx()`, `twMerge()`), Vue `<style scoped>`, JSX `style={{}}`, and standard CSS rules.
-- **Built-in MCP Server (`npx uitune --mcp`)**: Streams selected element context, `file:line`, device viewport, and scrubbed visual tweaks directly to Claude Code and Cursor over stdio (`get_selected_element`, `get_visual_handoff_prompt`, `inspect_project_ui_stack`).
-- **Interactive Zero-Install Playground**: Static browser demo showcasing live Web, Desktop Client, and Mobile inspection & 1-line Tailwind diff previews.
+- **Dev-Only Code Integration (`0 bytes` in production, `< 55 KB` packed, `0` runtime npm deps)**:
+  - `uitune/vite` (`apply: 'serve'`): Same-origin Vite dev middleware & WebSocket upgrade forwarding with VLQ source-map `data-uitune-src="file:line"` tag stamping.
+  - `uitune/client`: Universal dev-only client probe for Next.js, Webpack, Rspack, Tauri, and Electron (auto no-ops in SSR and `NODE_ENV === 'production'`), paired with `uitune dev` and `uitune init [--write]`.
+- **Direct-Manipulation Floating Inspector & Box-Model Overlay**:
+  - Pick any element (`Pick` button or `Alt + Click`) to visualize live **Padding** and **Margin** guides, drag-scrub (`↔`) `Padding`, `Radius`, `Margin`, `Gap`, `Font Size`, and `Weight` at 60fps, or edit colors and text inline.
+  - Adapts automatically across desktop Web, frameless **Tauri / Electron** client windows, and real **iPhone / Android** screens over LAN Wi-Fi (`--host` terminal QR code + responsive mobile bottom-sheet).
+- **Real-Time 1-Line Source Sync & Reversible Live Undo (`↺`)**:
+  - Automatically writes minimal 1-line diffs back to Tailwind CSS v3/v4 utilities (including base strings inside `cn()`, `clsx()`, `twMerge()`), Vue `<style scoped>`, JSX `style={{}}`, and `.css` rules on scrub release, firing native HMR immediately.
+  - One-click `↺` revert restores both live DOM and disk source via HMR, with optional `Live Sync` / `Manual` toggle.
+- **Built-in Zero-Dep MCP Server (`npx uitune --mcp`)**:
+  - Exposes `get_selected_element`, `get_visual_handoff_prompt`, and `inspect_project_ui_stack` over stdio for Claude Code, Cursor, and Antigravity.
+- **Interactive Live Playground**: Zero-install browser demo showcasing the 3-step dev workflow and real-time 1-line Tailwind diff syncing.

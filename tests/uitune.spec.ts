@@ -9,7 +9,7 @@ import { uitune as uituneVitePlugin } from '../scripts/vite-plugin.mjs'
 import { encodeQrMatrix, renderQrSvg } from '../scripts/qr.mjs'
 
 function waitBridgeReady(child: ReturnType<typeof spawn>) {
-  return new Promise<{ url: string; panelUrl: string; token: string }>((ok, fail) => {
+  return new Promise<{ url: string; token: string }>((ok, fail) => {
     let buf = ''
     const timer = setTimeout(() => fail(Error('uitune bridge startup timeout')), 8000)
     child.stdout!.on('data', (chunk) => {
@@ -27,15 +27,26 @@ function waitBridgeReady(child: ReturnType<typeof spawn>) {
   })
 }
 
-test('Interactive Live Playground: auto-selects CTA, supports horizontal drag-scrubbing, and renders 1-line diff', async ({
+test('Interactive Live Playground: 3-step dev workflow & real-time 1-line diff sync without manual Apply', async ({
   page
 }) => {
   await page.goto('/')
+  await expect(page.locator('.flow-bar')).toContainText('STEP 1')
   const hud = page.locator('#__uitune_hud_host')
   await expect(hud.locator('#utPanel')).toHaveClass(/open/)
-  await expect(hud.locator('#utSub')).toContainText('src/PricingCard.tsx:22')
+  // Live Sync is ON by default AND Confirm & Sync button is always visible
+  await expect(hud.locator('#utHmrLabel')).toContainText('Live Sync')
+  await expect(hud.locator('#utApplyBtn')).toBeVisible()
 
-  // Drag-scrub Padding label horizontally (Figma-style ew-resize scrubbing)
+  // Typing a bare unitless number `32` into Font Size immediately previews `32px` in real time!
+  const fontInp = hud.locator('input[data-prop="font-size"]')
+  await fontInp.fill('32')
+  await expect(page.locator('#demoCta')).toHaveCSS('font-size', '32px')
+  await hud.locator('#utApplyBtn').click()
+  await expect(fontInp).toHaveValue('32px')
+  await expect(page.locator('#diffBody')).toContainText('text-[32px]')
+
+  // Drag-scrub Padding label horizontally -> live diff console updates automatically in real time!
   const padLbl = hud.locator('.ut-field').filter({ hasText: 'Padding' }).locator('.ut-lbl')
   const box = (await padLbl.boundingBox())!
   await page.mouse.move(box.x + 15, box.y + 6)
@@ -43,22 +54,128 @@ test('Interactive Live Playground: auto-selects CTA, supports horizontal drag-sc
   await page.mouse.move(box.x + 39, box.y + 6, { steps: 4 })
   await page.mouse.up()
 
-  // Click "Full" preset pill under Radius
+  // Click "Full" preset pill under Radius -> immediately updates DOM AND 1-line diff console!
   await hud.locator('.ut-chip', { hasText: 'Full' }).click()
   await expect(page.locator('#demoCta')).toHaveCSS('border-radius', '9999px')
+  await expect(page.locator('#diffBody')).toContainText('rounded-full')
 
-  // Switch to Inspect DOM tab and verify computed metadata
+  // Switch to Inspect tab and verify source metadata
   await hud.locator('#utTabInspect').click()
   await expect(hud.locator('#utInspectBody')).toContainText('src/PricingCard.tsx:22')
   await hud.locator('#utTabTune').click()
 
-  // Click Apply Diff -> updates live diff console on page
-  await hud.locator('#utApplyBtn').click()
-  await expect(page.locator('#diffBody')).toContainText('rounded-full')
+  // Click Reset (↺) -> restores original font-size & border-radius and confirms status!
+  await hud.locator('#utResetBtn').click()
+  await expect(page.locator('#demoCta')).toHaveCSS('border-radius', '6px')
+  await expect(page.locator('#demoCta')).not.toHaveCSS('font-size', '32px')
+  await expect(hud.locator('#utStatus')).toContainText('Parameters reset')
 })
 
-test('React 19 _debugStack + cn() + Upstream WebSocket HMR Tunneling', async ({ page }) => {
-  const work = await mkdtemp(join(tmpdir(), 'uitune-r19-'))
+test('Code-Integrated Vite Dev Workflow (`uitune/vite`): same-origin middleware, source stamping & automatic real-time disk sync', async ({
+  page
+}) => {
+  const work = await mkdtemp(join(tmpdir(), 'uitune-vite-flow-'))
+  await mkdir(join(work, 'src'), { recursive: true })
+  await writeFile(
+    join(work, 'package.json'),
+    JSON.stringify({ name: 'vite-dev-app', dependencies: { tailwindcss: '^4.0.0' } }),
+    'utf8'
+  )
+  const fileSrc = [
+    'export function TwinButtons() {',
+    '  return (',
+    '    <div>',
+    '      <button id="btnA" className="px-4 py-2 rounded-md bg-slate-800 text-white">Save</button>',
+    '      <button id="btnB" className="px-4 py-2 rounded-md bg-indigo-600 text-white">Save</button>',
+    '    </div>',
+    '  )',
+    '}'
+  ].join('\n')
+  const filePath = join(work, 'src/TwinButtons.tsx')
+  await writeFile(filePath, fileSrc, 'utf8')
+
+  const plugin = uituneVitePlugin({ silent: true }) as any
+  plugin.configResolved({ root: work })
+  const transformed = plugin.transform(fileSrc, filePath)
+  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:4"')
+  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:5"')
+
+  // Simulate Vite's dev HTTP server + connect middleware stack
+  const middlewares: Array<(req: any, res: any, next: () => void) => void> = []
+  const viteHttpServer = createServer(async (req, res) => {
+    let idx = 0
+    const next = async () => {
+      const fn = middlewares[idx++]
+      if (fn) {
+        await fn(req, res, next)
+        return
+      }
+      const rawHtml =
+        '<!doctype html><html><head></head><body>' +
+        '<button id="btnA" class="px-4 py-2 rounded-md" data-uitune-src="src/TwinButtons.tsx:4">Save</button>' +
+        '<button id="btnB" class="px-4 py-2 rounded-md" data-uitune-src="src/TwinButtons.tsx:5">Save</button>' +
+        '</body></html>'
+      const injected = await plugin.transformIndexHtml(rawHtml)
+      let out = injected.html
+      for (const t of injected.tags || []) {
+        if (t.children) out = out.replace('</head>', `<script>${t.children}</script></head>`)
+        else if (t.attrs?.src)
+          out = out.replace('</body>', `<script src="${t.attrs.src}" defer></script></body>`)
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(out)
+    }
+    await next()
+  })
+
+  plugin.configureServer({
+    config: { server: { host: false, https: false } },
+    middlewares: { use: (fn: any) => middlewares.push(fn) },
+    httpServer: viteHttpServer
+  })
+
+  await new Promise<void>((ok) => viteHttpServer.listen(0, '127.0.0.1', () => ok()))
+  const vitePort = (viteHttpServer.address() as { port: number }).port
+
+  try {
+    // Developer opens their real Vite dev URL directly (same-origin, no external proxy port!)
+    await page.goto(`http://localhost:${vitePort}/`)
+    const hud = page.locator('#__uitune_hud_host')
+    await expect(hud.locator('.ut-brand')).toContainText('uitune')
+
+    // Pick second identical button -> dynamically click "Full" radius -> auto-syncs to disk in real time!
+    await page.locator('#btnB').click({ modifiers: ['Alt'] })
+    await hud.locator('#utTabInspect').click()
+    await expect(hud.locator('#utInspectBody')).toContainText('src/TwinButtons.tsx:5')
+    await hud.locator('#utTabTune').click()
+    await hud.locator('.ut-chip', { hasText: 'Full' }).click()
+
+    await expect
+      .poll(async () => {
+        const lines = (await readFile(filePath, 'utf8')).split('\n')
+        return `${lines[3]} || ${lines[4]}`
+      })
+      .toContain('rounded-full')
+
+    const finalLines = (await readFile(filePath, 'utf8')).split('\n')
+    expect(finalLines[3]).toContain('rounded-md') // Line 4 untouched!
+    expect(finalLines[4]).toContain('rounded-full') // Line 5 auto-synced in real time!
+
+    // Switch away to btnA and back to btnB (client-side state wiped), then click Reset (↺)
+    await page.locator('#btnA').click({ modifiers: ['Alt'] })
+    await page.locator('#btnB').click({ modifiers: ['Alt'] })
+    await hud.locator('#utResetBtn').click()
+    await expect.poll(async () => readFile(filePath, 'utf8')).toBe(fileSrc)
+  } finally {
+    viteHttpServer.close()
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('Code-Integrated `uitune/client` SDK + React 19 _debugStack + cn() Real-Time Auto-Sync', async ({
+  page
+}) => {
+  const work = await mkdtemp(join(tmpdir(), 'uitune-r19-client-'))
   await mkdir(join(work, 'src'), { recursive: true })
   await writeFile(
     join(work, 'package.json'),
@@ -71,86 +188,74 @@ test('React 19 _debugStack + cn() + Upstream WebSocket HMR Tunneling', async ({ 
     'export function Hero() {\n  const active = true\n  return <button className={cn("px-4 py-2 rounded-md", active && "bg-indigo-600")}>Get Started</button>\n}\n',
     'utf8'
   )
+  const clientSdkCode = await readFile(resolve('scripts/client.mjs'), 'utf8')
 
-  // Dev server with a real WebSocket HMR endpoint to verify raw TCP upgrade tunneling!
-  const devServer = createServer((_, res) => {
+  // Start `uitune` sync daemon (`uitune dev` mode — no proxy needed!)
+  const child = spawn(process.execPath, [resolve('scripts/bridge.mjs'), work, '--port', '0'], {
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  const info = await waitBridgeReady(child)
+  const bridgePort = Number(new URL(info.url).port)
+
+  // App's own Next.js / Webpack dev server with `uitune/client` integrated in code!
+  const appDevServer = createServer((req, res) => {
+    if (req.url === '/uitune-client.mjs') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' })
+      res.end(clientSdkCode)
+      return
+    }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     res.end(
-      '<!doctype html><html><body><button id="heroBtn" class="px-4 py-2 rounded-md bg-indigo-600">Get Started</button></body></html>'
+      `<!doctype html><html><body>` +
+        `<button id="heroBtn" class="px-4 py-2 rounded-md bg-indigo-600">Get Started</button>` +
+        `<script type="module">import { initUitune } from '/uitune-client.mjs'; initUitune({ port: ${bridgePort} });</script>` +
+        `</body></html>`
     )
   })
-  devServer.on('upgrade', (req, socket) => {
-    const key = req.headers['sec-websocket-key']!
-    const accept = createHash('sha1')
-      .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
-      .digest('base64')
-    socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
-    )
-    const payload = Buffer.from('hmr-connected', 'utf8')
-    socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]))
-  })
-  await new Promise<void>((ok) => devServer.listen(0, '127.0.0.1', () => ok()))
-  const devPort = (devServer.address() as { port: number }).port
-
-  const child = spawn(
-    process.execPath,
-    [resolve('scripts/bridge.mjs'), work, '--port', '0', '--url', `http://127.0.0.1:${devPort}`],
-    { stdio: ['ignore', 'pipe', 'pipe'] }
-  )
+  await new Promise<void>((ok) => appDevServer.listen(0, '127.0.0.1', () => ok()))
+  const appPort = (appDevServer.address() as { port: number }).port
 
   try {
-    const info = await waitBridgeReady(child)
-    await page.goto(info.url + '/')
+    // Developer opens their real app port (`localhost:${appPort}`), NOT the bridge port!
+    await page.goto(`http://localhost:${appPort}/`)
+    const hud = page.locator('#__uitune_hud_host')
+    await expect(hud.locator('.ut-brand')).toContainText('uitune')
 
-    // 1) Verify upstream Vite/Next HMR WebSocket tunnels cleanly through uitune proxy
-    const hmrMsg = await page.evaluate(
-      () =>
-        new Promise<string>((resolveMsg, rejectMsg) => {
-          const ws = new WebSocket(`ws://${location.host}/__vite_hmr`)
-          ws.onmessage = (e) => resolveMsg(e.data)
-          ws.onerror = () => rejectMsg(new Error('HMR ws tunnel failed'))
-        })
-    )
-    expect(hmrMsg).toBe('hmr-connected')
-
-    // 2) Simulate React 19 `_debugStack` (no legacy `_debugSource`)
-    await page.evaluate(() => {
+    // Simulate React 19 `_debugStack`
+    await page.evaluate((p) => {
       const btn = document.getElementById('heroBtn') as any
       btn.__reactFiber$r19 = {
         type: function Hero() {},
         _debugStack: {
-          stack:
-            'Error: react-stack-top-frame\n    at Hero (http://localhost:5173/src/Hero.tsx?t=99:3:10)'
+          stack: `Error: react-stack-top-frame\n    at Hero (http://localhost:${p}/src/Hero.tsx?t=99:3:10)`
         },
         return: null
       }
-    })
+    }, appPort)
 
     await page.locator('#heroBtn').click({ modifiers: ['Alt'] })
-    const hud = page.locator('#__uitune_hud_host')
     await expect(hud.locator('#utTitle')).toContainText('Hero · <button>')
-    await expect(hud.locator('#utSub')).toContainText('src/Hero.tsx:3')
+    await hud.locator('#utTabInspect').click()
+    await expect(hud.locator('#utInspectBody')).toContainText('Hero.tsx:3')
+    await hud.locator('#utTabTune').click()
 
+    // Click "Full" preset -> automatically syncs 1-line diff to `src/Hero.tsx` without clicking Apply!
     await hud.locator('.ut-chip', { hasText: 'Full' }).click()
-    await hud.locator('#utApplyBtn').click()
-    await expect(hud.locator('#utStatus')).toContainText('src/Hero.tsx')
-
-    const updated = await readFile(heroPath, 'utf8')
-    expect(updated).toContain('className={cn("px-4 py-2 rounded-full", active && "bg-indigo-600")}')
+    await expect
+      .poll(async () => readFile(heroPath, 'utf8'))
+      .toContain('className={cn("px-4 py-2 rounded-full", active && "bg-indigo-600")}')
   } finally {
     child.kill('SIGTERM')
-    devServer.close()
+    appDevServer.close()
     await rm(work, { recursive: true, force: true })
   }
 })
 
-test('Multi-Device 60fps Remote Sync + MCP: Mobile screen taps element, Mac Remote Panel scrubs & writes Vue scoped CSS', async ({
+test('Mobile Real-Device Bottom-Sheet + Auto Disk Writeback + MCP: Mobile taps element, tunes styles & auto-syncs Vue scoped CSS', async ({
   browser
 }) => {
-  // Verify QR code matrix & SVG generation
-  expect(encodeQrMatrix('http://192.168.1.18:5390/?__ut=abc123').length).toBeGreaterThanOrEqual(29)
-  expect(renderQrSvg('http://192.168.1.18:5390')).toContain('<svg')
+  expect(encodeQrMatrix('http://192.168.1.18:5173/').length).toBeGreaterThanOrEqual(25)
+  expect(renderQrSvg('http://192.168.1.18:5173')).toContain('<svg')
 
   const work = await mkdtemp(join(tmpdir(), 'uitune-multi-'))
   await mkdir(join(work, 'src'), { recursive: true })
@@ -180,34 +285,24 @@ test('Multi-Device 60fps Remote Sync + MCP: Mobile screen taps element, Mac Remo
     viewport: { width: 390, height: 844 },
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'
   })
-  const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 820 } })
 
   try {
     const info = await waitBridgeReady(child)
     const mobilePage = await mobileCtx.newPage()
-    const panelPage = await desktopCtx.newPage()
-
-    await panelPage.goto(info.panelUrl)
     await mobilePage.goto(info.url + '/')
 
-    // Verify Mac Remote Panel detects live connected mobile screen
-    await expect(panelPage.locator('#deviceBadges')).toContainText('mobile', { timeout: 8000 })
-
-    // Arm Pick remotely from Mac -> tap button on iPhone screen!
-    await panelPage.locator('#remotePickBtn').click()
+    const hud = mobilePage.locator('#__uitune_hud_host')
+    await hud.locator('#utPickBtn').click()
     await mobilePage.locator('#payBtn').click()
+    await expect(hud.locator('#utTitle')).toContainText('<button>')
 
-    // Mac Remote Panel instantly receives selection + live source code preview
-    await expect(panelPage.locator('#selTitle')).toContainText('<button>')
-    await expect(panelPage.locator('#codeView')).toContainText('Pay $19')
-
-    // Scrub Radius to 24px on Mac Remote Panel -> verify iPhone screen morphs live at 60fps!
-    const remoteRadius = panelPage.locator('input[data-remote-prop="border-radius"]')
-    await remoteRadius.fill('24px')
-    await remoteRadius.press('Enter')
+    // Edit Radius to 24px directly in mobile bottom-sheet -> morphs at 60fps AND Vue file auto-syncs on disk!
+    const radiusInput = hud.locator('input[data-prop="border-radius"]')
+    await radiusInput.fill('24px')
     await expect(mobilePage.locator('#payBtn')).toHaveCSS('border-radius', '24px')
+    await expect.poll(async () => readFile(vuePath, 'utf8')).toContain('border-radius: 24px;')
 
-    // Query `--mcp` stdio server and confirm it sees the mobile device + 24px tweak
+    // Query `--mcp` stdio server and confirm it sees the mobile device + 24px synced tweak
     const mcp = spawn(process.execPath, [resolve('scripts/mcp.mjs'), work], {
       stdio: ['pipe', 'pipe', 'pipe']
     })
@@ -239,75 +334,10 @@ test('Multi-Device 60fps Remote Sync + MCP: Mobile screen taps element, Mac Remo
     } finally {
       mcp.kill('SIGTERM')
     }
-
-    // Click Apply Minimal Diff on Mac Remote Panel -> writes scoped CSS diff to disk!
-    await panelPage.locator('#applyBtn').click()
-    await expect(panelPage.locator('#statusBox')).toContainText('src/CheckoutBar.vue')
-    const diskVue = await readFile(vuePath, 'utf8')
-    expect(diskVue).toContain('border-radius: 24px;')
   } finally {
     await mobileCtx.close()
-    await desktopCtx.close()
     child.kill('SIGTERM')
     devServer.close()
-    await rm(work, { recursive: true, force: true })
-  }
-})
-
-test('Vite plugin source-stamping disambiguates identical sibling Tailwind buttons by exact line', async () => {
-  const work = await mkdtemp(join(tmpdir(), 'uitune-stamp-'))
-  await mkdir(join(work, 'src'), { recursive: true })
-  await writeFile(
-    join(work, 'package.json'),
-    JSON.stringify({ name: 'stamp-test', dependencies: { tailwindcss: '^4.0.0' } }),
-    'utf8'
-  )
-  const fileSrc = [
-    'export function TwinButtons() {',
-    '  return (',
-    '    <div>',
-    '      <button className="px-4 py-2 rounded-md">Save</button>',
-    '      <button className="px-4 py-2 rounded-md">Save</button>',
-    '    </div>',
-    '  )',
-    '}'
-  ].join('\n')
-  const filePath = join(work, 'src/TwinButtons.tsx')
-  await writeFile(filePath, fileSrc, 'utf8')
-
-  // Verify Vite transform stamps exact line numbers (`src/TwinButtons.tsx:4` and `:5`)
-  const plugin = uituneVitePlugin() as any
-  plugin.configResolved({ root: work })
-  const transformed = plugin.transform(fileSrc, filePath)
-  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:4"')
-  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:5"')
-
-  // Verify bridge quick-patch patches ONLY line 5 when line 5 is selected!
-  const child = spawn(process.execPath, [resolve('scripts/bridge.mjs'), work, '--port', '0'], {
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  try {
-    const info = await waitBridgeReady(child)
-    const res = await fetch(`${info.url}/quick-patch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': info.token },
-      body: JSON.stringify({
-        element: {
-          tag: 'button',
-          className: 'px-4 py-2 rounded-md',
-          text: 'Save',
-          sourceFile: 'src/TwinButtons.tsx',
-          sourceLine: 5
-        },
-        tweaks: [{ prop: 'border-radius', before: '6px', after: '9999px' }]
-      })
-    })
-    expect(res.status).toBe(200)
-    const lines = (await readFile(filePath, 'utf8')).split('\n')
-    expect(lines[3]).toContain('rounded-md') // Line 4 untouched!
-    expect(lines[4]).toContain('rounded-full') // Line 5 patched!
-  } finally {
-    child.kill('SIGTERM')
     await rm(work, { recursive: true, force: true })
   }
 })

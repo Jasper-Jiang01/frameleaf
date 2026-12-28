@@ -1,4 +1,4 @@
-// uitune Universal Runtime Probe & Shadow-DOM Direct-Manipulation HUD
+// uitune Universal Runtime Probe & Apple-Style Direct-Manipulation Inspector
 // Works identically inside Web (localhost), Desktop Clients (Electron / Tauri / WebView),
 // Real Mobile Devices (touch bottom-sheet + 60fps WebSocket sync), and the Live Playground.
 ;(() => {
@@ -8,7 +8,6 @@
   const cfg = window.__UITUNE__ || {}
   const bridgeBase = (cfg.bridgeUrl || '').replace(/\/+$/, '')
   const bridgeToken = cfg.token || ''
-  const panelUrl = cfg.panelUrl || cfg.studioUrl || ''
   const demoMode = Boolean(cfg.demoMode)
   const isZh = cfg.lang ? cfg.lang === 'zh' : /^zh\b/i.test(navigator.language || '')
   const tr = (zh, en) => (isZh ? zh : en)
@@ -26,17 +25,35 @@
   }
 
   let mode = cfg.startInPick ? 'pick' : 'interact'
+  let autoHmr = cfg.autoSync !== undefined ? Boolean(cfg.autoSync) : true
+  try {
+    if (!demoMode && cfg.autoSync === undefined) {
+      const savedAuto = sessionStorage.getItem('__uitune_autohmr')
+      if (savedAuto === '0') autoHmr = false
+      else if (savedAuto === '1') autoHmr = true
+    }
+  } catch {}
+
   let activeTab = 'tune' // 'tune' | 'inspect'
   let selectedEl = null
+  let selectedHint = null // { srcAttr, id, tag, text } for React Fast Refresh rebinding
   let hoveredEl = null
   let baselineDesc = null
+  let initialOriginDesc = null
   let baselineInlineStyle = ''
   let baselineText = null
   const stagedTweaks = new Map() // prop -> { prop, before, after }
+  const appliedTweaks = new Map() // prop -> { prop, before, after } (for true HMR Undo)
   let stagedText = undefined
+  let appliedText = undefined
+  let autoCommitTimer = null
+  let clearInlineTimer = null
+  let isScrubbing = false
+  let lastSyncedPath = ''
+  const demoOrigins = new WeakMap()
 
   // ==========================================================================
-  // Box-Model Visual Overlay (Selection Outline + Padding Mint + Margin Amber + Badge)
+  // Apple SwiftUI Preview Visual Overlay (Outline + Soft Padding/Margin Guides)
   // ==========================================================================
   const overlayRoot = document.createElement('div')
   overlayRoot.setAttribute('data-uitune-overlay', '1')
@@ -62,29 +79,44 @@
   }
 
   const hoverBox = mkLayer({
-    border: '1.5px dashed #10b981',
-    borderRadius: '3px',
-    background: 'rgba(16,185,129,0.04)'
+    border: '1.5px solid rgba(0, 113, 227, 0.65)',
+    borderRadius: '6px',
+    background: 'rgba(0, 113, 227, 0.04)'
   })
-  const selectBox = mkLayer({ border: '2px solid #8b5cf6', borderRadius: '3px' })
-  const padBoxes = [0, 1, 2, 3].map(() => mkLayer({ background: 'rgba(16, 185, 129, 0.22)' }))
-  const marBoxes = [0, 1, 2, 3].map(() => mkLayer({ background: 'rgba(249, 115, 22, 0.18)' }))
+  const selectBox = mkLayer({
+    border: '1.5px solid #0071e3',
+    borderRadius: '6px',
+    boxShadow: '0 0 0 3px rgba(0, 113, 227, 0.14)'
+  })
+  const padBoxes = [0, 1, 2, 3].map(() => mkLayer({ background: 'rgba(0, 113, 227, 0.12)' }))
+  const marBoxes = [0, 1, 2, 3].map(() => mkLayer({ background: 'rgba(255, 149, 0, 0.14)' }))
   const tagBadge = mkLayer({
-    background: '#7c3aed',
+    background: 'rgba(29, 29, 31, 0.86)',
+    backdropFilter: 'saturate(180%) blur(14px)',
+    webkitBackdropFilter: 'saturate(180%) blur(14px)',
     color: '#ffffff',
-    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif',
     fontSize: '11px',
-    fontWeight: '600',
-    padding: '2px 7px',
-    borderRadius: '5px',
+    fontWeight: '500',
+    letterSpacing: '-0.01em',
+    padding: '3px 8px',
+    borderRadius: '999px',
     whiteSpace: 'nowrap',
-    boxShadow: '0 4px 12px rgba(0,0,0,0.22)'
+    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(255, 255, 255, 0.18)'
   })
   document.documentElement.appendChild(overlayRoot)
 
   function isOverlayEl(el) {
     if (!(el instanceof Element)) return true
     return Boolean(el.closest('[data-uitune-overlay="1"]') || el.closest('[data-fl-overlay="1"]'))
+  }
+
+  function isOverlayEvent(e) {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : []
+    for (const node of path) {
+      if (node instanceof Element && isOverlayEl(node)) return true
+    }
+    return isOverlayEl(e.target)
   }
 
   function pxNum(v) {
@@ -121,24 +153,46 @@
     setRect(hoverBox, r.left, r.top, r.width, r.height)
   }
 
+  function rebindSelectedElIfReplaced() {
+    if (selectedEl && selectedEl.isConnected) return selectedEl
+    if (!selectedHint) return null
+    let found = null
+    if (selectedHint.id) {
+      const byId = document.getElementById(selectedHint.id)
+      if (byId && !isOverlayEl(byId)) found = byId
+    }
+    if (!found && selectedHint.srcAttr) {
+      const list = [
+        ...document.querySelectorAll(`[data-uitune-src="${selectedHint.srcAttr}"]`)
+      ].filter((n) => !isOverlayEl(n))
+      if (list.length === 1) found = list[0]
+      else if (list.length > 1) {
+        found = list.find((n) => (n.textContent || '').trim() === selectedHint.text) || list[0]
+      }
+    }
+    if (found) selectedEl = found
+    return selectedEl
+  }
+
   function paintSelection(el, showGuides = true) {
-    if (!el || !el.isConnected) {
+    const target = el && el.isConnected ? el : rebindSelectedElIfReplaced()
+    if (!target || !target.isConnected) {
       hideBoxModel()
       return
     }
-    const r = el.getBoundingClientRect()
+    const r = target.getBoundingClientRect()
     if (!r.width && !r.height) {
       hideBoxModel()
       return
     }
     setRect(selectBox, r.left, r.top, r.width, r.height)
 
-    const comp = componentOf(el)
-    const label = `${comp ? comp + ' · ' : ''}<${el.tagName.toLowerCase()}> · ${Math.round(r.width)} × ${Math.round(r.height)}`
+    const comp = componentOf(target)
+    const label = `${comp ? comp + ' · ' : ''}${target.tagName.toLowerCase()} · ${Math.round(r.width)} × ${Math.round(r.height)}`
     tagBadge.textContent = label
     tagBadge.style.display = 'block'
-    const badgeTop = r.top >= 26 ? r.top - 24 : r.bottom + 6
-    tagBadge.style.left = Math.max(6, Math.min(window.innerWidth - 200, r.left)) + 'px'
+    const badgeTop = r.top >= 28 ? r.top - 26 : r.bottom + 6
+    tagBadge.style.left = Math.max(8, Math.min(window.innerWidth - 220, r.left)) + 'px'
     tagBadge.style.top = badgeTop + 'px'
 
     if (!showGuides) {
@@ -147,7 +201,7 @@
       return
     }
 
-    const cs = getComputedStyle(el)
+    const cs = getComputedStyle(target)
     const pt = pxNum(cs.paddingTop)
     const pr = pxNum(cs.paddingRight)
     const pb = pxNum(cs.paddingBottom)
@@ -204,7 +258,6 @@
   }
 
   function sourceOf(el) {
-    // 1. Deterministic `data-uitune-src="src/Card.tsx:17"` attribute from `uitune/vite`
     const stampedEl = el.closest?.('[data-uitune-src]')
     if (stampedEl) {
       const raw = stampedEl.getAttribute('data-uitune-src') || ''
@@ -215,7 +268,6 @@
       if (raw) return { file: raw, line: 0 }
     }
 
-    // 2. React 19 `_debugStack` / React 18 `_debugSource` / Vue 3 `__file`
     for (let cur = el; cur; cur = cur.parentElement) {
       const fk = Object.keys(cur).find((k) => k.startsWith('__reactFiber$'))
       if (fk) {
@@ -247,6 +299,26 @@
     return raw.trim().replace(/\s+/g, ' ')
   }
 
+  function collectAncestors(el) {
+    const out = []
+    let cur = el.parentElement
+    while (cur && cur !== document.body && cur !== document.documentElement && out.length < 4) {
+      if (cur.id && /^[a-zA-Z_-][\w-]*$/.test(cur.id)) {
+        out.push('#' + cur.id)
+      } else {
+        const cls = cleanClassName(cur)
+        if (cls) {
+          const semantic = cls
+            .split(' ')
+            .find((c) => /^[a-zA-Z_-][\w-]*$/.test(c) && !/[:[\]/]/.test(c))
+          if (semantic) out.push('.' + semantic)
+        }
+      }
+      cur = cur.parentElement
+    }
+    return out
+  }
+
   function describe(el) {
     const r = el.getBoundingClientRect()
     const cs = getComputedStyle(el)
@@ -259,6 +331,7 @@
       tag: el.tagName.toLowerCase(),
       id: el.id || '',
       className: cleanClassName(el),
+      ancestors: collectAncestors(el),
       text: directText,
       component: componentOf(el),
       sourceFile: src.file || '',
@@ -294,13 +367,13 @@
   }
 
   // ==========================================================================
-  // Real-Time WebSocket Sync (`/__uitune_ws`) for Mobile <-> Mac Remote Panel
+  // Real-Time WebSocket Sync (`/__uitune_ws`) for Mobile <-> Mac Studio Panel
   // ==========================================================================
   let ws = null
   function connectWs() {
     if (demoMode || !bridgeToken) return
     try {
-      const base = bridgeBase ? new URL(bridgeBase) : new URL(window.location.origin)
+      const base = new URL(bridgeBase || '/', window.location.origin)
       const wsProto = base.protocol === 'https:' ? 'wss:' : 'ws:'
       const wsUrl = `${wsProto}//${base.host}/__uitune_ws?token=${encodeURIComponent(bridgeToken)}&kind=${encodeURIComponent(deviceKind())}&route=${encodeURIComponent(location.pathname)}`
       ws = new WebSocket(wsUrl)
@@ -349,7 +422,7 @@
   }
 
   // ==========================================================================
-  // Shadow-DOM Direct-Manipulation HUD (Scrubbing + Presets + Inspect + Mobile Sheet)
+  // Apple macOS Sequoia Frosted Vibrancy Inspector HUD (Shadow DOM)
   // ==========================================================================
   const host = document.createElement('div')
   host.id = '__uitune_hud_host'
@@ -361,122 +434,236 @@
   const styleEl = document.createElement('style')
   styleEl.textContent = `
     :host { all: initial; }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
     .ut-root {
-      position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
-      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      font-size: 12px; color: #f3f4f6; user-select: none;
+      position: fixed; right: 18px; bottom: 18px; z-index: 2147483647;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+      font-size: 12px; color: #1d1d1f; user-select: none;
       display: flex; flex-direction: column; align-items: flex-end;
+      pointer-events: none;
     }
+
+    /* Floating Apple Capsule Dock */
     .ut-pill {
+      pointer-events: auto;
       display: inline-flex; align-items: center; gap: 6px;
-      background: rgba(15, 17, 23, 0.93); backdrop-filter: blur(16px);
-      border: 1px solid rgba(255,255,255,0.14); border-radius: 999px;
-      padding: 6px 11px; box-shadow: 0 12px 32px rgba(0,0,0,0.36);
+      background: rgba(250, 250, 252, 0.86);
+      backdrop-filter: saturate(180%) blur(28px);
+      -webkit-backdrop-filter: saturate(180%) blur(28px);
+      border-radius: 999px;
+      padding: 5px 6px 5px 12px;
+      box-shadow:
+        0 0 0 0.5px rgba(0, 0, 0, 0.10),
+        0 10px 30px rgba(0, 0, 0, 0.12),
+        0 2px 8px rgba(0, 0, 0, 0.05),
+        inset 0 1px 0 rgba(255, 255, 255, 0.85);
     }
     .ut-dot {
-      width: 8px; height: 8px; border-radius: 50%; background: #10b981;
-      box-shadow: 0 0 9px rgba(16,185,129,0.8);
+      width: 7px; height: 7px; border-radius: 50%; background: #34c759;
+      box-shadow: 0 0 0 2.5px rgba(52, 199, 89, 0.18);
     }
-    .ut-brand { font-weight: 700; letter-spacing: -0.02em; color: #fff; font-size: 12.5px; padding-right: 2px; }
+    .ut-brand {
+      font-weight: 600; letter-spacing: -0.02em; color: #1d1d1f; font-size: 12.5px; margin-right: 2px;
+    }
+
     button {
       all: unset; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-      gap: 4px; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 500;
-      color: #d1d5db; background: rgba(255,255,255,0.07); transition: all 0.14s ease;
+      gap: 4px; border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 500;
+      color: #1d1d1f; background: rgba(0, 0, 0, 0.05);
+      transition: background 0.16s ease, color 0.16s ease, transform 0.1s ease, box-shadow 0.16s ease;
     }
-    button:hover { background: rgba(255,255,255,0.15); color: #fff; }
-    button.active { background: #7c3aed; color: #fff; box-shadow: 0 0 12px rgba(124,58,237,0.45); }
-    button.primary {
-      background: #10b981; color: #022c22; font-weight: 600; border-radius: 8px; padding: 6.5px 11px;
+    button:hover { background: rgba(0, 0, 0, 0.09); }
+    button:active { transform: scale(0.98); }
+    button.active {
+      background: #0071e3; color: #ffffff;
+      box-shadow: 0 2px 8px rgba(0, 113, 227, 0.30);
     }
-    button.primary:hover { background: #34d399; }
-    button.ai {
-      background: rgba(124, 58, 237, 0.24); border: 1px solid rgba(167,139,250,0.35);
-      color: #e9d5ff; border-radius: 8px; padding: 6px 11px;
-    }
-    button.ai:hover { background: rgba(124, 58, 237, 0.42); color: #fff; }
+    button.active:hover { background: #0077ed; }
+
+    /* Main Inspector Panel */
     .ut-panel {
-      width: 318px; margin-bottom: 10px;
-      background: rgba(15, 17, 23, 0.96); backdrop-filter: blur(20px);
-      border: 1px solid rgba(255,255,255,0.14); border-radius: 15px;
-      padding: 12px; box-shadow: 0 22px 54px rgba(0,0,0,0.5);
-      display: none; flex-direction: column; gap: 9px;
-      max-height: calc(100vh - 84px); overflow-y: auto;
+      pointer-events: auto;
+      width: 326px; margin-bottom: 10px;
+      background: rgba(245, 245, 247, 0.86);
+      backdrop-filter: saturate(190%) blur(34px);
+      -webkit-backdrop-filter: saturate(190%) blur(34px);
+      border-radius: 20px;
+      padding: 13px;
+      box-shadow:
+        0 0 0 0.5px rgba(0, 0, 0, 0.12),
+        0 24px 60px rgba(0, 0, 0, 0.16),
+        0 6px 18px rgba(0, 0, 0, 0.06),
+        inset 0 1px 0 rgba(255, 255, 255, 0.88);
+      display: none; flex-direction: column; gap: 10px;
+      max-height: calc(100vh - 86px); overflow-y: auto;
     }
+    .ut-panel::-webkit-scrollbar { width: 5px; }
+    .ut-panel::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.14); border-radius: 99px; }
     .ut-panel.open { display: flex; }
+
+    /* Top Header */
     .ut-head {
-      display: flex; align-items: flex-start; justify-content: space-between; gap: 6px;
-      cursor: grab; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      cursor: grab; padding: 1px 2px 2px;
     }
-    .ut-title { font-weight: 600; font-size: 12.5px; color: #fff; word-break: break-all; }
-    .ut-sub {
-      font-size: 10.5px; color: #9ca3af; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      margin-top: 2px; word-break: break-all;
+    .ut-head:active { cursor: grabbing; }
+    .ut-title-wrap { min-width: 0; flex: 1; }
+    .ut-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .ut-title {
+      font-weight: 600; font-size: 13.5px; letter-spacing: -0.015em; color: #1d1d1f;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
     }
-    .ut-nav-btns { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
-    .ut-icon-btn { border-radius: 6px; padding: 3px 6px; font-size: 11.5px; background: rgba(255,255,255,0.06); }
+    .ut-hmr-toggle {
+      display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+      font-size: 10.5px; font-weight: 500; padding: 1.5px 7px; border-radius: 999px;
+      background: rgba(52, 199, 89, 0.13); color: #15803d;
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    .ut-hmr-toggle.off { background: rgba(0, 0, 0, 0.06); color: #6e6e73; }
+    .ut-hmr-toggle i {
+      width: 5.5px; height: 5.5px; border-radius: 50%; background: #34c759; display: inline-block;
+    }
+    .ut-hmr-toggle.off i { background: #86868b; }
+    .ut-hmr-toggle.syncing { background: rgba(0, 113, 227, 0.12); color: #0071e3; }
+    .ut-hmr-toggle.syncing i { background: #0071e3; }
+
+    .ut-nav-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .ut-icon-btn {
+      width: 24px; height: 24px; padding: 0; border-radius: 50%;
+      font-size: 11.5px; color: #515154; background: rgba(0, 0, 0, 0.055);
+    }
+    .ut-icon-btn:hover { background: rgba(0, 0, 0, 0.11); color: #1d1d1f; }
+
+    /* macOS Native Segmented Control */
     .ut-tabs {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
-      background: rgba(255,255,255,0.05); padding: 3px; border-radius: 8px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 2px;
+      background: rgba(118, 118, 128, 0.12); padding: 2.5px; border-radius: 9px;
     }
-    .ut-tab { border-radius: 6px; padding: 4px 0; font-size: 11px; background: transparent; color: #9ca3af; }
-    .ut-tab.on { background: rgba(255,255,255,0.12); color: #fff; font-weight: 600; }
-    .ut-legend {
-      display: flex; align-items: center; gap: 10px; font-size: 10.5px; color: #9ca3af;
+    .ut-tab {
+      border-radius: 7px; padding: 4.5px 0; font-size: 11.5px; font-weight: 500;
+      background: transparent; color: #6e6e73;
     }
-    .ut-leg-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
-    .ut-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
-    .ut-field { display: flex; flex-direction: column; gap: 3px; }
+    .ut-tab:hover { background: transparent; color: #1d1d1f; }
+    .ut-tab.on {
+      background: #ffffff; color: #1d1d1f; font-weight: 600;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+    }
+
+    /* Grouped Apple Inset Cards */
+    .ut-sections { display: flex; flex-direction: column; gap: 8px; }
+    .ut-group {
+      background: rgba(255, 255, 255, 0.84);
+      border-radius: 13px;
+      padding: 10px 11px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02), inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .ut-group-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 10.5px; font-weight: 600; color: #86868b; letter-spacing: 0.01em;
+    }
+    .ut-group-hint { font-weight: 400; font-size: 10px; color: #a1a1a6; }
+    .ut-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .ut-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .ut-field.wide { grid-column: span 2; }
     .ut-lbl {
       display: flex; align-items: center; justify-content: space-between;
-      font-size: 10.5px; color: #9ca3af; font-weight: 500;
+      font-size: 11px; color: #515154; font-weight: 500;
     }
-    .ut-lbl.scrub { cursor: ew-resize; color: #cbd5e1; }
-    .ut-lbl.scrub:hover { color: #a78bfa; }
-    .ut-scrub-hint { font-size: 9.5px; opacity: 0.6; }
-    .ut-inp-row { display: flex; align-items: center; gap: 5px; }
+    .ut-lbl.scrub { cursor: ew-resize; }
+    .ut-lbl.scrub:hover { color: #0071e3; }
+    .ut-scrub-hint {
+      font-size: 10px; color: #a1a1a6; font-weight: 400;
+    }
+    .ut-lbl.scrub:hover .ut-scrub-hint { color: #0071e3; }
+
+    .ut-inp-row { display: flex; align-items: center; gap: 6px; }
     input[type="text"] {
       all: unset; box-sizing: border-box; width: 100%;
-      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.11);
-      border-radius: 6px; padding: 4.5px 7px; font-size: 11.5px; color: #f9fafb;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: rgba(118, 118, 128, 0.08);
+      border-radius: 7.5px; padding: 5px 8px; font-size: 12px; color: #1d1d1f;
+      font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+      transition: background 0.15s ease, box-shadow 0.15s ease;
     }
-    input[type="text"]:focus { border-color: #8b5cf6; background: rgba(255,255,255,0.11); }
-    input[type="color"] {
-      appearance: none; -webkit-appearance: none; border: 1px solid rgba(255,255,255,0.22);
-      width: 24px; height: 24px; border-radius: 6px; padding: 0; background: transparent; cursor: pointer; flex-shrink: 0;
+    input[type="text"].prose-inp {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
     }
-    .ut-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+    input[type="text"]:hover { background: rgba(118, 118, 128, 0.12); }
+    input[type="text"]:focus {
+      background: #ffffff;
+      box-shadow: inset 0 0 0 1px #0071e3, 0 0 0 3px rgba(0, 113, 227, 0.16);
+    }
+
+    /* Apple Circular Color Well */
+    .ut-color-well {
+      position: relative; width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14), 0 1px 2px rgba(0, 0, 0, 0.06);
+      overflow: hidden; cursor: pointer;
+    }
+    .ut-color-well input[type="color"] {
+      position: absolute; inset: -6px; width: 36px; height: 36px;
+      opacity: 0; cursor: pointer; border: 0; padding: 0;
+    }
+
+    /* Preset Segmented Pills */
+    .ut-chips {
+      display: flex; gap: 3px; background: rgba(118, 118, 128, 0.08);
+      padding: 2px; border-radius: 7px; margin-top: 1px;
+    }
     .ut-chip {
-      border-radius: 5px; padding: 2px 6px; font-size: 10px;
-      background: rgba(255,255,255,0.05); color: #9ca3af;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      flex: 1; border-radius: 5.5px; padding: 3px 4px; font-size: 10.5px; font-weight: 500;
+      background: transparent; color: #6e6e73;
+      font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     }
-    .ut-chip:hover { background: rgba(139,92,246,0.28); color: #fff; }
-    .ut-inspect-list {
-      display: flex; flex-direction: column; gap: 5px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    .ut-chip:hover { background: rgba(255, 255, 255, 0.72); color: #1d1d1f; }
+    .ut-chip.on {
+      background: #ffffff; color: #0071e3; font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Inspect Metadata Rows */
+    .ut-inspect-card {
+      background: rgba(255, 255, 255, 0.84); border-radius: 13px; padding: 6px 11px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02), inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+      display: flex; flex-direction: column;
     }
     .ut-kv {
-      display: flex; justify-content: space-between; gap: 8px;
-      padding: 4px 6px; border-radius: 6px; background: rgba(255,255,255,0.04);
+      display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+      padding: 6px 0; border-bottom: 0.5px solid rgba(0, 0, 0, 0.06);
+      font-size: 11.5px;
     }
-    .ut-kv span:first-child { color: #9ca3af; flex-shrink: 0; }
-    .ut-kv span:last-child { color: #e5e7eb; text-align: right; word-break: break-all; }
+    .ut-kv:last-child { border-bottom: none; }
+    .ut-kv span:first-child { color: #6e6e73; flex-shrink: 0; }
+    .ut-kv span:last-child {
+      color: #1d1d1f; text-align: right; word-break: break-all;
+      font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    }
+
+    /* Status & Footer Actions */
     .ut-status {
-      font-size: 11px; color: #a7f3d0; background: rgba(16,185,129,0.13);
-      border: 1px solid rgba(16,185,129,0.28); border-radius: 8px; padding: 6px 8px;
+      font-size: 11px; font-weight: 500; color: #15803d;
+      background: rgba(52, 199, 89, 0.13);
+      border-radius: 9px; padding: 6px 10px;
       display: none; line-height: 1.35;
     }
-    .ut-status.warn { color: #fde68a; background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.3); }
+    .ut-status.warn { color: #b45309; background: rgba(245, 158, 11, 0.14); }
     .ut-status.show { display: block; }
+
     .ut-actions { display: flex; align-items: center; gap: 6px; }
-    .ut-actions button { flex: 1; white-space: nowrap; }
+    button.primary {
+      flex: 1; background: #0071e3; color: #ffffff; font-weight: 500;
+      border-radius: 10px; padding: 7.5px 12px; font-size: 12px;
+      box-shadow: 0 1px 2px rgba(0, 113, 227, 0.20);
+    }
+    button.primary:hover { background: #0077ed; }
+
     @media (max-width: 639px) {
-      .ut-root { left: 8px; right: 8px; bottom: 8px; align-items: stretch; }
-      .ut-panel { width: 100%; max-height: 52vh; }
-      .ut-pill { justify-content: space-between; }
+      .ut-root { top: 12px; right: 12px; bottom: auto; left: auto; align-items: flex-end; }
+      .ut-panel {
+        position: fixed; left: 10px; right: 10px; bottom: 10px;
+        width: auto; margin-bottom: 0; max-height: 52vh;
+      }
     }
   `
 
@@ -485,32 +672,28 @@
   rootWrap.innerHTML = `
     <div class="ut-panel" id="utPanel">
       <div class="ut-head" id="utDragHead">
-        <div>
-          <div class="ut-title" id="utTitle">&lt;element&gt;</div>
-          <div class="ut-sub" id="utSub"></div>
+        <div class="ut-title-wrap">
+          <div class="ut-title-row">
+            <div class="ut-title" id="utTitle">&lt;element&gt;</div>
+            <span class="ut-hmr-toggle" id="utHmrToggle" title="${tr('已开启实时同步：动态调参松手即写回源码并触发 HMR（点击可暂停为手动同步）', 'Real-time sync active: edits auto-write 1-line diffs & trigger HMR (click to pause)')}">
+              <i></i><span id="utHmrLabel">${tr('实时同步', 'Live Sync')}</span>
+            </span>
+          </div>
         </div>
         <div class="ut-nav-btns">
-          <button class="ut-icon-btn" id="utParentBtn" title="${tr('选中父元素', 'Select parent')}">↑</button>
-          <button class="ut-icon-btn" id="utChildBtn" title="${tr('选中子元素', 'Select child')}">↓</button>
-          <button class="ut-icon-btn" id="utCloseBtn" title="Close (Esc)">✕</button>
+          <button class="ut-icon-btn" id="utResetBtn" title="${tr('重置参数', 'Reset parameters')}">↺</button>
+          <button class="ut-icon-btn" id="utCloseBtn" title="${tr('关闭面板 (Esc)', 'Close (Esc)')}">✕</button>
         </div>
       </div>
       <div class="ut-tabs">
-        <button class="ut-tab on" id="utTabTune">${tr('实时调参 Tune', 'Tune Styles')}</button>
-        <button class="ut-tab" id="utTabInspect">${tr('内容检视 Inspect', 'Inspect DOM')}</button>
+        <button class="ut-tab on" id="utTabTune">${tr('外观样式', 'Appearance')}</button>
+        <button class="ut-tab" id="utTabInspect">${tr('元素属性', 'Inspect')}</button>
       </div>
-      <div class="ut-legend" id="utLegend">
-        <span><i class="ut-leg-swatch" style="background:rgba(16,185,129,0.65)"></i>Padding</span>
-        <span><i class="ut-leg-swatch" style="background:rgba(249,115,22,0.65)"></i>Margin</span>
-        <span style="margin-left:auto;font-size:10px;opacity:0.75">${tr('↔ 按住标签左右滑调值', '↔ Drag labels to scrub')}</span>
-      </div>
-      <div class="ut-grid" id="utTuneBody"></div>
-      <div class="ut-inspect-list" id="utInspectBody" style="display:none"></div>
+      <div class="ut-sections" id="utTuneBody"></div>
+      <div class="ut-inspect-card" id="utInspectBody" style="display:none"></div>
       <div class="ut-status" id="utStatus"></div>
-      <div class="ut-actions">
-        <button class="primary" id="utApplyBtn">${tr('写回最小 Diff', 'Apply Diff')}</button>
-        <button class="ai" id="utCopyAiBtn">${tr('复制给 AI', 'Copy for AI')}</button>
-        <button id="utResetBtn" style="flex:0;border-radius:8px;padding:6px 9px" title="${tr('还原修改', 'Reset tweaks')}">↺</button>
+      <div class="ut-actions" id="utActionsWrap">
+        <button class="primary" id="utApplyBtn">${tr('确定同步', 'Confirm & Sync')}</button>
       </div>
     </div>
     <div class="ut-pill">
@@ -519,10 +702,9 @@
         <span class="ut-brand">uitune</span>
       </span>
       <span style="display:inline-flex;align-items:center;gap:5px">
-        <button id="utPickBtn" title="${tr('或按住 Alt/Option 点击任意元素', 'Or hold Alt/Option + Click any element')}">
-          ${tr('点选', 'Pick')}
+        <button id="utPickBtn" title="${tr('开启后直接左键点选任意元素；按 Esc 恢复页面交互', 'Left-click any element to tune; press Esc to interact')}">
+          ${tr('点选调参', 'Pick')}
         </button>
-        ${panelUrl ? `<button id="utPanelBtn" title="${tr('打开跨端遥控面板 & 手机扫码', 'Open Remote Panel & Mobile QR')}">${tr('多端遥控 ↗', 'Remote ↗')}</button>` : ''}
       </span>
     </div>
   `
@@ -531,26 +713,53 @@
   const panelEl = shadow.getElementById('utPanel')
   const dragHead = shadow.getElementById('utDragHead')
   const titleEl = shadow.getElementById('utTitle')
-  const subEl = shadow.getElementById('utSub')
+  const hmrToggleEl = shadow.getElementById('utHmrToggle')
+  const hmrLabelEl = shadow.getElementById('utHmrLabel')
   const tuneBody = shadow.getElementById('utTuneBody')
   const inspectBody = shadow.getElementById('utInspectBody')
-  const legendEl = shadow.getElementById('utLegend')
   const tabTuneBtn = shadow.getElementById('utTabTune')
   const tabInspectBtn = shadow.getElementById('utTabInspect')
   const statusEl = shadow.getElementById('utStatus')
   const pickBtn = shadow.getElementById('utPickBtn')
-  const parentBtn = shadow.getElementById('utParentBtn')
-  const childBtn = shadow.getElementById('utChildBtn')
   const closeBtn = shadow.getElementById('utCloseBtn')
+  const actionsWrap = shadow.getElementById('utActionsWrap')
   const applyBtn = shadow.getElementById('utApplyBtn')
-  const copyAiBtn = shadow.getElementById('utCopyAiBtn')
   const resetBtn = shadow.getElementById('utResetBtn')
-  const remoteBtn = shadow.getElementById('utPanelBtn')
 
-  // Draggable HUD positioning on desktop
+  function renderHmrToggleState(syncing = false) {
+    hmrToggleEl.classList.toggle('off', !autoHmr && !syncing)
+    hmrToggleEl.classList.toggle('syncing', syncing)
+    hmrLabelEl.textContent = syncing
+      ? tr('同步中…', 'Syncing…')
+      : autoHmr
+        ? tr('实时同步', 'Live Sync')
+        : tr('手动同步', 'Manual')
+    if (applyBtn) {
+      applyBtn.textContent = syncing
+        ? tr('正在同步…', 'Syncing…')
+        : tr('确定同步', 'Confirm & Sync')
+    }
+  }
+  renderHmrToggleState(false)
+
+  hmrToggleEl.addEventListener('click', (e) => {
+    e.stopPropagation()
+    autoHmr = !autoHmr
+    try {
+      sessionStorage.setItem('__uitune_autohmr', autoHmr ? '1' : '0')
+    } catch {}
+    renderHmrToggleState(false)
+    if (autoHmr && (stagedTweaks.size > 0 || stagedText !== undefined)) {
+      scheduleAutoCommit(80)
+    }
+  })
+
+  // Draggable HUD positioning on desktop (with auto-dodge when element is under bottom-right HUD)
   let dragOffset = { x: 0, y: 0 }
+  let userDraggedHud = false
   dragHead.addEventListener('pointerdown', (e) => {
-    if (isMobileDevice() || e.target.closest('button')) return
+    if (isMobileDevice() || e.target.closest('button') || e.target.closest('#utHmrToggle')) return
+    userDraggedHud = true
     const startX = e.clientX - dragOffset.x
     const startY = e.clientY - dragOffset.y
     dragHead.setPointerCapture(e.pointerId)
@@ -567,6 +776,19 @@
     dragHead.addEventListener('pointerup', onUp)
   })
 
+  function autoPositionHudFor(el) {
+    if (userDraggedHud || isMobileDevice() || !el) return
+    const r = el.getBoundingClientRect()
+    const overlapsRightBottom =
+      r.right > window.innerWidth - 360 && r.bottom > Math.max(120, window.innerHeight - 540)
+    const targetX = overlapsRightBottom ? -Math.max(0, window.innerWidth - 362) : 0
+    if (dragOffset.x !== targetX) {
+      dragOffset.x = targetX
+      dragOffset.y = 0
+      rootWrap.style.transform = targetX ? `translate(${targetX}px, 0px)` : ''
+    }
+  }
+
   function showStatus(msg, warn = false) {
     statusEl.textContent = msg
     statusEl.className = 'ut-status show' + (warn ? ' warn' : '')
@@ -581,10 +803,10 @@
     activeTab = next
     tabTuneBtn.classList.toggle('on', next === 'tune')
     tabInspectBtn.classList.toggle('on', next === 'inspect')
-    tuneBody.style.display = next === 'tune' ? 'grid' : 'none'
-    legendEl.style.display = next === 'tune' ? 'flex' : 'none'
+    tuneBody.style.display = next === 'tune' ? 'flex' : 'none'
     inspectBody.style.display = next === 'inspect' ? 'flex' : 'none'
-    if (next === 'inspect' && selectedEl) renderInspectTab(selectedEl)
+    const target = rebindSelectedElIfReplaced()
+    if (next === 'inspect' && target) renderInspectTab(target)
   }
 
   tabTuneBtn.addEventListener('click', () => switchTab('tune'))
@@ -593,58 +815,222 @@
   function setPickMode(nextPick) {
     mode = nextPick ? 'pick' : 'interact'
     pickBtn.classList.toggle('active', mode === 'pick')
-    pickBtn.textContent = mode === 'pick' ? tr('选取中…', 'Picking…') : tr('点选', 'Pick')
+    pickBtn.textContent =
+      mode === 'pick' ? tr('点选中 · Esc 交互', 'Picking · Esc') : tr('点选调参', 'Pick')
     if (mode !== 'pick') hoverBox.style.display = 'none'
+    try {
+      if (!demoMode) sessionStorage.setItem('__uitune_pick', mode === 'pick' ? '1' : '0')
+    } catch {}
   }
+
+  try {
+    if (!demoMode && cfg.startInPick === undefined) {
+      const saved = sessionStorage.getItem('__uitune_pick')
+      if (saved === '1') mode = 'pick'
+    }
+  } catch {}
+  setPickMode(mode === 'pick')
 
   pickBtn.addEventListener('click', () => setPickMode(mode !== 'pick'))
-  if (remoteBtn && panelUrl) {
-    remoteBtn.addEventListener('click', () => window.open(panelUrl, '_blank'))
-  }
 
   function revertDomPreview() {
-    if (!selectedEl) return
-    if (baselineInlineStyle) selectedEl.setAttribute('style', baselineInlineStyle)
-    else selectedEl.removeAttribute('style')
+    const target = rebindSelectedElIfReplaced()
+    if (!target) return
+    if (baselineInlineStyle) target.setAttribute('style', baselineInlineStyle)
+    else target.removeAttribute('style')
     if (baselineText !== null && stagedText !== undefined) {
-      selectedEl.textContent = baselineText
+      target.textContent = baselineText
     }
     stagedTweaks.clear()
     stagedText = undefined
-    paintSelection(selectedEl, true)
+    paintSelection(target, true)
   }
 
-  parentBtn.addEventListener('click', () => {
-    if (selectedEl?.parentElement && selectedEl.parentElement !== document.documentElement) {
-      selectElement(selectedEl.parentElement)
-    }
-  })
-
-  childBtn.addEventListener('click', () => {
-    if (!selectedEl) return
-    const child = [...selectedEl.children].find((c) => !isOverlayEl(c))
-    if (child) selectElement(child)
-  })
-
   closeBtn.addEventListener('click', () => {
+    if (autoCommitTimer) {
+      clearTimeout(autoCommitTimer)
+      autoCommitTimer = null
+      if (autoHmr && (stagedTweaks.size > 0 || stagedText !== undefined)) {
+        void commitPatch({ auto: true })
+      }
+    }
     panelEl.classList.remove('open')
     selectedEl = null
+    selectedHint = null
     hideBoxModel()
     setPickMode(false)
   })
 
-  resetBtn.addEventListener('click', () => {
-    if (!selectedEl) return
+  async function performReset({ fromRemote = false } = {}) {
+    const target = rebindSelectedElIfReplaced()
+    if (!target) return
+    if (autoCommitTimer) {
+      clearTimeout(autoCommitTimer)
+      autoCommitTimer = null
+    }
+    if (clearInlineTimer) {
+      clearTimeout(clearInlineTimer)
+      clearInlineTimer = null
+    }
+    const hadStaged = stagedTweaks.size > 0 || stagedText !== undefined
+    const resetElement = {
+      ...(initialOriginDesc || baselineDesc || describe(target)),
+      lastSyncedPath
+    }
+
+    if (demoMode) {
+      const origin = demoOrigins.get(target)
+      if (origin) {
+        if (origin.inlineStyle) target.setAttribute('style', origin.inlineStyle)
+        else target.removeAttribute('style')
+        if (origin.text !== null) target.textContent = origin.text
+      } else {
+        if (baselineInlineStyle) target.setAttribute('style', baselineInlineStyle)
+        else target.removeAttribute('style')
+        if (baselineText !== null) target.textContent = baselineText
+      }
+      stagedTweaks.clear()
+      stagedText = undefined
+      if (typeof cfg.onDemoReset === 'function') {
+        cfg.onDemoReset({ element: origin?.desc || resetElement })
+      }
+      renderInspector(target, false)
+      showStatus(tr('✓ 已重置参数', '✓ Parameters reset'))
+      return
+    }
+
     revertDomPreview()
-    renderInspector(selectedEl)
-    clearStatus()
+
+    if (!fromRemote && bridgeToken) {
+      try {
+        renderHmrToggleState(true)
+        const res = await fetch(bridgeBase + '/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
+          body: JSON.stringify({ element: resetElement })
+        })
+        const data = await res.json().catch(() => ({}))
+        renderHmrToggleState(false)
+        if (res.ok && data.reset) {
+          appliedTweaks.clear()
+          appliedText = undefined
+          lastSyncedPath = ''
+          setTimeout(() => {
+            const cur = rebindSelectedElIfReplaced()
+            if (cur) {
+              if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
+              else cur.removeAttribute('style')
+              renderInspector(cur, false)
+              showStatus(tr('✓ 已重置参数并热更回写', '✓ Parameters reset via HMR'))
+              broadcastSelection()
+            }
+          }, 260)
+          setTimeout(() => {
+            if (stagedTweaks.size > 0 || isScrubbing || !selectedEl) return
+            const cur2 = rebindSelectedElIfReplaced()
+            if (cur2) {
+              renderInspector(cur2, true)
+            }
+          }, 520)
+          return
+        }
+      } catch {
+        renderHmrToggleState(false)
+      }
+    }
+
+    renderInspector(target, true)
     broadcastSelection()
+    if (hadStaged) {
+      showStatus(tr('✓ 已重置未同步的修改', '✓ Unsynced tweaks reset'))
+    } else if (fromRemote) {
+      showStatus(tr('✓ 已重置参数', '✓ Parameters reset'))
+    } else {
+      showStatus(tr('当前已是初始参数', 'Already at original parameters'))
+    }
+  }
+
+  resetBtn.addEventListener('click', () => {
+    void performReset({ fromRemote: false })
   })
 
-  function toHex(rgb) {
-    const m = String(rgb || '').match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
-    if (!m) return '#111827'
-    return '#' + [m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, '0')).join('')
+  function formatColorDisplay(raw) {
+    const s = String(raw || '').trim()
+    if (!s) return '#000000'
+    const m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i)
+    if (!m) return s.startsWith('#') ? s.toUpperCase() : s
+    if (m[4] !== undefined && Number(m[4]) === 0) return tr('透明', 'Transparent')
+    if (m[4] !== undefined && Number(m[4]) < 1) return s
+    return (
+      '#' +
+      [m[1], m[2], m[3]]
+        .map((n) =>
+          Math.max(0, Math.min(255, Number(n)))
+            .toString(16)
+            .padStart(2, '0')
+        )
+        .join('')
+        .toUpperCase()
+    )
+  }
+
+  function toHexForPicker(raw) {
+    const m = String(raw || '').match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+    if (m) {
+      return (
+        '#' +
+        [m[1], m[2], m[3]]
+          .map((n) =>
+            Math.max(0, Math.min(255, Number(n)))
+              .toString(16)
+              .padStart(2, '0')
+          )
+          .join('')
+      )
+    }
+    if (/^#[0-9a-f]{6}$/i.test(String(raw || '').trim())) return String(raw).trim()
+    return '#1d1d1f'
+  }
+
+  const LENGTH_PROPS = new Set([
+    'padding',
+    'margin',
+    'border-radius',
+    'gap',
+    'font-size',
+    'width',
+    'height',
+    'line-height',
+    'letter-spacing'
+  ])
+
+  function normalizeCssInput(val, prop) {
+    const v = String(val ?? '').trim()
+    if (!v) return ''
+    if (v === tr('透明', 'Transparent')) return 'transparent'
+    if (!LENGTH_PROPS.has(prop)) return v
+    return v
+      .split(/\s+/)
+      .map((tok) => (/^-?\d+(?:\.\d+)?$/.test(tok) ? `${tok}px` : tok))
+      .join(' ')
+  }
+
+  function isValidLiveCssInput(val, prop) {
+    const v = String(val || '').trim()
+    if (!v) return false
+    if (prop === 'color' || prop === 'background-color') {
+      return (
+        /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v) ||
+        /^rgba?\([^)]+\)$/i.test(v) ||
+        v === 'transparent'
+      )
+    }
+    if (prop === 'font-weight') {
+      return /^(?:[1-9]00|normal|bold|medium|semibold)$/i.test(v)
+    }
+    return /^(?:auto|normal|0|-?\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw)?)(?:\s+(?:auto|normal|0|-?\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw)?)){0,3}$/i.test(
+      v
+    )
   }
 
   function stepCssValue(raw, delta, prop) {
@@ -668,69 +1054,240 @@
     return updated.join(' ')
   }
 
-  const CONTROLS = [
+  const SECTIONS = [
     {
-      prop: 'padding',
-      label: tr('内边距 Padding', 'Padding'),
-      key: 'padding',
-      scrub: true,
-      presets: ['6px 12px', '10px 16px', '12px 24px', '16px 32px']
+      title: tr('间距与圆角', 'Spacing & Corners'),
+      hint: tr('按住标签 ↔ 左右滑调', 'Drag label ↔ to scrub'),
+      controls: [
+        {
+          prop: 'padding',
+          label: tr('内边距', 'Padding'),
+          key: 'padding',
+          scrub: true,
+          wide: true,
+          presets: ['6px 12px', '8px 16px', '12px 20px', '16px 28px']
+        },
+        {
+          prop: 'border-radius',
+          label: tr('圆角', 'Radius'),
+          key: 'borderRadius',
+          scrub: true,
+          wide: true,
+          presets: ['0px', '6px', '8px', '12px', '16px', '9999px']
+        },
+        { prop: 'margin', label: tr('外边距', 'Margin'), key: 'margin', scrub: true },
+        { prop: 'gap', label: tr('元素间距', 'Gap'), key: 'gap', scrub: true }
+      ]
     },
     {
-      prop: 'border-radius',
-      label: tr('圆角 Radius', 'Radius'),
-      key: 'borderRadius',
-      scrub: true,
-      presets: ['0px', '8px', '12px', '16px', '9999px']
+      title: tr('文字排版', 'Typography'),
+      controls: [
+        { prop: 'font-size', label: tr('字号', 'Font Size'), key: 'fontSize', scrub: true },
+        { prop: 'font-weight', label: tr('字重', 'Weight'), key: 'fontWeight', scrub: true }
+      ]
     },
-    { prop: 'margin', label: tr('外边距 Margin', 'Margin'), key: 'margin', scrub: true },
-    { prop: 'gap', label: tr('间距 Gap', 'Gap'), key: 'gap', scrub: true },
-    { prop: 'font-size', label: tr('字号 Font Size', 'Font Size'), key: 'fontSize', scrub: true },
-    { prop: 'font-weight', label: tr('字重 Weight', 'Weight'), key: 'fontWeight', scrub: true },
-    { prop: 'color', label: tr('文字颜色 Text', 'Text Color'), key: 'color', color: true },
     {
-      prop: 'background-color',
-      label: tr('背景填充 Fill', 'Background'),
-      key: 'backgroundColor',
-      color: true
+      title: tr('色彩与填充', 'Color & Fill'),
+      controls: [
+        { prop: 'color', label: tr('文字色', 'Text Color'), key: 'color', color: true },
+        {
+          prop: 'background-color',
+          label: tr('背景色', 'Background'),
+          key: 'backgroundColor',
+          color: true
+        }
+      ]
     }
   ]
 
+  const ALL_CONTROLS = SECTIONS.flatMap((s) => s.controls)
   const inputRefs = new Map()
+  const chipGroupRefs = new Map()
+  const swatchRefs = new Map()
 
-  function applyLiveTweak(prop, value, syncInput = true) {
-    if (!selectedEl || !baselineDesc) return
-    const clean = String(value || '').trim()
+  function updateActiveChipHighlight(prop, value) {
+    const chips = chipGroupRefs.get(prop)
+    if (!chips) return
+    const norm = String(value || '').trim()
+    for (const btn of chips) {
+      btn.classList.toggle('on', btn.getAttribute('data-preset') === norm)
+    }
+  }
+
+  function scheduleAutoCommit(delayMs = 220) {
+    if (!autoHmr) return
+    if (demoMode) {
+      if (typeof cfg.onDemoApply === 'function' && baselineDesc) {
+        const res = cfg.onDemoApply({
+          element: baselineDesc,
+          tweaks: [...stagedTweaks.values()],
+          nextText: stagedText
+        })
+        if (res?.message) showStatus(res.message)
+      }
+      return
+    }
+    if (isScrubbing) return
+    if (autoCommitTimer) clearTimeout(autoCommitTimer)
+    autoCommitTimer = setTimeout(() => {
+      autoCommitTimer = null
+      void commitPatch({ auto: true })
+    }, delayMs)
+  }
+
+  function applyLiveTweak(prop, value, syncInput = true, triggerAuto = true, delayMs = 220) {
+    const target = rebindSelectedElIfReplaced()
+    if (!target || !baselineDesc) return
+    const clean = normalizeCssInput(value, prop)
     if (!clean) return
-    const ctrl = CONTROLS.find((c) => c.prop === prop)
+    const ctrl = ALL_CONTROLS.find((c) => c.prop === prop)
     const before = ctrl ? baselineDesc.styles[ctrl.key] || '' : ''
-    selectedEl.style.setProperty(prop, clean, 'important')
+    target.style.setProperty(prop, clean, 'important')
     stagedTweaks.set(prop, { prop, before, after: clean })
     if (syncInput && inputRefs.has(prop)) {
-      inputRefs.get(prop).value = clean
+      inputRefs.get(prop).value = ctrl?.color ? formatColorDisplay(clean) : clean
     }
-    paintSelection(selectedEl, true)
-    if (activeTab === 'inspect') renderInspectTab(selectedEl)
+    if (ctrl?.color && swatchRefs.has(prop)) {
+      swatchRefs.get(prop).style.background = clean === 'transparent' ? 'transparent' : clean
+    }
+    updateActiveChipHighlight(prop, clean)
+    paintSelection(target, true)
+    if (activeTab === 'inspect') renderInspectTab(target)
     broadcastSelection()
+    if (demoMode && autoHmr) {
+      scheduleAutoCommit(0)
+    } else if (triggerAuto) {
+      scheduleAutoCommit(delayMs)
+    }
+  }
+
+  async function commitPatch({ auto = false, snapshot = null } = {}) {
+    if (autoCommitTimer) {
+      clearTimeout(autoCommitTimer)
+      autoCommitTimer = null
+    }
+    const targetDesc = snapshot ? snapshot.element : baselineDesc
+    const tweaksList = snapshot ? snapshot.tweaks : [...stagedTweaks.values()]
+    const textNext = snapshot ? snapshot.nextText : stagedText
+
+    if (!targetDesc) return
+    if (!tweaksList.length && textNext === undefined) {
+      if (!auto) {
+        if (lastSyncedPath) {
+          showStatus(tr(`✓ 已实时热更同步至 ${lastSyncedPath}`, `✓ Synced to ${lastSyncedPath}`))
+        } else {
+          showStatus(tr('请先滑动或输入需要调整的参数', 'Scrub or tweak a parameter first'), true)
+        }
+      }
+      return
+    }
+
+    if (demoMode && typeof cfg.onDemoApply === 'function') {
+      const target = rebindSelectedElIfReplaced()
+      const res = cfg.onDemoApply({
+        element: targetDesc,
+        tweaks: tweaksList,
+        nextText: textNext
+      })
+      if (target) {
+        baselineInlineStyle = target.getAttribute('style') || ''
+        baselineDesc = describe(target)
+      }
+      stagedTweaks.clear()
+      stagedText = undefined
+      showStatus(
+        res?.message || tr('✓ 已按最小 Diff 更新示例源码', '✓ Minimal 1-line diff applied')
+      )
+      return
+    }
+
+    try {
+      renderHmrToggleState(true)
+      const res = await fetch(bridgeBase + '/quick-patch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
+        body: JSON.stringify({
+          element: targetDesc,
+          tweaks: tweaksList,
+          ...(textNext !== undefined ? { nextText: textNext } : {})
+        })
+      })
+      const data = await res.json().catch(() => ({}))
+      renderHmrToggleState(false)
+
+      if (!res.ok || !data.ok) {
+        if (!snapshot) {
+          showStatus(
+            data.error ||
+              tr('未匹配到可直写的静态样式规则', 'Could not locate unique static style target'),
+            true
+          )
+        }
+        return
+      }
+
+      lastSyncedPath = data.path || ''
+      if (!snapshot) {
+        for (const t of tweaksList) {
+          const prev = appliedTweaks.get(t.prop)
+          appliedTweaks.set(t.prop, {
+            prop: t.prop,
+            before: prev ? prev.before : t.before,
+            after: t.after
+          })
+        }
+        if (textNext !== undefined) appliedText = textNext
+        stagedTweaks.clear()
+        stagedText = undefined
+
+        const shortPath = String(data.path || '')
+          .split('/')
+          .slice(-2)
+          .join('/')
+        showStatus(
+          auto
+            ? tr(`✓ 已实时同步 · ${shortPath}`, `✓ Live synced · ${shortPath}`)
+            : tr(`✓ 已按最小 Diff 写回 ${data.path}`, `✓ Minimal diff written to ${data.path}`)
+        )
+
+        // Wait briefly for Vite CSS/React HMR to apply before clearing temporary inline preview!
+        if (clearInlineTimer) clearTimeout(clearInlineTimer)
+        clearInlineTimer = setTimeout(() => {
+          clearInlineTimer = null
+          if (stagedTweaks.size > 0 || isScrubbing) return
+          const cur = rebindSelectedElIfReplaced()
+          if (!cur) return
+          if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
+          else cur.removeAttribute('style')
+          baselineDesc = describe(cur)
+          paintSelection(cur, true)
+        }, 340)
+      }
+    } catch (err) {
+      renderHmrToggleState(false)
+      if (!snapshot) {
+        showStatus(err instanceof Error ? err.message : 'Write failed', true)
+      }
+    }
   }
 
   function renderInspectTab(el) {
     const d = describe(el)
     const rows = [
-      [tr('组件 Component', 'Component'), d.component || '—'],
+      [tr('所属组件', 'Component'), d.component || '—'],
       [
-        tr('源码位置 Source', 'Source'),
+        tr('源码定位', 'Source'),
         d.sourceFile ? `${d.sourceFile}${d.sourceLine ? ':' + d.sourceLine : ''}` : '—'
       ],
-      [tr('尺寸 Box Size', 'Box Size'), `${d.bounds.width} × ${d.bounds.height} px`],
-      ['Display', d.styles.display],
+      [tr('渲染尺寸', 'Box Size'), `${d.bounds.width} × ${d.bounds.height} px`],
+      [tr('布局模式', 'Display'), d.styles.display],
       [
-        tr('字体 Font', 'Font'),
+        tr('字体信息', 'Font'),
         `${d.styles.fontFamily} · ${d.styles.fontSize} / ${d.styles.lineHeight}`
       ],
-      ['Padding / Margin', `${d.styles.padding} · ${d.styles.margin}`],
-      ['Classes', d.className || '—'],
-      [tr('文本 Text', 'Text'), d.text ? JSON.stringify(d.text) : '—']
+      [tr('盒模型间距', 'Padding / Margin'), `${d.styles.padding} · ${d.styles.margin}`],
+      [tr('样式类名', 'Classes'), d.className || '—'],
+      [tr('文本节点', 'Text'), d.text ? JSON.stringify(d.text) : '—']
     ]
     inspectBody.innerHTML = ''
     for (const [k, v] of rows) {
@@ -745,134 +1302,203 @@
     }
   }
 
-  function renderInspector(el) {
+  function renderInspector(el, keepOrigin = false) {
     baselineDesc = describe(el)
+    if (demoMode && !demoOrigins.has(el)) {
+      demoOrigins.set(el, {
+        inlineStyle: el.getAttribute('style') || '',
+        text: baselineDesc.text ? el.textContent : null,
+        desc: JSON.parse(JSON.stringify(baselineDesc))
+      })
+    }
+    if (!keepOrigin) {
+      initialOriginDesc = JSON.parse(JSON.stringify(baselineDesc))
+      appliedTweaks.clear()
+      appliedText = undefined
+      lastSyncedPath = ''
+    }
     baselineInlineStyle = el.getAttribute('style') || ''
     baselineText = baselineDesc.text ? el.textContent : null
     stagedTweaks.clear()
     stagedText = undefined
     inputRefs.clear()
-    clearStatus()
+    chipGroupRefs.clear()
+    swatchRefs.clear()
+    if (!keepOrigin) clearStatus()
 
     const comp = baselineDesc.component ? `${baselineDesc.component} · ` : ''
     titleEl.textContent = `${comp}<${baselineDesc.tag}>`
-    const loc = baselineDesc.sourceFile
-      ? `${baselineDesc.sourceFile.split('/').slice(-2).join('/')}${baselineDesc.sourceLine ? ':' + baselineDesc.sourceLine : ''}`
-      : baselineDesc.className
-        ? '.' + baselineDesc.className.split(' ').slice(0, 3).join('.')
-        : `${baselineDesc.bounds.width} × ${baselineDesc.bounds.height} px`
-    subEl.textContent = loc
 
     tuneBody.innerHTML = ''
 
+    // Group 0: Editable Text Content (only shown when element has direct text!)
     if (baselineDesc.text) {
+      const grp = document.createElement('div')
+      grp.className = 'ut-group'
       const wf = document.createElement('div')
       wf.className = 'ut-field wide'
       const lbl = document.createElement('div')
       lbl.className = 'ut-lbl'
-      lbl.textContent = tr('文本内容 Text', 'Text Content')
+      lbl.textContent = tr('文案内容', 'Text Content')
       const inp = document.createElement('input')
       inp.type = 'text'
+      inp.className = 'prose-inp'
       inp.value = baselineDesc.text
       inp.addEventListener('input', () => {
-        if (!selectedEl) return
-        selectedEl.textContent = inp.value
+        const cur = rebindSelectedElIfReplaced()
+        if (!cur) return
+        cur.textContent = inp.value
         stagedText = inp.value
-        paintSelection(selectedEl, true)
+        paintSelection(cur, true)
         broadcastSelection()
+        scheduleAutoCommit(360)
       })
-      inp.addEventListener('keydown', (e) => e.stopPropagation())
+      inp.addEventListener('keydown', (e) => {
+        e.stopPropagation()
+        if (e.key === 'Enter') void commitPatch({ auto: false })
+      })
       wf.append(lbl, inp)
-      tuneBody.appendChild(wf)
+      grp.appendChild(wf)
+      tuneBody.appendChild(grp)
     }
 
-    for (const ctrl of CONTROLS) {
-      const wf = document.createElement('div')
-      wf.className = ctrl.color || ctrl.presets ? 'ut-field wide' : 'ut-field'
-      const lbl = document.createElement('div')
-      lbl.className = 'ut-lbl' + (ctrl.scrub ? ' scrub' : '')
-      lbl.innerHTML = `<span>${ctrl.label}</span>${ctrl.scrub ? '<span class="ut-scrub-hint">↔</span>' : ''}`
+    for (const sec of SECTIONS) {
+      const grp = document.createElement('div')
+      grp.className = 'ut-group'
+      const hdr = document.createElement('div')
+      hdr.className = 'ut-group-hdr'
+      hdr.innerHTML = `<span>${sec.title}</span>${sec.hint ? `<span class="ut-group-hint">${sec.hint}</span>` : ''}`
+      grp.appendChild(hdr)
 
-      const row = document.createElement('div')
-      row.className = 'ut-inp-row'
-      const inp = document.createElement('input')
-      inp.type = 'text'
-      inp.setAttribute('data-prop', ctrl.prop)
-      inp.value = baselineDesc.styles[ctrl.key] || ''
-      inputRefs.set(ctrl.prop, inp)
+      const grid = document.createElement('div')
+      grid.className = 'ut-grid'
 
-      // Figma-style horizontal drag scrubbing on label!
-      if (ctrl.scrub) {
-        lbl.addEventListener('pointerdown', (pe) => {
-          pe.preventDefault()
-          const startX = pe.clientX
-          const startVal = inp.value || '0px'
-          lbl.setPointerCapture(pe.pointerId)
-          const onMove = (me) => {
-            const rawSteps = Math.round(
-              (me.clientX - startX) / (ctrl.prop === 'font-weight' ? 14 : 3)
-            )
-            const mult = me.shiftKey && ctrl.prop !== 'font-weight' ? 4 : 1
-            const next = stepCssValue(startVal, rawSteps * mult, ctrl.prop)
+      for (const ctrl of sec.controls) {
+        const wf = document.createElement('div')
+        wf.className = ctrl.wide ? 'ut-field wide' : 'ut-field'
+        const lbl = document.createElement('div')
+        lbl.className = 'ut-lbl' + (ctrl.scrub ? ' scrub' : '')
+        lbl.innerHTML = `<span>${ctrl.label}</span>${ctrl.scrub ? '<span class="ut-scrub-hint">↔</span>' : ''}`
+
+        const row = document.createElement('div')
+        row.className = 'ut-inp-row'
+        const inp = document.createElement('input')
+        inp.type = 'text'
+        inp.setAttribute('data-prop', ctrl.prop)
+        const rawInitial = baselineDesc.styles[ctrl.key] || ''
+        inp.value = ctrl.color ? formatColorDisplay(rawInitial) : rawInitial
+        inputRefs.set(ctrl.prop, inp)
+
+        // Figma / Xcode SwiftUI horizontal drag scrubbing on label
+        if (ctrl.scrub) {
+          lbl.addEventListener('pointerdown', (pe) => {
+            pe.preventDefault()
+            isScrubbing = true
+            const startX = pe.clientX
+            const startVal = inp.value || '0px'
+            lbl.setPointerCapture(pe.pointerId)
+            const onMove = (me) => {
+              const rawSteps = Math.round(
+                (me.clientX - startX) / (ctrl.prop === 'font-weight' ? 14 : 3)
+              )
+              const mult = me.shiftKey && ctrl.prop !== 'font-weight' ? 4 : 1
+              const next = stepCssValue(startVal, rawSteps * mult, ctrl.prop)
+              if (next) {
+                inp.value = next
+                applyLiveTweak(ctrl.prop, next, false, false)
+              }
+            }
+            const onUp = () => {
+              lbl.removeEventListener('pointermove', onMove)
+              lbl.removeEventListener('pointerup', onUp)
+              isScrubbing = false
+              if (stagedTweaks.has(ctrl.prop)) scheduleAutoCommit(90)
+            }
+            lbl.addEventListener('pointermove', onMove)
+            lbl.addEventListener('pointerup', onUp)
+          })
+        }
+
+        if (ctrl.color) {
+          const well = document.createElement('label')
+          well.className = 'ut-color-well'
+          const isTrans = /^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/i.test(rawInitial)
+          well.style.background = isTrans
+            ? 'repeating-conic-gradient(#e5e5ea 0% 25%, #ffffff 0% 50%) 50% / 8px 8px'
+            : rawInitial || '#ffffff'
+          const sw = document.createElement('input')
+          sw.type = 'color'
+          sw.value = toHexForPicker(rawInitial)
+          sw.addEventListener('input', () => {
+            const hex = sw.value.toUpperCase()
+            inp.value = hex
+            well.style.background = hex
+            applyLiveTweak(ctrl.prop, hex, false, true)
+          })
+          well.appendChild(sw)
+          swatchRefs.set(ctrl.prop, well)
+          row.appendChild(well)
+        }
+
+        // Live keystroke-by-keystroke preview (accepts bare numbers like `32` -> `32px`!) + debounced Auto-HMR!
+        inp.addEventListener('input', () => {
+          const v = inp.value.trim()
+          if (isValidLiveCssInput(v, ctrl.prop)) {
+            applyLiveTweak(ctrl.prop, v, false, true, 260)
+          }
+        })
+        inp.addEventListener('change', () => {
+          if (isValidLiveCssInput(inp.value, ctrl.prop)) {
+            applyLiveTweak(ctrl.prop, inp.value, true, true, 80)
+          }
+        })
+        inp.addEventListener('keydown', (ke) => {
+          ke.stopPropagation()
+          if (ke.key === 'Enter') {
+            if (isValidLiveCssInput(inp.value, ctrl.prop)) {
+              applyLiveTweak(ctrl.prop, inp.value, true, false)
+            }
+            void commitPatch({ auto: false })
+          } else if (ke.key === 'ArrowUp' || ke.key === 'ArrowDown') {
+            const dir = ke.key === 'ArrowUp' ? 1 : -1
+            const mult = ke.shiftKey && ctrl.prop !== 'font-weight' ? 4 : 1
+            const next = stepCssValue(inp.value, dir * mult, ctrl.prop)
             if (next) {
+              ke.preventDefault()
               inp.value = next
-              applyLiveTweak(ctrl.prop, next, false)
+              applyLiveTweak(ctrl.prop, next, false, true)
             }
           }
-          const onUp = () => {
-            lbl.removeEventListener('pointermove', onMove)
-            lbl.removeEventListener('pointerup', onUp)
-          }
-          lbl.addEventListener('pointermove', onMove)
-          lbl.addEventListener('pointerup', onUp)
         })
-      }
 
-      if (ctrl.color) {
-        const sw = document.createElement('input')
-        sw.type = 'color'
-        sw.value = toHex(inp.value)
-        sw.addEventListener('input', () => {
-          inp.value = sw.value
-          applyLiveTweak(ctrl.prop, sw.value, false)
-        })
-        row.appendChild(sw)
-      }
+        row.appendChild(inp)
+        wf.append(lbl, row)
 
-      inp.addEventListener('change', () => applyLiveTweak(ctrl.prop, inp.value, false))
-      inp.addEventListener('keydown', (ke) => {
-        ke.stopPropagation()
-        if (ke.key === 'Enter') {
-          applyLiveTweak(ctrl.prop, inp.value, false)
-        } else if (ke.key === 'ArrowUp' || ke.key === 'ArrowDown') {
-          const dir = ke.key === 'ArrowUp' ? 1 : -1
-          const mult = ke.shiftKey && ctrl.prop !== 'font-weight' ? 4 : 1
-          const next = stepCssValue(inp.value, dir * mult, ctrl.prop)
-          if (next) {
-            ke.preventDefault()
-            inp.value = next
-            applyLiveTweak(ctrl.prop, next, false)
+        if (ctrl.presets) {
+          const chips = document.createElement('div')
+          chips.className = 'ut-chips'
+          const btns = []
+          for (const p of ctrl.presets) {
+            const chip = document.createElement('button')
+            chip.className = 'ut-chip'
+            chip.setAttribute('data-preset', p)
+            chip.textContent = p === '9999px' ? 'Full' : p.replace(/px/g, '')
+            if (rawInitial === p || (p === '9999px' && parseFloat(rawInitial) >= 999)) {
+              chip.classList.add('on')
+            }
+            chip.addEventListener('click', () => applyLiveTweak(ctrl.prop, p, true, true, 80))
+            chips.appendChild(chip)
+            btns.push(chip)
           }
+          chipGroupRefs.set(ctrl.prop, btns)
+          wf.appendChild(chips)
         }
-      })
 
-      row.appendChild(inp)
-      wf.append(lbl, row)
-
-      if (ctrl.presets) {
-        const chips = document.createElement('div')
-        chips.className = 'ut-chips'
-        for (const p of ctrl.presets) {
-          const chip = document.createElement('button')
-          chip.className = 'ut-chip'
-          chip.textContent = p === '9999px' ? 'Full' : p.replace(/px/g, '')
-          chip.addEventListener('click', () => applyLiveTweak(ctrl.prop, p, true))
-          chips.appendChild(chip)
-        }
-        wf.appendChild(chips)
+        grid.appendChild(wf)
       }
 
-      tuneBody.appendChild(wf)
+      grp.appendChild(grid)
+      tuneBody.appendChild(grp)
     }
 
     if (activeTab === 'inspect') renderInspectTab(el)
@@ -883,159 +1509,94 @@
 
   function selectElement(el) {
     if (!el || isOverlayEl(el)) return
+    // Flush any unsaved Auto-HMR edits on the previous element instead of discarding them!
     if (selectedEl && selectedEl !== el && (stagedTweaks.size > 0 || stagedText !== undefined)) {
-      revertDomPreview()
-    }
-    selectedEl = el
-    setPickMode(false)
-    renderInspector(el)
-  }
-
-  // Handle remote commands from Mac Remote Panel (`/__uitune/panel`)
-  function onRemoteMessage(msg) {
-    if (!msg) return
-    if (msg.type === 'remoteSetPick') {
-      setPickMode(Boolean(msg.pick))
-    } else if (msg.type === 'remoteTraverse' && selectedEl) {
-      if (
-        msg.dir === 'parent' &&
-        selectedEl.parentElement &&
-        selectedEl.parentElement !== document.documentElement
-      ) {
-        selectElement(selectedEl.parentElement)
-      } else if (msg.dir === 'child') {
-        const child = [...selectedEl.children].find((c) => !isOverlayEl(c))
-        if (child) selectElement(child)
-      }
-    } else if (msg.type === 'remotePreview' && selectedEl && baselineDesc) {
-      if (typeof msg.nextText === 'string') {
-        selectedEl.textContent = msg.nextText
-        stagedText = msg.nextText
-      }
-      if (Array.isArray(msg.tweaks)) {
-        for (const t of msg.tweaks) {
-          selectedEl.style.setProperty(t.prop, t.after, 'important')
-          stagedTweaks.set(t.prop, t)
-          if (inputRefs.has(t.prop)) inputRefs.get(t.prop).value = t.after
-        }
-      }
-      paintSelection(selectedEl, true)
-    } else if (msg.type === 'remoteReset' && selectedEl) {
-      revertDomPreview()
-      renderInspector(selectedEl)
-    } else if (msg.type === 'applied' && selectedEl) {
-      baselineInlineStyle = selectedEl.getAttribute('style') || ''
-      stagedTweaks.clear()
-      stagedText = undefined
-      showStatus(tr(`✓ 已同步写回 ${msg.path}`, `✓ Minimal diff written to ${msg.path}`))
-    }
-  }
-
-  applyBtn.addEventListener('click', async () => {
-    if (!selectedEl || !baselineDesc) return
-    if (!stagedTweaks.size && stagedText === undefined) {
-      showStatus(tr('请先拖动或修改任意样式参数', 'Scrub or tweak a parameter first'), true)
-      return
-    }
-    if (demoMode && typeof cfg.onDemoApply === 'function') {
-      const res = cfg.onDemoApply({
-        element: baselineDesc,
-        tweaks: [...stagedTweaks.values()],
-        nextText: stagedText
-      })
-      baselineInlineStyle = selectedEl.getAttribute('style') || ''
-      baselineDesc = describe(selectedEl)
-      stagedTweaks.clear()
-      stagedText = undefined
-      showStatus(
-        res?.message || tr('✓ 已按最小 Diff 更新示例源码', '✓ Minimal 1-line diff applied')
-      )
-      return
-    }
-    try {
-      const res = await fetch(bridgeBase + '/quick-patch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
-        body: JSON.stringify({
+      if (autoHmr && demoMode) {
+        stagedTweaks.clear()
+        stagedText = undefined
+      } else if (autoHmr && !demoMode && baselineDesc) {
+        const snap = {
           element: baselineDesc,
           tweaks: [...stagedTweaks.values()],
-          ...(stagedText !== undefined ? { nextText: stagedText } : {})
-        })
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data.ok) {
-        showStatus(
-          data.error ||
-            tr(
-              '动态或共享类名：请点「复制给 AI」交由 Cursor 处理',
-              'Dynamic/shared class — click Copy for AI'
-            ),
-          true
-        )
-        return
+          nextText: stagedText
+        }
+        stagedTweaks.clear()
+        stagedText = undefined
+        void commitPatch({ auto: true, snapshot: snap })
+      } else {
+        revertDomPreview()
       }
-      if (baselineInlineStyle) selectedEl.setAttribute('style', baselineInlineStyle)
-      else selectedEl.removeAttribute('style')
+    }
+    if (clearInlineTimer) {
+      clearTimeout(clearInlineTimer)
+      clearInlineTimer = null
+    }
+    selectedEl = el
+    const stamped = el.closest?.('[data-uitune-src]')
+    selectedHint = {
+      srcAttr: stamped ? stamped.getAttribute('data-uitune-src') || '' : '',
+      id: el.id || '',
+      tag: el.tagName.toLowerCase(),
+      text: (el.textContent || '').trim().slice(0, 60)
+    }
+    hoverBox.style.display = 'none'
+    autoPositionHudFor(el)
+    renderInspector(el, false)
+  }
+
+  // Handle sync notifications from the local uitune bridge
+  function onRemoteMessage(msg) {
+    if (!msg) return
+    if (msg.type === 'reset') {
+      if (!selectedEl) return
+      appliedTweaks.clear()
+      appliedText = undefined
       stagedTweaks.clear()
       stagedText = undefined
-      showStatus(tr(`✓ 已按最小 Diff 写回 ${data.path}`, `✓ Minimal diff written to ${data.path}`))
-    } catch (err) {
-      showStatus(err instanceof Error ? err.message : 'Write failed', true)
+      lastSyncedPath = ''
+      setTimeout(() => {
+        const cur = rebindSelectedElIfReplaced()
+        if (cur) {
+          if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
+          else cur.removeAttribute('style')
+          renderInspector(cur, false)
+          showStatus(tr('✓ 已重置参数', '✓ Parameters reset'))
+        }
+      }, 280)
+    } else if (msg.type === 'applied') {
+      const target = rebindSelectedElIfReplaced()
+      if (!target) return
+      stagedTweaks.clear()
+      stagedText = undefined
+      showStatus(tr(`✓ 已热更同步至 ${msg.path}`, `✓ Synced to ${msg.path}`))
+      setTimeout(() => {
+        const cur = rebindSelectedElIfReplaced()
+        if (cur) {
+          if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
+          else cur.removeAttribute('style')
+          baselineDesc = describe(cur)
+          paintSelection(cur, true)
+        }
+      }, 340)
     }
-  })
+  }
 
-  copyAiBtn.addEventListener('click', async () => {
-    if (!baselineDesc) return
-    const loc = baselineDesc.sourceFile
-      ? `${baselineDesc.sourceFile}${baselineDesc.sourceLine ? ':' + baselineDesc.sourceLine : ''}`
-      : '(locate matching component in workspace)'
-    const lines = [
-      isZh
-        ? '# uitune 跨端视觉调参上下文（请按最小 Diff 修改源码）'
-        : '# uitune Visual Tweak Context (Apply Minimal Diff)',
-      '',
-      `- **${tr('源码位置', 'Source')}**: \`${loc}\``,
-      ...(baselineDesc.component
-        ? [`- **${tr('组件', 'Component')}**: \`${baselineDesc.component}\``]
-        : []),
-      `- **${tr('目标元素', 'Element')}**: \`<${baselineDesc.tag}>\`${baselineDesc.className ? ` class="${baselineDesc.className}"` : ''}`,
-      `- **${tr('终端设备', 'Device')}**: \`${deviceKind()}\` (${window.innerWidth}×${window.innerHeight}) · \`${location.pathname}\``
-    ]
-    if (stagedText !== undefined && stagedText !== baselineDesc.text) {
-      lines.push(
-        '',
-        `## ${tr('文案修改', 'Text Change')}`,
-        `- ${JSON.stringify(baselineDesc.text)} → ${JSON.stringify(stagedText)}`
-      )
-    }
-    if (stagedTweaks.size > 0) {
-      lines.push('', `## ${tr('视觉参数调整', 'Requested Visual Tweaks')}`)
-      for (const t of stagedTweaks.values()) {
-        lines.push(`- **${t.prop}**: \`${t.before || 'current'}\` → \`${t.after}\``)
+  applyBtn.addEventListener('click', () => {
+    // Normalize & flush any edited input values first so clicking Confirm right after typing `32` works immediately!
+    for (const [prop, inp] of inputRefs.entries()) {
+      const ctrl = ALL_CONTROLS.find((c) => c.prop === prop)
+      if (!ctrl || !baselineDesc) continue
+      const norm = normalizeCssInput(inp.value, prop)
+      const baseDisp = ctrl.color
+        ? formatColorDisplay(baselineDesc.styles[ctrl.key] || '')
+        : baselineDesc.styles[ctrl.key] || ''
+      if (norm && norm !== baseDisp && isValidLiveCssInput(inp.value, prop)) {
+        applyLiveTweak(prop, norm, true, false)
+      } else if (norm && isValidLiveCssInput(inp.value, prop) && !ctrl.color) {
+        inp.value = norm
       }
     }
-    lines.push(
-      '',
-      `## ${tr('最小修改约束', 'Minimal-Diff Guardrails')}`,
-      isZh
-        ? '- 仅修改目标元素的最小必要样式或 Tailwind 原子类，保留原有注释、格式与交互逻辑。'
-        : '- Apply the smallest possible diff using existing Tailwind utilities or CSS tokens; preserve formatting and component logic.'
-    )
-    const promptText = lines.join('\n')
-    if (demoMode && typeof cfg.onDemoCopyAi === 'function') {
-      cfg.onDemoCopyAi(promptText)
-    }
-    try {
-      await navigator.clipboard.writeText(promptText)
-      showStatus(
-        tr(
-          '✓ 已复制！直接粘贴给 Cursor / Claude Code',
-          '✓ Copied! Paste into Cursor or Claude Code'
-        )
-      )
-    } catch {
-      showStatus(tr('✓ 已生成 AI 上下文', '✓ AI context generated'))
-    }
+    void commitPatch({ auto: false })
   })
 
   // ==========================================================================
@@ -1048,21 +1609,39 @@
         if (hoverBox.style.display !== 'none') hoverBox.style.display = 'none'
         return
       }
-      const target = e.target instanceof Element && !isOverlayEl(e.target) ? e.target : null
+      if (isOverlayEvent(e)) {
+        if (hoverBox.style.display !== 'none') hoverBox.style.display = 'none'
+        return
+      }
+      const target = e.target instanceof Element ? e.target : null
       hoveredEl = target
       paintHover(target)
     },
     true
   )
 
+  function interceptPickPointerDown(e) {
+    if (mode !== 'pick' && !e.altKey) return
+    if (typeof e.button === 'number' && e.button !== 0) return
+    if (isOverlayEvent(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation()
+  }
+
+  document.addEventListener('pointerdown', interceptPickPointerDown, true)
+  document.addEventListener('mousedown', interceptPickPointerDown, true)
+
   document.addEventListener(
     'click',
     (e) => {
       if (mode !== 'pick' && !e.altKey) return
-      const target = e.target instanceof Element && !isOverlayEl(e.target) ? e.target : null
+      if (isOverlayEvent(e)) return
+      const target = e.target instanceof Element ? e.target : null
       if (!target) return
       e.preventDefault()
       e.stopPropagation()
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation()
       selectElement(target)
     },
     true
@@ -1071,13 +1650,15 @@
   window.addEventListener(
     'scroll',
     () => {
-      if (selectedEl) paintSelection(selectedEl, true)
+      const cur = rebindSelectedElIfReplaced()
+      if (cur) paintSelection(cur, true)
       if (hoveredEl && mode === 'pick') paintHover(hoveredEl)
     },
     true
   )
   window.addEventListener('resize', () => {
-    if (selectedEl) paintSelection(selectedEl, true)
+    const cur = rebindSelectedElIfReplaced()
+    if (cur) paintSelection(cur, true)
   })
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -1085,6 +1666,7 @@
       else if (panelEl.classList.contains('open')) {
         panelEl.classList.remove('open')
         selectedEl = null
+        selectedHint = null
         hideBoxModel()
       }
     }

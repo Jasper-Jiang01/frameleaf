@@ -12,11 +12,9 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { renderQrSvg } from './qr.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const overlayClientPath = resolve(__dirname, 'overlay-client.js')
-const panelHtmlPath = resolve(__dirname, 'panel.html')
 
 const args = process.argv.slice(2)
 const flagValues = new Set(['--port', '--url', '--host'])
@@ -265,12 +263,37 @@ const TW_FONT_WEIGHT = {
   900: 'font-black'
 }
 
-function rgbToHexIfPossible(raw) {
-  const m = String(raw || '')
-    .trim()
-    .match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i)
-  if (!m) return String(raw || '').trim()
-  if (m[4] !== undefined && Number(m[4]) < 1) return String(raw || '').trim()
+const LENGTH_PROPS = new Set([
+  'padding',
+  'margin',
+  'border-radius',
+  'gap',
+  'font-size',
+  'width',
+  'height',
+  'line-height',
+  'letter-spacing',
+  'top',
+  'right',
+  'bottom',
+  'left'
+])
+
+function normalizeCssValue(raw, prop) {
+  const s = String(raw ?? '').trim()
+  if (!s) return ''
+  if (!LENGTH_PROPS.has(prop)) return s
+  return s
+    .split(/\s+/)
+    .map((tok) => (/^-?\d+(?:\.\d+)?$/.test(tok) ? `${tok}px` : tok))
+    .join(' ')
+}
+
+function rgbToHexIfPossible(raw, prop = '') {
+  const norm = prop ? normalizeCssValue(raw, prop) : String(raw || '').trim()
+  const m = norm.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i)
+  if (!m) return norm
+  if (m[4] !== undefined && Number(m[4]) < 1) return norm
   return (
     '#' +
     [m[1], m[2], m[3]]
@@ -284,7 +307,7 @@ function rgbToHexIfPossible(raw) {
 }
 
 function tailwindTokensFor(prop, rawValue) {
-  const val = rgbToHexIfPossible(rawValue)
+  const val = rgbToHexIfPossible(rawValue, prop)
   if (!val || /[;"'`{}]/.test(val)) return null
   const bracketSafe = val.replace(/\s+/g, '_')
 
@@ -417,6 +440,79 @@ async function resolvePreferredPath(sources, element) {
   return ''
 }
 
+const TW_HINT_RE =
+  /^(?:[a-z0-9-]+:)*(?:!|-)?(?:p[xytrbl]?|m[xytrbl]?|gap|space-[xy]|w|h|size|min-[wh]|max-[wh]|rounded|text|font|leading|tracking|bg|from|via|to|border|ring|outline|shadow|opacity|flex|grid|inline|block|hidden|items|justify|content|self|place|relative|absolute|fixed|sticky|inset|top|right|bottom|left|z|overflow|cursor|select|transition|duration|ease|scale|rotate|translate)(?:$|[-/[])/
+
+const patchJournal = []
+let journalSeq = 0
+
+function collectElementSelectors(element) {
+  const rawClass = String(element?.className || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+  const selectors = []
+  if (element?.id) selectors.push('#' + element.id)
+  if (rawClass) {
+    for (const cls of rawClass.split(' ')) {
+      if (/^[a-zA-Z_-][\w-]*$/.test(cls) && !TW_HINT_RE.test(cls)) selectors.push('.' + cls)
+    }
+  }
+  const ancestors = Array.isArray(element?.ancestors) ? element.ancestors : []
+  if (!selectors.length && element?.tag && ancestors.length) {
+    const safeTag = String(element.tag).toLowerCase()
+    if (/^[a-z][a-z0-9-]*$/.test(safeTag)) {
+      for (const anc of ancestors.slice(0, 3)) {
+        if (/^[#.][a-zA-Z_-][\w-]*$/.test(anc)) {
+          selectors.push(`${anc} ${safeTag}`)
+        }
+      }
+    }
+  }
+  return selectors
+}
+
+function computeDiffSlice(origText, nextText) {
+  const a = origText.split('\n')
+  const b = nextText.split('\n')
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
+  let aEnd = a.length
+  let bEnd = b.length
+  while (aEnd > prefix && bEnd > prefix && a[aEnd - 1] === b[bEnd - 1]) {
+    aEnd--
+    bEnd--
+  }
+  return {
+    startLine: prefix + 1,
+    origSlice: a.slice(prefix, aEnd).join('\n'),
+    curSlice: b.slice(prefix, bEnd).join('\n')
+  }
+}
+
+function replaceNearest(text, needle, replacement, approxLine) {
+  if (!needle) return { ok: false, text }
+  const positions = []
+  let idx = text.indexOf(needle)
+  while (idx !== -1) {
+    positions.push(idx)
+    idx = text.indexOf(needle, idx + 1)
+  }
+  if (!positions.length) return { ok: false, text }
+  let bestPos = positions[0]
+  let bestDist = Math.abs(lineOfOffset(text, bestPos) - (approxLine || 1))
+  for (let i = 1; i < positions.length; i++) {
+    const dist = Math.abs(lineOfOffset(text, positions[i]) - (approxLine || 1))
+    if (dist < bestDist) {
+      bestDist = dist
+      bestPos = positions[i]
+    }
+  }
+  return {
+    ok: true,
+    text: text.slice(0, bestPos) + replacement + text.slice(bestPos + needle.length)
+  }
+}
+
 async function applyQuickPatch(element, tweaks, nextText) {
   const list = await scanFiles(root)
   const sources = []
@@ -435,6 +531,16 @@ async function applyQuickPatch(element, tweaks, nextText) {
       (s.path.endsWith('package.json') && s.text.includes('tailwindcss')) ||
       (s.path.endsWith('.css') && /@tailwind\b|@import\s+["']tailwindcss/i.test(s.text))
   )
+  const isTailwindV4 = sources.some(
+    (s) =>
+      (s.path.endsWith('package.json') &&
+        (/@tailwindcss\/vite/.test(s.text) || /"tailwindcss"\s*:\s*"[\^~]?4\./.test(s.text))) ||
+      (s.path.endsWith('.css') && /@import\s+["']tailwindcss["']/.test(s.text))
+  )
+  const markTwImportant = (tok) => {
+    const bare = tok.replace(/^!|!$/g, '')
+    return isTailwindV4 ? `${bare}!` : `!${bare}`
+  }
 
   const templateFiles = [
     ...sources.filter(
@@ -447,6 +553,10 @@ async function applyQuickPatch(element, tweaks, nextText) {
 
   let touchedFile = null
   let diffPreview = null
+  let patchedSelector = ''
+  let cssBeforeRule = ''
+  let cssAfterRule = ''
+  let cssRuleStartLine = 0
 
   // 1) Optional static text edit
   if (typeof nextText === 'string' && element?.text && nextText !== element.text && element?.tag) {
@@ -484,7 +594,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
     if (!matches.length || (matches.length > 1 && matches[0].score === matches[1].score)) {
       return {
         ok: false,
-        error: 'Dynamic or repeated text node — use "Copy for AI" to update safely.'
+        error: 'Dynamic or repeated text node — cannot uniquely patch text literal.'
       }
     }
     const best = matches[0]
@@ -500,11 +610,119 @@ async function applyQuickPatch(element, tweaks, nextText) {
       .trim()
       .replace(/\s+/g, ' ')
 
-    // 2a) Tailwind CSS (existing className/class/cn(), OR adding className to an exact-line tag!)
-    if (usesTailwind && element?.tag) {
+    const hasTailwindUtility = rawClass
+      .split(' ')
+      .some((tok) => Boolean(tok) && TW_HINT_RE.test(tok))
+
+    const styleHolders = [
+      ...sources.filter((s) => s.path === preferredPath && /\.(vue|css)$/i.test(s.path)),
+      ...sources.filter((s) => s.path !== preferredPath && /\.css$/i.test(s.path))
+    ]
+    const selectors = collectElementSelectors(element)
+
+    const cssDeclaresProp = (prop) => {
+      const propRe = new RegExp(`(^|[;\\s])${escapeRe(prop)}\\s*:`, 'i')
+      for (const sel of selectors) {
+        const ruleRe = new RegExp(
+          `(^|[}\\n>]\\s*)((?:[^{};@/*\\n]+\\s)?${escapeRe(sel)})\\s*\\{([^}]*)\\}`,
+          'gm'
+        )
+        for (const file of styleHolders) {
+          for (const m of file.text.matchAll(ruleRe)) {
+            if (propRe.test(m[3])) return true
+          }
+        }
+      }
+      return false
+    }
+
+    const braceDepthAt = (src, idx) => {
+      let depth = 0
+      let i = 0
+      while (i < idx) {
+        if (src[i] === '/' && src[i + 1] === '*') {
+          const end = src.indexOf('*/', i + 2)
+          i = end < 0 ? idx : end + 2
+          continue
+        }
+        if (src[i] === '{') depth++
+        else if (src[i] === '}' && depth > 0) depth--
+        i++
+      }
+      return depth
+    }
+
+    const tryPatchCssRule = () => {
+      for (const sel of selectors) {
+        const ruleRe = new RegExp(
+          `(^|[}\\n>]\\s*)((?:[^{};@/*\\n]+\\s)?${escapeRe(sel)})\\s*\\{([^}]*)\\}`,
+          'gm'
+        )
+        const allHits = []
+        for (const file of styleHolders) {
+          for (const m of file.text.matchAll(ruleRe)) {
+            const fullStart = m.index + m[1].length
+            allHits.push({ file, match: m, depth: braceDepthAt(file.text, fullStart) })
+          }
+        }
+        const topLevelHits = allHits.filter((h) => h.depth === 0)
+        const exactTopHits = topLevelHits.filter((h) => h.match[2].trim() === sel)
+        const hits =
+          allHits.length === 1
+            ? allHits
+            : topLevelHits.length === 1
+              ? topLevelHits
+              : exactTopHits.length === 1
+                ? exactTopHits
+                : []
+        if (hits.length === 1) {
+          const { file, match } = hits[0]
+          let body = match[3]
+          const oldBody = body
+          for (const tw of tweaks) {
+            const cleanAfter = rgbToHexIfPossible(tw.after, tw.prop)
+            const propRe = new RegExp(`(^|[;\\s])(${escapeRe(tw.prop)}\\s*:\\s*)([^;\\n}]+)`, 'i')
+            if (propRe.test(body)) {
+              body = body.replace(propRe, `$1$2${cleanAfter}`)
+            } else {
+              const indent = body.includes('\n') ? '\n  ' : ' '
+              body =
+                body.trimEnd() +
+                `${body.trim().endsWith(';') || !body.trim() ? '' : ';'}${indent}${tw.prop}: ${cleanAfter}; `
+            }
+          }
+          const fullStart = match.index + match[1].length
+          const fullEnd = match.index + match[0].length
+          cssBeforeRule = `${match[2]} {${oldBody}}`
+          cssAfterRule = `${match[2]} {${body}}`
+          cssRuleStartLine = lineOfOffset(file.orig, fullStart)
+          patchedSelector = sel
+          file.text = file.text.slice(0, fullStart) + cssAfterRule + file.text.slice(fullEnd)
+          touchedFile = file
+          patchedStyles = true
+          diffPreview = {
+            before: `${match[2]} {${oldBody.trim()}}`,
+            after: `${match[2]} {${body.trim()}}`
+          }
+          return true
+        }
+      }
+      return false
+    }
+
+    // In hybrid Tailwind + traditional CSS projects, if an element carries custom semantic CSS
+    // classes (or ancestor-scoped tag rules like `.device h2`) with no Tailwind utilities, patch
+    // its unique stylesheet rule directly first so unlayered CSS rules do not override Tailwind.
+    if ((!hasTailwindUtility && selectors.length) || (!usesTailwind && selectors.length)) {
+      tryPatchCssRule()
+    }
+
+    // 2a) Tailwind CSS (existing className/class/cn()/template-literal, OR adding className to an exact-line tag!)
+    if (!patchedStyles && usesTailwind && element?.tag) {
       const wanted = rawClass ? rawClass.split(' ') : []
       const runtimeSet = new Set(wanted)
       const attrRe = /\b(className|class)\s*=\s*(["'])([^"']*)\2/g
+      const tplRe = /\b(className|class)\s*=\s*\{\s*`([^`$\\]+)(?=\$\{|`)/g
       const helperRe =
         /\bclassName\s*=\s*\{\s*(cn|clsx|twMerge|cx)\s*\(\s*(["'])([^"'\\]+)\2(?=\s*[,)])/g
       const candidates = []
@@ -532,10 +750,12 @@ async function applyQuickPatch(element, tweaks, nextText) {
           for (const m of file.text.matchAll(attrRe)) {
             const val = m[3]
             const norm = val.trim().replace(/\s+/g, ' ')
+            const toks = norm ? norm.split(' ').filter(Boolean) : []
             let base = norm === rawClass ? 100 : 0
-            if (!base && norm) {
-              const set = new Set(norm.split(' '))
-              if (wanted.every((t) => set.has(t))) base = 65
+            if (!base && toks.length) {
+              const set = new Set(toks)
+              if (wanted.every((t) => set.has(t))) base = 70
+              else if (toks.every((t) => runtimeSet.has(t))) base = 65
             }
             if (!base) continue
             const valStart = m.index + m[0].indexOf(m[2]) + 1
@@ -544,6 +764,23 @@ async function applyQuickPatch(element, tweaks, nextText) {
               valStart,
               valEnd: valStart + val.length,
               val,
+              score: scoreMatch(file, m.index, m.index + m[0].length, base)
+            })
+          }
+          for (const m of file.text.matchAll(tplRe)) {
+            const val = m[2]
+            const norm = val.trim().replace(/\s+/g, ' ')
+            const toks = norm ? norm.split(' ').filter(Boolean) : []
+            const base = toks.length && toks.every((t) => runtimeSet.has(t)) ? 72 : 0
+            if (!base) continue
+            const tickIdx = m[0].indexOf('`')
+            const valStart = m.index + tickIdx + 1
+            const trailingSpace = /\s+$/.exec(val)?.[0] || ''
+            candidates.push({
+              file,
+              valStart,
+              valEnd: valStart + val.length - trailingSpace.length,
+              val: val.slice(0, val.length - trailingSpace.length),
               score: scoreMatch(file, m.index, m.index + m[0].length, base)
             })
           }
@@ -585,7 +822,8 @@ async function applyQuickPatch(element, tweaks, nextText) {
                   allMapped = false
                   break
                 }
-                tokens.push(...mapped.add)
+                const needImportant = selectors.length > 0 && cssDeclaresProp(tw.prop)
+                tokens.push(...mapped.add.map((t) => (needImportant ? markTwImportant(t) : t)))
               }
               if (allMapped && tokens.length) {
                 const added = ` ${attrName}="${tokens.join(' ')}"`
@@ -614,8 +852,9 @@ async function applyQuickPatch(element, tweaks, nextText) {
             allMapped = false
             break
           }
-          tokens = tokens.filter((tok) => !mapped.removeRe.test(tok))
-          tokens.push(...mapped.add)
+          const needImportant = selectors.length > 0 && cssDeclaresProp(tw.prop)
+          tokens = tokens.filter((tok) => !mapped.removeRe.test(tok.replace(/^!|!$/g, '')))
+          tokens.push(...mapped.add.map((t) => (needImportant ? markTwImportant(t) : t)))
         }
         if (allMapped) {
           const nextClass = tokens.join(' ')
@@ -630,54 +869,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
 
     // 2b) Vue <style scoped> or unique CSS rule in .css / .vue files
     if (!patchedStyles) {
-      const styleHolders = [
-        ...sources.filter((s) => s.path === preferredPath && /\.(vue|css)$/i.test(s.path)),
-        ...sources.filter((s) => s.path !== preferredPath && /\.css$/i.test(s.path))
-      ]
-      const selectors = []
-      if (element?.id) selectors.push('#' + element.id)
-      if (rawClass) {
-        for (const cls of rawClass.split(' ')) {
-          if (/^[a-zA-Z_-][\w-]*$/.test(cls)) selectors.push('.' + cls)
-        }
-      }
-      for (const sel of selectors) {
-        const ruleRe = new RegExp(`(^|[}\\n>]\\s*)(${escapeRe(sel)})\\s*\\{([^}]*)\\}`, 'gm')
-        const hits = []
-        for (const file of styleHolders) {
-          for (const m of file.text.matchAll(ruleRe)) {
-            hits.push({ file, match: m })
-          }
-        }
-        if (hits.length === 1) {
-          const { file, match } = hits[0]
-          let body = match[3]
-          const oldBody = body
-          for (const tw of tweaks) {
-            const cleanAfter = rgbToHexIfPossible(tw.after)
-            const propRe = new RegExp(`(^|[;\\s])(${escapeRe(tw.prop)}\\s*:\\s*)([^;\\n}]+)`, 'i')
-            if (propRe.test(body)) {
-              body = body.replace(propRe, `$1$2${cleanAfter}`)
-            } else {
-              const indent = body.includes('\n') ? '\n  ' : ' '
-              body =
-                body.trimEnd() +
-                `${body.trim().endsWith(';') || !body.trim() ? '' : ';'}${indent}${tw.prop}: ${cleanAfter}; `
-            }
-          }
-          const fullStart = match.index + match[1].length
-          const fullEnd = match.index + match[0].length
-          file.text =
-            file.text.slice(0, fullStart) + `${match[2]} {${body}}` + file.text.slice(fullEnd)
-          touchedFile = file
-          patchedStyles = true
-          diffPreview = {
-            before: `${match[2]} {${oldBody.trim()}}`,
-            after: `${match[2]} {${body.trim()}}`
-          }
-          break
-        }
-      }
+      tryPatchCssRule()
     }
 
     // 2c) JSX `style={{ ... }}` inline style fallback
@@ -707,7 +899,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
         let inner = match[1]
         for (const tw of tweaks) {
           const camel = camelCssProp(tw.prop)
-          const cleanAfter = rgbToHexIfPossible(tw.after)
+          const cleanAfter = rgbToHexIfPossible(tw.after, tw.prop)
           const propRe = new RegExp(`(\\b${escapeRe(camel)}\\s*:\\s*)(?:"[^"]*"|'[^']*'|[^,}]+)`)
           if (propRe.test(inner)) {
             inner = inner.replace(propRe, `$1${JSON.stringify(cleanAfter)}`)
@@ -728,20 +920,182 @@ async function applyQuickPatch(element, tweaks, nextText) {
       }
     }
 
+    // 2d) Exact-line JSX / HTML `style` injection fallback when `sourceFile:sourceLine` is stamped
+    // (guarantees live HMR even on shared multi-instance CSS classes or dynamic `cva` components!)
+    if (!patchedStyles && preferredPath && exactLine > 0 && element?.tag) {
+      const file = templateFiles.find((f) => f.path === preferredPath)
+      if (file) {
+        const lines = file.text.split('\n')
+        if (exactLine <= lines.length) {
+          let lineStart = 0
+          for (let i = 0; i < exactLine - 1; i++) lineStart += lines[i].length + 1
+          const windowSlice = file.text.slice(
+            lineStart,
+            Math.min(file.text.length, lineStart + 600)
+          )
+          const openTagRe = new RegExp(`<${escapeRe(element.tag)}\\b`)
+          const tm = openTagRe.exec(windowSlice)
+          if (tm) {
+            const tagAbsStart = lineStart + tm.index
+            const insertAfterName = tagAbsStart + tm[0].length
+            // Scan forward to end of opening tag `>` (accounting for `{...}` expressions)
+            let depth = 0
+            let quote = ''
+            let tagAbsEnd = -1
+            for (let k = insertAfterName; k < Math.min(file.text.length, tagAbsStart + 900); k++) {
+              const ch = file.text[k]
+              if (quote) {
+                if (ch === '\\') k++
+                else if (ch === quote) quote = ''
+              } else if (ch === '"' || ch === "'" || ch === '`') {
+                quote = ch
+              } else if (ch === '{') {
+                depth++
+              } else if (ch === '}') {
+                if (depth > 0) depth--
+              } else if (ch === '>' && depth === 0) {
+                tagAbsEnd = k
+                break
+              }
+            }
+            if (tagAbsEnd > insertAfterName) {
+              const tagSrc = file.text.slice(tagAbsStart, tagAbsEnd + 1)
+              const isJsx = /\.[cm]?[jt]sx$/i.test(file.path)
+              if (isJsx && !/\bstyle\s*=/.test(tagSrc)) {
+                const pairs = tweaks.map(
+                  (tw) =>
+                    `${camelCssProp(tw.prop)}: ${JSON.stringify(rgbToHexIfPossible(tw.after, tw.prop))}`
+                )
+                const added = ` style={{ ${pairs.join(', ')} }}`
+                file.text =
+                  file.text.slice(0, insertAfterName) + added + file.text.slice(insertAfterName)
+                touchedFile = file
+                patchedStyles = true
+                diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
+              } else if (!isJsx && !/\bstyle\s*=/.test(tagSrc)) {
+                const pairs = tweaks.map(
+                  (tw) => `${tw.prop}: ${rgbToHexIfPossible(tw.after, tw.prop)}`
+                )
+                const added = ` style="${pairs.join('; ')}"`
+                file.text =
+                  file.text.slice(0, insertAfterName) + added + file.text.slice(insertAfterName)
+                touchedFile = file
+                patchedStyles = true
+                diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
+              }
+            }
+          }
+        }
+      }
+    }
+
     if (!patchedStyles) {
       return {
         ok: false,
-        error: 'Dynamic or shared styling — click "Copy for AI" (or use --mcp) for safe refactor.'
+        error: 'Dynamic or shared styling — could not resolve a unique static style target.'
       }
     }
   }
 
-  if (!touchedFile || touchedFile.text === touchedFile.orig) {
+  if (!touchedFile) {
     return { ok: false, error: 'No matching source change produced' }
+  }
+  if (touchedFile.text === touchedFile.orig) {
+    return { ok: true, path: touchedFile.path, alreadySynced: true, diff: diffPreview }
   }
 
   await writeFile(touchedFile.full, touchedFile.text, 'utf8')
+  const slice =
+    patchedSelector && cssBeforeRule && cssAfterRule
+      ? { startLine: cssRuleStartLine, origSlice: cssBeforeRule, curSlice: cssAfterRule }
+      : computeDiffSlice(touchedFile.orig, touchedFile.text)
+  patchJournal.push({
+    id: ++journalSeq,
+    path: touchedFile.path,
+    full: touchedFile.full,
+    selector: patchedSelector,
+    sourceFile: preferredPath || touchedFile.path,
+    sourceLine: exactLine,
+    tag: String(element?.tag || '').toLowerCase(),
+    idAttr: element?.id || '',
+    startLine: slice.startLine,
+    origSlice: slice.origSlice,
+    curSlice: slice.curSlice
+  })
   return { ok: true, path: touchedFile.path, diff: diffPreview }
+}
+
+async function resetElementPatches(element) {
+  const list = await scanFiles(root)
+  const sources = list.map((item) => ({ path: item.path }))
+  const preferredPath = await resolvePreferredPath(sources, element)
+  const exactLine = Number(element?.sourceLine) || 0
+  const selectors = collectElementSelectors(element)
+  const tag = String(element?.tag || '').toLowerCase()
+  const idAttr = element?.id || ''
+  const lastSyncedPath = String(element?.lastSyncedPath || '')
+
+  const matchesEntry = (entry) => {
+    if (entry.selector && selectors.includes(entry.selector)) return true
+    if (
+      preferredPath &&
+      entry.sourceFile === preferredPath &&
+      (exactLine > 0
+        ? entry.sourceLine === exactLine
+        : (!entry.tag || entry.tag === tag) && (!entry.idAttr || entry.idAttr === idAttr))
+    ) {
+      return true
+    }
+    if (
+      lastSyncedPath &&
+      entry.path === lastSyncedPath &&
+      (exactLine > 0 && entry.sourceLine > 0 ? entry.sourceLine === exactLine : true)
+    ) {
+      return true
+    }
+    return false
+  }
+
+  const matchedIds = new Set()
+  const toUndo = []
+  for (let i = patchJournal.length - 1; i >= 0; i--) {
+    if (matchesEntry(patchJournal[i])) toUndo.push(patchJournal[i])
+  }
+  if (!toUndo.length) {
+    return { ok: true, reset: false, undoneCount: 0, paths: [] }
+  }
+
+  const fileTexts = new Map()
+  const modifiedFiles = new Map()
+  const touchedPaths = new Set()
+  let undoneCount = 0
+
+  for (const entry of toUndo) {
+    if (!fileTexts.has(entry.full)) {
+      const disk = await readFile(entry.full, 'utf8').catch(() => null)
+      if (disk === null) continue
+      fileTexts.set(entry.full, disk)
+    }
+    const curText = fileTexts.get(entry.full)
+    const replaced = replaceNearest(curText, entry.curSlice, entry.origSlice, entry.startLine)
+    if (replaced.ok) {
+      fileTexts.set(entry.full, replaced.text)
+      modifiedFiles.set(entry.full, replaced.text)
+      touchedPaths.add(entry.path)
+      matchedIds.add(entry.id)
+      undoneCount++
+    }
+  }
+
+  for (const [full, nextText] of modifiedFiles.entries()) {
+    await writeFile(full, nextText, 'utf8')
+  }
+
+  for (let i = patchJournal.length - 1; i >= 0; i--) {
+    if (matchedIds.has(patchJournal[i].id)) patchJournal.splice(i, 1)
+  }
+
+  return { ok: true, reset: undoneCount > 0, undoneCount, paths: [...touchedPaths] }
 }
 
 // ============================================================================
@@ -909,19 +1263,6 @@ function handleWsMessage(socket, msg) {
     broadcastWs({ type: 'selection', selection: latestSelection }, socket)
     return
   }
-  // Remote Panel -> Live App real-time 60fps style/text preview, pick toggle, or parent/child traversal
-  if (
-    msg.type === 'remotePreview' ||
-    msg.type === 'remoteReset' ||
-    msg.type === 'remoteSetPick' ||
-    msg.type === 'remoteTraverse'
-  ) {
-    if (msg.type === 'remotePreview' && latestSelection) {
-      if (Array.isArray(msg.tweaks)) latestSelection.tweaks = msg.tweaks
-      if (msg.nextText !== undefined) latestSelection.nextText = msg.nextText
-    }
-    broadcastWs(msg, socket)
-  }
 }
 
 function tunnelUpstreamWs(req, socket, head) {
@@ -957,24 +1298,19 @@ function tunnelUpstreamWs(req, socket, head) {
 // ============================================================================
 // HTTP Proxy & API Endpoints
 // ============================================================================
-function buildHudBootConfig(req) {
-  const hostHdr = req.headers.host || `127.0.0.1:${actualPort}`
-  const proto = 'http'
-  const selfOrigin = `${proto}://${hostHdr}`
-  const panelUrl = `${selfOrigin}/__uitune/panel?token=${encodeURIComponent(token)}`
+function buildHudBootConfig() {
   const mobileUrl =
     lanIp && exposeLan ? `http://${lanIp}:${actualPort}/?__ut=${encodeURIComponent(token)}` : ''
   return {
     bridgeUrl: '',
     token,
-    panelUrl,
     mobileUrl,
     project: basename(root)
   }
 }
 
-function injectOverlayHtml(html, req) {
-  const boot = `<script>window.__UITUNE__=${JSON.stringify(buildHudBootConfig(req))};</script>`
+function injectOverlayHtml(html) {
+  const boot = `<script>window.__UITUNE__=${JSON.stringify(buildHudBootConfig())};</script>`
   const inject = `${boot}<script src="/__uitune.js" defer></script>`
   if (/<\/head\s*>/i.test(html)) return html.replace(/<\/head\s*>/i, (m) => inject + m)
   if (/<body\b[^>]*>/i.test(html)) return html.replace(/<body\b[^>]*>/i, (m) => m + inject)
@@ -1022,7 +1358,7 @@ async function proxyDevServer(req, res, url) {
 
   const ct = upstream.headers.get('content-type') || ''
   if (ct.includes('text/html')) {
-    const html = injectOverlayHtml(await upstream.text(), req)
+    const html = injectOverlayHtml(await upstream.text())
     res.writeHead(upstream.status, { ...outHeaders, 'content-type': ct })
     res.end(html)
   } else {
@@ -1044,28 +1380,25 @@ const server = createServer(async (req, res) => {
     return
   }
   const url = new URL(req.url || '/', 'http://127.0.0.1')
+  const routePath = url.pathname.startsWith('/__uitune/')
+    ? url.pathname.slice('/__uitune'.length)
+    : url.pathname
   try {
-    // Universal 1-line `<script src="http://127.0.0.1:5390/__uitune.js">` for Web, Electron & Tauri!
+    // Dev SDK client script (`/__uitune.js`) for Vite, Next.js, Electron, Tauri & LAN Mobile
     if (req.method === 'GET' && url.pathname === '/__uitune.js') {
       const overlayCode = await readFile(overlayClientPath, 'utf8')
-      // When loaded standalone in Electron / Tauri via `<script src="http://127.0.0.1:5390/__uitune.js">`
-      // from local loopback without prior `window.__UITUNE__`, auto-bootstrap loopback config!
-      const isLocalReq = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(
-        req.socket?.remoteAddress || ''
-      )
+      const remoteAddr = (req.socket?.remoteAddress || '').replace(/^::ffff:/, '')
+      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1'
+      const isPrivateLan =
+        exposeLan &&
+        /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(
+          remoteAddr
+        )
       const hostHdr = req.headers.host || `127.0.0.1:${actualPort}`
-      const autoCfg = isLocalReq
-        ? `if(!window.__UITUNE__){window.__UITUNE__=${JSON.stringify({
-            bridgeUrl: `http://${hostHdr}`,
-            token,
-            panelUrl: `http://${hostHdr}/__uitune/panel?token=${encodeURIComponent(token)}`,
-            mobileUrl:
-              lanIp && exposeLan
-                ? `http://${lanIp}:${actualPort}/?__ut=${encodeURIComponent(token)}`
-                : '',
-            project: basename(root)
-          })};}\n`
-        : ''
+      const autoCfg =
+        isLoopback || isPrivateLan || isAuthed(req, url)
+          ? `if(!window.__UITUNE__||!window.__UITUNE__.token){window.__UITUNE__=Object.assign({bridgeUrl:${JSON.stringify(`http://${hostHdr}`)},token:${JSON.stringify(token)},mobileUrl:${JSON.stringify(lanIp && exposeLan ? `http://${lanIp}:${actualPort}/?__ut=${encodeURIComponent(token)}` : '')},project:${JSON.stringify(basename(root))}},window.__UITUNE__||{});}\n`
+          : ''
       res.writeHead(200, {
         ...headers,
         'Content-Type': 'application/javascript; charset=utf-8',
@@ -1075,41 +1408,13 @@ const server = createServer(async (req, res) => {
       return
     }
 
-    // Remote Control Panel (`/__uitune/panel`) for Mobile & Frameless Desktop Client Sync
-    if (req.method === 'GET' && url.pathname === '/__uitune/panel') {
-      if (!isAuthed(req, url)) {
-        res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' })
-        res.end('Unauthorized: open the panel URL printed in your uitune terminal.')
-        return
-      }
-      const panelHtml = await readFile(panelHtmlPath, 'utf8')
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store'
-      })
-      res.end(panelHtml)
-      return
-    }
-
-    // Mobile Pairing QR SVG endpoint
-    if (req.method === 'GET' && url.pathname === '/__uitune/qr.svg') {
-      if (!isAuthed(req, url)) return send(401, { error: 'Unauthorized' })
-      const mobileTarget =
-        lanIp && exposeLan
-          ? `http://${lanIp}:${actualPort}/?__ut=${encodeURIComponent(token)}`
-          : `http://127.0.0.1:${actualPort}/`
-      const svg = renderQrSvg(mobileTarget, 184)
-      res.writeHead(200, { ...headers, 'Content-Type': 'image/svg+xml; charset=utf-8' })
-      res.end(svg)
-      return
-    }
-
-    if (req.method === 'GET' && url.pathname === '/health') {
+    if (req.method === 'GET' && routePath === '/health') {
       const files = await scanFiles(root)
       const authed = isAuthed(req, url)
       return send(200, {
         ok: true,
         project: basename(root),
+        port: actualPort,
         ...(authed ? { root, lanIp, exposeLan } : {}),
         targetUrl: targetOrigin,
         filesCount: files.length,
@@ -1117,34 +1422,7 @@ const server = createServer(async (req, res) => {
       })
     }
 
-    // Read source snippet around selected element for Remote Panel & MCP
-    if (req.method === 'GET' && url.pathname === '/snippet') {
-      if (!isAuthed(req, url)) return send(401, { error: 'Unauthorized' })
-      const rawFile = url.searchParams.get('file') || ''
-      const line = Number(url.searchParams.get('line') || '0')
-      const list = await scanFiles(root)
-      const sources = list.map((f) => ({ path: f.path }))
-      const matched = await resolvePreferredPath(sources, {
-        sourceFile: rawFile,
-        component: url.searchParams.get('component') || ''
-      })
-      if (!matched) return send(200, { ok: false, path: '', lines: [] })
-      const full = safeTarget(matched)
-      if (!full) return send(200, { ok: false, path: '', lines: [] })
-      const content = await readFile(full, 'utf8')
-      const all = content.split(/\r?\n/)
-      const center = line > 0 ? line : 1
-      const start = Math.max(0, center - 5)
-      const end = Math.min(all.length, center + 6)
-      return send(200, {
-        ok: true,
-        path: matched,
-        focusLine: center,
-        lines: all.slice(start, end).map((t, i) => ({ num: start + i + 1, text: t }))
-      })
-    }
-
-    if (url.pathname === '/selection') {
+    if (routePath === '/selection') {
       if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
       if (req.method === 'GET') {
         return send(200, { ok: true, selection: latestSelection })
@@ -1165,7 +1443,7 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    if (req.method === 'POST' && url.pathname === '/quick-patch') {
+    if (req.method === 'POST' && routePath === '/quick-patch') {
       if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
       const { element, tweaks, nextText } = await readJson(req)
       const result = await applyQuickPatch(element, tweaks, nextText)
@@ -1175,13 +1453,23 @@ const server = createServer(async (req, res) => {
       return send(result.ok ? 200 : 422, result)
     }
 
-    if (req.method === 'GET' && url.pathname === '/files') {
+    if (req.method === 'POST' && routePath === '/reset') {
+      if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
+      const { element } = await readJson(req)
+      const result = await resetElementPatches(element)
+      if (result.reset) {
+        broadcastWs({ type: 'reset', paths: result.paths })
+      }
+      return send(200, result)
+    }
+
+    if (req.method === 'GET' && routePath === '/files') {
       if (!isAuthed(req, url)) return send(401, { error: 'Unauthorized' })
       const files = await scanFiles(root)
       return send(200, { files })
     }
 
-    if (req.method === 'POST' && url.pathname === '/write') {
+    if (req.method === 'POST' && routePath === '/write') {
       if (!isAuthed(req, url)) return send(401, { error: 'Unauthorized' })
       const { files } = await readJson(req)
       if (!Array.isArray(files) || !files.length) {
@@ -1315,9 +1603,10 @@ server.listen(port, bindHost, async () => {
   console.log(
     JSON.stringify({
       ready: true,
+      port: actualPort,
       url: localUrl,
+      lanIp,
       lanUrl,
-      panelUrl: `${localUrl}/__uitune/panel?token=${encodeURIComponent(token)}`,
       project: basename(root),
       targetUrl: targetOrigin,
       token

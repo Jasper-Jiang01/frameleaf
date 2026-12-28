@@ -37,8 +37,8 @@ CHROME_CHANNEL=chrome npm test
 - `bin/uitune.mjs` — Zero-dep CLI entry (`npx uitune`, `--host`, `--remote`, `--mcp`) with auto dev-server detection and static directory fallback
 - `scripts/bridge.mjs` — Local HTTP + raw TCP WebSocket HMR proxy, 60fps multi-device sync hub, exact `file:line` resolver, and surgical source patcher (Tailwind, Vue `<style scoped>`, JSX `style={{}}`, CSS)
 - `scripts/overlay-client.js` — Shadow-DOM direct-manipulation inspector, Padding/Margin box-model overlay, Figma-style horizontal drag scrubbers, and mobile bottom-sheet UI
-- `scripts/panel.html` — Desktop/Mac Remote Control Console for paired mobile & desktop client devices
-- `scripts/vite-plugin.mjs` — Dev-only (`apply: 'serve'`) Vite plugin (`uitune/vite`) with automatic `data-uitune-src="file:line"` JSX/HTML tag stamping
+- `scripts/client.mjs` — Dev-only client SDK (`uitune/client`) for Next.js, Webpack, Rspack, Electron & Tauri
+- `scripts/vite-plugin.mjs` — Dev-only (`apply: 'serve'`) Vite plugin (`uitune/vite`) with automatic `data-uitune-src="file:line"` JSX/Vue tag stamping
 - `scripts/mcp.mjs` — Zero-dependency stdio MCP server exposing picked elements and visual tweaks to Claude Code & Cursor
 - `scripts/qr.mjs` — Pure-JS QR code matrix generator (terminal Unicode half-blocks & SVG)
 - `site/` & `scripts/build-site.mjs` — Interactive zero-install Live Playground built to `dist/`

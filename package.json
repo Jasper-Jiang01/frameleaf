@@ -1,7 +1,7 @@
 {
   "name": "uitune",
   "version": "1.0.0",
-  "description": "Point, scrub & live-tune UI across Web, Desktop Clients (Electron/Tauri) & Mobile with minimal 1-line code diffs and MCP.",
+  "description": "Dev-only UI live-tuning SDK & Vite plugin — integrate in code to point, scrub & real-time sync 1-line diffs across Web, Tauri/Electron & Mobile.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://jasper-jiang01.github.io/uitune/",
@@ -33,17 +33,29 @@
     "uitune": "./bin/uitune.mjs"
   },
   "exports": {
-    ".": "./scripts/vite-plugin.mjs",
-    "./vite": "./scripts/vite-plugin.mjs"
+    ".": {
+      "types": "./scripts/vite-plugin.d.mts",
+      "default": "./scripts/vite-plugin.mjs"
+    },
+    "./vite": {
+      "types": "./scripts/vite-plugin.d.mts",
+      "default": "./scripts/vite-plugin.mjs"
+    },
+    "./client": {
+      "types": "./scripts/client.d.mts",
+      "default": "./scripts/client.mjs"
+    }
   },
   "files": [
     "bin/uitune.mjs",
     "scripts/bridge.mjs",
+    "scripts/client.mjs",
+    "scripts/client.d.mts",
     "scripts/overlay-client.js",
-    "scripts/panel.html",
     "scripts/qr.mjs",
     "scripts/mcp.mjs",
     "scripts/vite-plugin.mjs",
+    "scripts/vite-plugin.d.mts",
     "public/uitune.svg",
     "LICENSE",
     "README.md",

@@ -11,6 +11,7 @@ export default defineConfig({
   use: {
     baseURL,
     browserName,
+    locale: 'en-US',
     channel: browserName === 'chromium' ? process.env.CHROME_CHANNEL : undefined,
     launchOptions: browserName === 'chromium' ? { args: ['--enable-unsafe-swiftshader'] } : {},
     viewport: { width: 1390, height: 900 },
