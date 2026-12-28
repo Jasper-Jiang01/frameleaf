@@ -1,50 +1,51 @@
-# Contributing to Frameleaf
+# Contributing to uitune
 
-Thank you for your interest in contributing to Frameleaf!
+Thank you for your interest in contributing to **uitune**!
 
-## Core Principle
-Frameleaf's #1 promise is **minimal, trustworthy source writeback** ("only change what you intended to change"). Every PR that touches source editing, patching, or merging must preserve untouched formatting, numeric JSX styles, comments, and pass real `git apply` checks.
+## Core Principles
+
+1. **Minimal, deterministic 1-line diffs**: Only touch the exact declaration, Tailwind utility class, or JSX style property the user tuned — preserve surrounding formatting, comments, and dynamic expressions.
+2. **Zero runtime npm dependencies**: Everything shipped in `files` (`bin/`, `scripts/`) uses pure Node.js built-ins (`>=20.0.0`) and standard browser APIs so `npx uitune` stays under **50 KB** packed.
+3. **Cross-surface parity**: Changes to the runtime probe or bridge must work seamlessly across Web (`localhost`), Desktop Clients (`Tauri` / `Electron`), and Real Mobile (`LAN QR` 60fps remote sync).
 
 ## Local Development
 
 ```bash
-npm install
-npm run dev
+npm ci
+npm run build
+npm run preview
 ```
-
-Open `http://localhost:5173/`.
 
 ## Running Checks & Tests
 
 ```bash
-# Typecheck + production build
+# Build interactive playground & runtime bundle
 npm run build
 
-# Format code
+# Format code with Prettier
 npm run format
 
-# Full Playwright E2E suite (57 tests)
+# Full Playwright E2E suite
 npm test
 
-# On macOS without bundled Chromium headless shell:
+# On macOS using system Chrome if Playwright Chromium shell isn't installed:
 CHROME_CHANNEL=chrome npm test
 ```
 
 ## Architecture Overview
 
-- `src/web/styleSource.ts` — CSS / inline style parsing & minimal writeback (PostCSS)
-- `src/web/reactComponent.ts` & `src/web/reactPreview.ts` — React 19 JSX/TSX source mapping & sandboxed preview
-- `src/web/vueComponent.ts` & `src/web/vuePreview.ts` — Vue 3 SFC source mapping & sandboxed preview
-- `src/web/tailwindSource.ts` — Static Tailwind utility class bidirectional editing & zero-network preview synthesis
-- `src/web/deliver.ts` — Selective `.patch` generation with coordinate-shift OT & delivery summary
-- `src/web/mergeProject.ts` — Line-level three-way merge & conflict resolution
-- `src/web/history.ts` — Batched cross-file undo/redo history
-- `src/App.tsx` — Application shell, mode switching, and project hub (React 19 + TypeScript)
-- `src/features/studio/Studio.tsx` — Visual editing workbench (React 19 + TypeScript)
-- `src/features/design/OpenPencilBridge.tsx` — OpenPencil Vue/CanvasKit design canvas bridge
-- `scripts/bridge.mjs` — Local filesystem dev bridge CLI (`npm run bridge`)
+- `bin/uitune.mjs` — Zero-dep CLI entry (`npx uitune`, `--host`, `--remote`, `--mcp`) with auto dev-server detection and static directory fallback
+- `scripts/bridge.mjs` — Local HTTP + raw TCP WebSocket HMR proxy, 60fps multi-device sync hub, exact `file:line` resolver, and surgical source patcher (Tailwind, Vue `<style scoped>`, JSX `style={{}}`, CSS)
+- `scripts/overlay-client.js` — Shadow-DOM direct-manipulation inspector, Padding/Margin box-model overlay, Figma-style horizontal drag scrubbers, and mobile bottom-sheet UI
+- `scripts/panel.html` — Desktop/Mac Remote Control Console for paired mobile & desktop client devices
+- `scripts/vite-plugin.mjs` — Dev-only (`apply: 'serve'`) Vite plugin (`uitune/vite`) with automatic `data-uitune-src="file:line"` JSX/HTML tag stamping
+- `scripts/mcp.mjs` — Zero-dependency stdio MCP server exposing picked elements and visual tweaks to Claude Code & Cursor
+- `scripts/qr.mjs` — Pure-JS QR code matrix generator (terminal Unicode half-blocks & SVG)
+- `site/` & `scripts/build-site.mjs` — Interactive zero-install Live Playground built to `dist/`
+- `tests/uitune.spec.ts` — End-to-end Playwright test suite covering Web, Desktop Client, Mobile sync, HMR tunneling, source writeback, and MCP
 
 ## Pull Request Guidelines
-1. Keep changes focused and add a Playwright regression test in `tests/` for every bug fix or new capability.
-2. Never introduce runtime Vite-asset imports (e.g. `.woff2?inline`) into pure modules imported directly by Playwright Node tests (`deliver.ts`, `mergeProject.ts`, `history.ts`).
-3. Ensure `npm run build` and `npm test` both pass before requesting review.
+
+1. Keep PRs focused and add or update a Playwright regression test in `tests/uitune.spec.ts` for bug fixes and new capabilities.
+2. Do not add runtime `dependencies` in `package.json`.
+3. Ensure `npm run format`, `npm run build`, and `npm test` pass cleanly before opening a PR.

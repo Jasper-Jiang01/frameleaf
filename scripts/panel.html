@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>uitune · Multi-Device Remote Inspector</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0d12;
+        --card: #12151e;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --accent: #8b5cf6;
+        --mint: #10b981;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family:
+          Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 24px;
+        border-bottom: 1px solid var(--border);
+        background: rgba(18, 21, 30, 0.85);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 15px;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--mint);
+        box-shadow: 0 0 10px var(--mint);
+      }
+      .devices {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .badge {
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid var(--border);
+        color: #d1d5db;
+      }
+      .grid {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 360px 1fr;
+        gap: 20px;
+        padding: 20px 24px;
+        max-width: 1320px;
+        width: 100%;
+        margin: 0 auto;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      h2 {
+        font-size: 13.5px;
+        font-weight: 600;
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .sub {
+        font-size: 11.5px;
+        color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .qr-box {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px;
+      }
+      .qr-box img {
+        width: 108px;
+        height: 108px;
+        border-radius: 8px;
+        background: #fff;
+        flex-shrink: 0;
+      }
+      code {
+        display: block;
+        background: #080a0f;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 11px;
+        color: #a7f3d0;
+        word-break: break-all;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        margin-top: 6px;
+      }
+      .controls {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .field.wide {
+        grid-column: span 2;
+      }
+      .lbl {
+        font-size: 11px;
+        color: #cbd5e1;
+        cursor: ew-resize;
+        display: flex;
+        justify-content: space-between;
+        user-select: none;
+      }
+      .lbl:hover {
+        color: #c4b5fd;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      input[type='text'] {
+        width: 100%;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 7px;
+        padding: 6px 9px;
+        color: #fff;
+        font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        outline: none;
+      }
+      input[type='text']:focus {
+        border-color: var(--accent);
+      }
+      input[type='color'] {
+        width: 28px;
+        height: 28px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 7px;
+        background: transparent;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      button {
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: rgba(255, 255, 255, 0.07);
+        color: #f3f4f6;
+        border-radius: 8px;
+        padding: 7px 12px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.14);
+      }
+      button.primary {
+        background: var(--mint);
+        color: #022c22;
+        border-color: transparent;
+        font-weight: 600;
+      }
+      button.primary:hover {
+        background: #34d399;
+      }
+      button.ai {
+        background: rgba(139, 92, 246, 0.22);
+        border-color: rgba(167, 139, 250, 0.4);
+        color: #e9d5ff;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 4px;
+      }
+      .actions button {
+        flex: 1;
+      }
+      .code-view {
+        background: #080a0f;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 14px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.65;
+        overflow-x: auto;
+        color: #cbd5e1;
+      }
+      .code-line {
+        display: flex;
+        gap: 12px;
+        padding: 0 6px;
+        border-radius: 4px;
+      }
+      .code-line.focus {
+        background: rgba(139, 92, 246, 0.22);
+        color: #fff;
+      }
+      .ln {
+        color: #64748b;
+        user-select: none;
+        min-width: 28px;
+        text-align: right;
+      }
+      .status {
+        font-size: 12px;
+        padding: 8px 11px;
+        border-radius: 8px;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(16, 185, 129, 0.3);
+        color: #a7f3d0;
+        display: none;
+      }
+      .status.show {
+        display: block;
+      }
+      .status.warn {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(245, 158, 11, 0.3);
+        color: #fde68a;
+      }
+      .empty {
+        padding: 36px 20px;
+        text-align: center;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.6;
+        border: 1px dashed var(--border);
+        border-radius: 12px;
+      }
+      @media (max-width: 860px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="dot"></span>
+        <span>uitune · Multi-Device Remote Console</span>
+      </div>
+      <div class="devices" id="deviceBadges">
+        <span class="badge">Connecting…</span>
+      </div>
+    </header>
+
+    <main class="grid">
+      <section class="card">
+        <h2>
+          <span>Connect Web, Client &amp; Mobile</span>
+          <button id="remotePickBtn">Arm Pick on Devices</button>
+        </h2>
+        <div class="qr-box">
+          <img id="qrImg" alt="Mobile LAN QR" />
+          <div>
+            <strong style="font-size: 12.5px">📱 Real Phone / Mobile WebView</strong>
+            <p class="sub" style="margin-top: 4px">
+              Run <b>npx uitune --host</b> and scan with iPhone / Android camera. Tap any element on
+              your phone to scrub styles from here at 60fps.
+            </p>
+          </div>
+        </div>
+        <div>
+          <strong style="font-size: 12px">🖥 Electron / Tauri / Desktop Client WebView</strong>
+          <p class="sub" style="margin-top: 2px">
+            Drop 1 line into your client dev HTML (or use <b>uitune/vite</b>):
+          </p>
+          <code id="scriptSnippet"></code>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>
+          <span id="selTitle">No Element Selected Yet</span>
+          <span style="display: flex; gap: 6px">
+            <button id="parentBtn" title="Select Parent">↑ Parent</button>
+            <button id="childBtn" title="Select Child">↓ Child</button>
+            <button id="resetBtn" title="Reset Preview">↺ Reset</button>
+          </span>
+        </h2>
+        <div class="sub" id="selSub">
+          Tap or Alt+Click any element on your connected Web, Electron/Tauri, or Mobile screen.
+        </div>
+
+        <div id="emptyHint" class="empty">
+          Waiting for element selection from any connected screen…<br />
+          Click <b>Arm Pick on Devices</b> on the left, then tap any element on your phone, desktop
+          app, or browser.
+        </div>
+
+        <div id="inspectorArea" style="display: none; flex-direction: column; gap: 14px">
+          <div class="controls" id="controlsGrid"></div>
+          <div class="status" id="statusBox"></div>
+          <div class="actions">
+            <button class="primary" id="applyBtn">Apply Minimal Diff to Disk</button>
+            <button class="ai" id="copyAiBtn">Copy Context for Cursor / Claude</button>
+          </div>
+          <div>
+            <div class="sub" id="snippetPath" style="margin-bottom: 6px">Source Preview</div>
+            <div class="code-view" id="codeView"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const params = new URLSearchParams(location.search)
+      const token = params.get('token') || ''
+      const origin = location.origin
+      document.getElementById('qrImg').src =
+        `${origin}/__uitune/qr.svg?token=${encodeURIComponent(token)}`
+      document.getElementById('scriptSnippet').textContent =
+        `<script src="${origin}/__uitune.js"><\/script>`
+
+      const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const ws = new WebSocket(
+        `${wsProto}//${location.host}/__uitune_ws?token=${encodeURIComponent(token)}&kind=remote-panel`
+      )
+
+      let currentSelection = null
+      const tweaks = new Map()
+      let nextText = undefined
+      let armed = false
+
+      const statusBox = document.getElementById('statusBox')
+      function showStatus(msg, warn = false) {
+        statusBox.textContent = msg
+        statusBox.className = 'status show' + (warn ? ' warn' : '')
+      }
+
+      document.getElementById('remotePickBtn').addEventListener('click', () => {
+        armed = !armed
+        ws.send(JSON.stringify({ type: 'remoteSetPick', pick: armed }))
+        document.getElementById('remotePickBtn').textContent = armed
+          ? 'Picking Armed (Tap Device)'
+          : 'Arm Pick on Devices'
+      })
+      document.getElementById('parentBtn').addEventListener('click', () => {
+        ws.send(JSON.stringify({ type: 'remoteTraverse', dir: 'parent' }))
+      })
+      document.getElementById('childBtn').addEventListener('click', () => {
+        ws.send(JSON.stringify({ type: 'remoteTraverse', dir: 'child' }))
+      })
+      document.getElementById('resetBtn').addEventListener('click', () => {
+        tweaks.clear()
+        nextText = undefined
+        ws.send(JSON.stringify({ type: 'remoteReset' }))
+        if (currentSelection?.element) renderSelection(currentSelection)
+      })
+
+      const FIELDS = [
+        ['padding', 'Padding', 'padding', true],
+        ['border-radius', 'Radius', 'borderRadius', true],
+        ['margin', 'Margin', 'margin', true],
+        ['gap', 'Gap', 'gap', true],
+        ['font-size', 'Font Size', 'fontSize', true],
+        ['font-weight', 'Weight', 'fontWeight', true],
+        ['color', 'Text Color', 'color', false, true],
+        ['background-color', 'Background', 'backgroundColor', false, true]
+      ]
+
+      function toHex(rgb) {
+        const m = String(rgb || '').match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+        if (!m) return '#111827'
+        return '#' + [m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, '0')).join('')
+      }
+
+      function stepVal(raw, delta, prop) {
+        if (prop === 'font-weight') {
+          const cur = parseInt(raw, 10) || 400
+          return String(Math.max(100, Math.min(900, Math.round((cur + delta * 100) / 100) * 100)))
+        }
+        const parts = String(raw || '')
+          .trim()
+          .split(/\s+/)
+        const next = parts.map((p) => {
+          const m = p.match(/^(-?\d+(?:\.\d+)?)(px|rem|em|%)?$/)
+          if (!m) return null
+          return `${Math.max(0, Math.round((Number(m[1]) + delta) * 100) / 100)}${m[2] || 'px'}`
+        })
+        return next.some((x) => x === null) ? null : next.join(' ')
+      }
+
+      function pushRemotePreview() {
+        ws.send(
+          JSON.stringify({
+            type: 'remotePreview',
+            tweaks: [...tweaks.values()],
+            ...(nextText !== undefined ? { nextText } : {})
+          })
+        )
+      }
+
+      async function loadSnippet(el) {
+        const codeView = document.getElementById('codeView')
+        const snippetPath = document.getElementById('snippetPath')
+        const qs = new URLSearchParams({
+          token,
+          file: el.sourceFile || '',
+          line: String(el.sourceLine || 0),
+          component: el.component || ''
+        })
+        const res = await fetch(`${origin}/snippet?${qs}`)
+          .then((r) => r.json())
+          .catch(() => null)
+        if (!res || !res.ok || !res.lines?.length) {
+          snippetPath.textContent = el.sourceFile || 'DOM Computed Target'
+          codeView.textContent = `<${el.tag}${el.className ? ` class="${el.className}"` : ''}>${el.text || '...'}</${el.tag}>`
+          return
+        }
+        snippetPath.textContent = `${res.path}${el.sourceLine ? ':' + el.sourceLine : ''}`
+        codeView.innerHTML = ''
+        for (const row of res.lines) {
+          const div = document.createElement('div')
+          div.className = 'code-line' + (row.num === res.focusLine ? ' focus' : '')
+          const ln = document.createElement('span')
+          ln.className = 'ln'
+          ln.textContent = String(row.num)
+          const tx = document.createElement('span')
+          tx.textContent = row.text
+          div.append(ln, tx)
+          codeView.appendChild(div)
+        }
+      }
+
+      function renderSelection(sel) {
+        currentSelection = sel
+        const el = sel.element
+        if (!el) return
+        armed = false
+        document.getElementById('remotePickBtn').textContent = 'Arm Pick on Devices'
+        document.getElementById('emptyHint').style.display = 'none'
+        document.getElementById('inspectorArea').style.display = 'flex'
+        statusBox.className = 'status'
+
+        tweaks.clear()
+        for (const t of sel.tweaks || []) tweaks.set(t.prop, t)
+        nextText = sel.nextText
+
+        document.getElementById('selTitle').textContent =
+          `${el.component ? el.component + ' · ' : ''}<${el.tag}> (${el.bounds.width}×${el.bounds.height})`
+        document.getElementById('selSub').textContent =
+          `[${sel.deviceKind || 'device'}] ${el.sourceFile ? el.sourceFile + (el.sourceLine ? ':' + el.sourceLine : '') : el.className || sel.route}`
+
+        const grid = document.getElementById('controlsGrid')
+        grid.innerHTML = ''
+
+        if (el.text) {
+          const wf = document.createElement('div')
+          wf.className = 'field wide'
+          const lbl = document.createElement('div')
+          lbl.className = 'lbl'
+          lbl.textContent = 'Text Content'
+          const inp = document.createElement('input')
+          inp.type = 'text'
+          inp.value = nextText !== undefined ? nextText : el.text
+          inp.addEventListener('input', () => {
+            nextText = inp.value
+            pushRemotePreview()
+          })
+          wf.append(lbl, inp)
+          grid.appendChild(wf)
+        }
+
+        for (const [prop, label, key, scrub, isColor] of FIELDS) {
+          const wf = document.createElement('div')
+          wf.className = isColor ? 'field wide' : 'field'
+          const lbl = document.createElement('div')
+          lbl.className = 'lbl'
+          lbl.innerHTML = `<span>${label}</span>${scrub ? '<span>↔</span>' : ''}`
+          const row = document.createElement('div')
+          row.className = 'row'
+          const inp = document.createElement('input')
+          inp.type = 'text'
+          inp.setAttribute('data-remote-prop', prop)
+          const staged = tweaks.get(prop)
+          inp.value = staged ? staged.after : el.styles[key] || ''
+
+          const commit = (val) => {
+            tweaks.set(prop, { prop, before: el.styles[key] || '', after: val })
+            pushRemotePreview()
+          }
+
+          if (scrub) {
+            lbl.addEventListener('pointerdown', (pe) => {
+              pe.preventDefault()
+              const sx = pe.clientX
+              const sv = inp.value || '0px'
+              lbl.setPointerCapture(pe.pointerId)
+              const mv = (me) => {
+                const steps = Math.round((me.clientX - sx) / (prop === 'font-weight' ? 14 : 3))
+                const next = stepVal(sv, steps * (me.shiftKey ? 4 : 1), prop)
+                if (next) {
+                  inp.value = next
+                  commit(next)
+                }
+              }
+              const up = () => {
+                lbl.removeEventListener('pointermove', mv)
+                lbl.removeEventListener('pointerup', up)
+              }
+              lbl.addEventListener('pointermove', mv)
+              lbl.addEventListener('pointerup', up)
+            })
+          }
+
+          if (isColor) {
+            const sw = document.createElement('input')
+            sw.type = 'color'
+            sw.value = toHex(inp.value)
+            sw.addEventListener('input', () => {
+              inp.value = sw.value
+              commit(sw.value)
+            })
+            row.appendChild(sw)
+          }
+
+          inp.addEventListener('change', () => commit(inp.value.trim()))
+          inp.addEventListener('keydown', (ke) => {
+            if (ke.key === 'Enter') commit(inp.value.trim())
+            if (ke.key === 'ArrowUp' || ke.key === 'ArrowDown') {
+              const next = stepVal(
+                inp.value,
+                (ke.key === 'ArrowUp' ? 1 : -1) * (ke.shiftKey ? 4 : 1),
+                prop
+              )
+              if (next) {
+                ke.preventDefault()
+                inp.value = next
+                commit(next)
+              }
+            }
+          })
+
+          row.appendChild(inp)
+          wf.append(lbl, row)
+          grid.appendChild(wf)
+        }
+
+        void loadSnippet(el)
+      }
+
+      document.getElementById('applyBtn').addEventListener('click', async () => {
+        if (!currentSelection?.element) return
+        const res = await fetch(`${origin}/quick-patch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': token },
+          body: JSON.stringify({
+            element: currentSelection.element,
+            tweaks: [...tweaks.values()],
+            ...(nextText !== undefined ? { nextText } : {})
+          })
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data.ok) {
+          showStatus(data.error || 'Dynamic class — use Copy Context for AI', true)
+          return
+        }
+        showStatus(`✓ Minimal diff written to ${data.path} (HMR broadcasted to all devices)`)
+        void loadSnippet(currentSelection.element)
+      })
+
+      document.getElementById('copyAiBtn').addEventListener('click', async () => {
+        if (!currentSelection?.element) return
+        const el = currentSelection.element
+        const loc = el.sourceFile
+          ? `${el.sourceFile}${el.sourceLine ? ':' + el.sourceLine : ''}`
+          : '(workspace component)'
+        const lines = [
+          '# uitune Multi-Device Visual Context',
+          `- **Source**: \`${loc}\``,
+          ...(el.component ? [`- **Component**: \`${el.component}\``] : []),
+          `- **Element**: \`<${el.tag}>\`${el.className ? ` class="${el.className}"` : ''}`,
+          '',
+          '## Requested Tweaks',
+          ...[...tweaks.values()].map((t) => `- **${t.prop}**: \`${t.before}\` → \`${t.after}\``),
+          ...(nextText !== undefined
+            ? [`- **text**: ${JSON.stringify(el.text)} → ${JSON.stringify(nextText)}`]
+            : [])
+        ]
+        await navigator.clipboard.writeText(lines.join('\n')).catch(() => {})
+        showStatus('✓ Copied structured context for Cursor / Claude Code')
+      })
+
+      ws.addEventListener('message', (ev) => {
+        const msg = JSON.parse(ev.data)
+        if (msg.type === 'devices') {
+          const wrap = document.getElementById('deviceBadges')
+          const screens = (msg.devices || []).filter((d) => d.kind !== 'remote-panel')
+          wrap.innerHTML = screens.length
+            ? screens
+                .map((d) => `<span class="badge">🟢 ${d.kind} (${d.route || '/'})</span>`)
+                .join('')
+            : '<span class="badge">Waiting for Web / Client / Mobile screen…</span>'
+        } else if (msg.type === 'selection' && msg.selection?.element) {
+          renderSelection(msg.selection)
+        }
+      })
+    </script>
+  </body>
+</html>

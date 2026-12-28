@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a source-writeback issue, preview bug, or UI glitch
+about: Report a source-writeback issue, multi-device sync bug, or inspector glitch
 title: '[Bug]: '
 labels: bug
 ---
@@ -9,14 +9,16 @@ labels: bug
 Briefly describe what happened and what you expected to happen.
 
 ### Reproduction Steps
-1. Project type (HTML / Vue 3 / React 19 / Tailwind CSS):
-2. Steps to reproduce:
-3. Expected source output vs. actual output:
+1. Target surface (Web localhost / Tauri / Electron / Real iPhone or Android via `--host`):
+2. UI stack (Tailwind CSS / React 18–19 / Vue 3 / Next.js / Plain HTML+CSS):
+3. Steps to reproduce:
+4. Expected 1-line diff or behavior vs. actual output:
 
 ### Environment
 - OS:
-- Browser:
-- Frameleaf version / commit:
+- Browser / WebView / Mobile device:
+- Node.js version:
+- `uitune` version / commit:
 
 ### Minimal Sample (Optional)
-Paste a minimal HTML / CSS / Vue / TSX snippet or attach a ZIP if possible.
+Paste the relevant JSX / Vue / HTML / CSS snippet so we can add a regression test.

@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>uitune · Live UI Inspector &amp; Minimal-Diff Tweaker</title>
+    <link rel="icon" href="./uitune.svg" />
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --ink: #0f172a;
+        --muted: #64748b;
+        --line: #e2e8f0;
+        --accent: #4f46e5;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family:
+          Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        background: radial-gradient(circle at 14% 10%, #eef2ff 0%, #f8fafc 46%, #f1f5f9 100%);
+        color: var(--ink);
+        min-height: 100vh;
+        padding-bottom: 80px;
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 36px;
+        border-bottom: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.82);
+        backdrop-filter: blur(10px);
+        position: sticky;
+        top: 0;
+        z-index: 20;
+      }
+      .logo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 16px;
+        letter-spacing: -0.02em;
+      }
+      .logo img {
+        width: 26px;
+        height: 26px;
+      }
+      .nav-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 13px;
+      }
+      .cmd-pill {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: #0f172a;
+        color: #a7f3d0;
+        padding: 6px 13px;
+        border-radius: 999px;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .gh-link {
+        text-decoration: none;
+        color: #334155;
+        font-weight: 600;
+        border: 1px solid #cbd5e1;
+        background: #fff;
+        padding: 5px 12px;
+        border-radius: 999px;
+      }
+      .gh-link:hover {
+        border-color: #94a3b8;
+      }
+      .wrap {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 28px 340px 24px 36px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+      .hero-tip {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        align-self: flex-start;
+        background: #ffffff;
+        border: 1px solid #c7d2fe;
+        color: #4338ca;
+        padding: 5px 13px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        box-shadow: 0 2px 8px rgba(79, 70, 229, 0.08);
+      }
+      .surfaces {
+        display: grid;
+        grid-template-columns: 1.25fr 0.95fr;
+        gap: 18px;
+        align-items: stretch;
+      }
+      .surface-card {
+        background: #ffffff;
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        padding: 24px 26px;
+        box-shadow: 0 18px 40px -16px rgba(15, 23, 42, 0.08);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 14px;
+      }
+      .eyebrow {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        color: #4f46e5;
+        text-transform: uppercase;
+      }
+      h1 {
+        font-size: 23px;
+        letter-spacing: -0.025em;
+        line-height: 1.22;
+      }
+      .lead {
+        font-size: 13.5px;
+        color: var(--muted);
+        line-height: 1.55;
+      }
+      .price-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-top: 6px;
+      }
+      .price {
+        font-size: 30px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+      }
+      .price small {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--muted);
+      }
+      .cta-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 8px 14px;
+        border-radius: 6px;
+        border: none;
+        background-color: #4f46e5;
+        color: #ffffff;
+        font-size: 13.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      /* Simulated Tauri / Electron Desktop Client & Mobile Frame */
+      .stack-col {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .client-win {
+        background: #18181b;
+        color: #f4f4f5;
+        border-radius: 16px;
+        padding: 14px 16px;
+        border: 1px solid #27272a;
+        box-shadow: 0 16px 32px -12px rgba(0, 0, 0, 0.22);
+      }
+      .win-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 12px;
+        font-size: 11px;
+        color: #a1a1aa;
+      }
+      .dot-r,
+      .dot-y,
+      .dot-g {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        display: inline-block;
+      }
+      .dot-r {
+        background: #ef4444;
+      }
+      .dot-y {
+        background: #f59e0b;
+      }
+      .dot-g {
+        background: #10b981;
+      }
+      .client-body {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .client-btn {
+        padding: 6px 12px;
+        border-radius: 8px;
+        border: 1px solid #3f3f46;
+        background-color: #27272a;
+        color: #e4e4e7;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .mobile-card {
+        background: #ffffff;
+        border: 2px solid #cbd5e1;
+        border-radius: 22px;
+        padding: 14px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .mob-pill {
+        padding: 7px 14px;
+        border-radius: 10px;
+        border: none;
+        background-color: #0d9488;
+        color: #ffffff;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      /* Live Minimal-Diff Output Console */
+      .diff-console {
+        background: #0f172a;
+        color: #e2e8f0;
+        border-radius: 16px;
+        padding: 16px 20px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.65;
+        border: 1px solid #1e293b;
+        box-shadow: 0 20px 42px -15px rgba(15, 23, 42, 0.35);
+      }
+      .diff-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        color: #94a3b8;
+        font-size: 11.5px;
+        padding-bottom: 10px;
+        margin-bottom: 10px;
+        border-bottom: 1px solid #1e293b;
+      }
+      .diff-badge {
+        color: #34d399;
+        font-weight: 600;
+      }
+      .del {
+        background: rgba(239, 68, 68, 0.18);
+        color: #fca5a5;
+        display: block;
+        padding: 1px 8px;
+        border-radius: 4px;
+      }
+      .add {
+        background: rgba(16, 185, 129, 0.2);
+        color: #6ee7b7;
+        display: block;
+        padding: 1px 8px;
+        border-radius: 4px;
+      }
+      .dim {
+        color: #64748b;
+        display: block;
+        padding: 0 8px;
+      }
+      @media (max-width: 980px) {
+        .wrap {
+          padding: 20px 18px 100px;
+        }
+        .surfaces {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <nav class="nav">
+      <div class="logo">
+        <img src="./uitune.svg" alt="uitune" />
+        <span>uitune</span>
+        <span style="font-size: 12px; font-weight: 500; color: #64748b"
+          >Interactive Playground</span
+        >
+      </div>
+      <div class="nav-right">
+        <span class="cmd-pill">npx uitune</span>
+        <a
+          class="gh-link"
+          href="https://github.com/Jasper-Jiang01/uitune"
+          target="_blank"
+          rel="noreferrer"
+          >GitHub ★</a
+        >
+      </div>
+    </nav>
+
+    <main class="wrap">
+      <div class="hero-tip">
+        <span
+          >✨ Live Demo: Alt + Click any element below, drag labels (↔) in the HUD to scrub, then
+          click Apply Diff!</span
+        >
+      </div>
+
+      <div class="surfaces">
+        <!-- Surface 1: React + Tailwind Web Component -->
+        <section class="surface-card" data-uitune-src="src/PricingCard.tsx:10">
+          <div>
+            <div class="eyebrow" data-uitune-src="src/PricingCard.tsx:12">
+              Web · React 19 + Tailwind
+            </div>
+            <h1 data-uitune-src="src/PricingCard.tsx:13" style="margin-top: 6px">
+              Point, scrub &amp; write 1-line UI diffs
+            </h1>
+            <p class="lead" data-uitune-src="src/PricingCard.tsx:16" style="margin-top: 8px">
+              Stop burning 5 AI prompts just to fix 4px of optical padding. Tune styles directly on
+              localhost, Tauri/Electron, or your phone.
+            </p>
+          </div>
+          <div class="price-row" data-uitune-src="src/PricingCard.tsx:20">
+            <div class="price" data-uitune-src="src/PricingCard.tsx:21">
+              $29 <small>/ mo</small>
+            </div>
+            <button
+              id="demoCta"
+              class="cta-btn px-3.5 py-2 rounded-md bg-indigo-600 text-white font-semibold"
+              data-uitune-src="src/PricingCard.tsx:22"
+            >
+              Start free trial →
+            </button>
+          </div>
+        </section>
+
+        <div class="stack-col">
+          <!-- Surface 2: Tauri / Electron Desktop Client Window -->
+          <div class="client-win" data-uitune-src="src-tauri/ui/PlayerBar.tsx:8">
+            <div class="win-bar">
+              <i class="dot-r"></i><i class="dot-y"></i><i class="dot-g"></i>
+              <span style="margin-left: 6px">Desktop Client · Tauri / Electron WebView</span>
+            </div>
+            <div class="client-body">
+              <div>
+                <strong
+                  style="font-size: 13px; display: block"
+                  data-uitune-src="src-tauri/ui/PlayerBar.tsx:14"
+                  >Frameless Synth App</strong
+                >
+                <span style="font-size: 11.5px; color: #a1a1aa"
+                  >1-line &lt;script&gt; · No DevTools needed</span
+                >
+              </div>
+              <button
+                id="clientBtn"
+                class="client-btn px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-100"
+                data-uitune-src="src-tauri/ui/PlayerBar.tsx:18"
+              >
+                Export WAV
+              </button>
+            </div>
+          </div>
+
+          <!-- Surface 3: Mobile Real-Device LAN Card -->
+          <div class="mobile-card" data-uitune-src="src/mobile/PayBar.vue:6">
+            <div>
+              <div class="eyebrow" style="color: #0d9488">Mobile · iOS / Android LAN Sync</div>
+              <strong
+                style="font-size: 13.5px; display: block; margin-top: 3px"
+                data-uitune-src="src/mobile/PayBar.vue:9"
+              >
+                Tap on phone, scrub on Mac at 60fps
+              </strong>
+            </div>
+            <button
+              id="mobileBtn"
+              class="mob-pill px-3.5 py-2 rounded-lg bg-teal-600 text-white"
+              data-uitune-src="src/mobile/PayBar.vue:12"
+            >
+              Apple Pay
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Minimal-Diff Output Preview -->
+      <section class="diff-console" aria-label="Live minimal diff output">
+        <div class="diff-head">
+          <span id="diffFile">src/PricingCard.tsx:22</span>
+          <span class="diff-badge" id="diffStatus"
+            >Ready — scrub Padding or Radius in the HUD →</span
+          >
+        </div>
+        <div id="diffBody">
+          <span class="dim">21 │ &lt;div className="price"&gt;$29&lt;/div&gt;</span>
+          <span class="dim" style="color: #e2e8f0"
+            >22 │ &lt;button className="px-3.5 py-2 rounded-md bg-indigo-600 text-white
+            font-semibold"&gt;</span
+          >
+          <span class="dim">23 │ Start free trial →</span>
+          <span class="dim">24 │ &lt;/button&gt;</span>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      function escapeHtml(s) {
+        return String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+      }
+      function mapDemoTailwind(baseClass, tweaks) {
+        let toks = (baseClass || 'px-3.5 py-2 rounded-md bg-indigo-600')
+          .split(/\s+/)
+          .filter((t) => t !== 'cta-btn' && t !== 'client-btn' && t !== 'mob-pill')
+        const scale = {
+          '0px': '0',
+          '4px': '1',
+          '8px': '2',
+          '12px': '3',
+          '16px': '4',
+          '20px': '5',
+          '24px': '6',
+          '32px': '8'
+        }
+        const rad = {
+          '0px': 'rounded-none',
+          '4px': 'rounded-sm',
+          '6px': 'rounded-md',
+          '8px': 'rounded-lg',
+          '12px': 'rounded-xl',
+          '16px': 'rounded-2xl',
+          '24px': 'rounded-3xl',
+          '9999px': 'rounded-full'
+        }
+        for (const tw of tweaks) {
+          if (tw.prop === 'border-radius') {
+            toks = toks.filter((t) => !/^rounded/.test(t))
+            toks.push(rad[tw.after] || `rounded-[${tw.after.replace(/\s+/g, '_')}]`)
+          } else if (tw.prop === 'padding') {
+            toks = toks.filter((t) => !/^p[xytrbl]?-/.test(t))
+            const p = tw.after.split(/\s+/)
+            if (p.length === 2) {
+              toks.push(scale[p[0]] ? `py-${scale[p[0]]}` : `py-[${p[0]}]`)
+              toks.push(scale[p[1]] ? `px-${scale[p[1]]}` : `px-[${p[1]}]`)
+            } else {
+              toks.push(scale[p[0]] ? `p-${scale[p[0]]}` : `p-[${tw.after.replace(/\s+/g, '_')}]`)
+            }
+          } else if (tw.prop === 'font-size') {
+            toks = toks.filter((t) => !/^text-(xs|sm|base|lg|xl|2xl|\[\d+)/.test(t))
+            toks.push(`text-[${tw.after}]`)
+          } else if (tw.prop === 'background-color') {
+            toks = toks.filter((t) => !/^bg-/.test(t))
+            toks.push(`bg-[${tw.after.replace(/\s+/g, '')}]`)
+          }
+        }
+        return toks.join(' ')
+      }
+
+      window.__UITUNE__ = {
+        demoMode: true,
+        lang: new URLSearchParams(location.search).get('lang') || 'en',
+        onDemoApply({ element, tweaks, nextText }) {
+          const file = element.sourceFile || 'src/PricingCard.tsx'
+          const line = element.sourceLine || 22
+          const oldCls = (element.className || '')
+            .split(/\s+/)
+            .filter((t) => !['cta-btn', 'client-btn', 'mob-pill'].includes(t))
+            .join(' ')
+          const newCls = mapDemoTailwind(oldCls, tweaks)
+          const oldText = element.text || 'Start free trial →'
+          const finalText = nextText !== undefined ? nextText : oldText
+          document.getElementById('diffFile').textContent = `${file}:${line}`
+          document.getElementById('diffStatus').textContent =
+            `✓ 1-line minimal diff written to ${file} · HMR`
+          document.getElementById('diffBody').innerHTML =
+            `<span class="del">- ${line} │ &lt;${element.tag} className="${escapeHtml(oldCls)}"&gt;${escapeHtml(oldText)}&lt;/${element.tag}&gt;</span>` +
+            `<span class="add">+ ${line} │ &lt;${element.tag} className="${escapeHtml(newCls)}"&gt;${escapeHtml(finalText)}&lt;/${element.tag}&gt;</span>`
+          return { message: `✓ Minimal diff written to ${file}` }
+        },
+        onDemoCopyAi(promptText) {
+          document.getElementById('diffFile').textContent =
+            'Clipboard · Cursor / Claude Code / MCP Context'
+          document.getElementById('diffStatus').textContent =
+            '✓ Structured context ready for AI agent'
+          document.getElementById('diffBody').innerHTML =
+            `<pre style="color:#cbd5e1;white-space:pre-wrap">${escapeHtml(promptText)}</pre>`
+        }
+      }
+    </script>
+    <script src="./uitune.js"></script>
+    <script>
+      window.addEventListener('DOMContentLoaded', () => {
+        const cta = document.getElementById('demoCta')
+        if (cta && typeof window.__uituneSelect === 'function') {
+          setTimeout(() => window.__uituneSelect(cta), 220)
+        }
+      })
+    </script>
+  </body>
+</html>

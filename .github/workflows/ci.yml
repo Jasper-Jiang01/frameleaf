@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,9 +28,9 @@ jobs:
         run: npm ci
 
       - name: Check formatting
-        run: npx prettier --check src tests bin scripts "*.ts" index.html
+        run: npx prettier --check bin scripts site tests "*.ts"
 
-      - name: Typecheck and build
+      - name: Build interactive playground
         run: npm run build
 
       - name: Install Playwright Chromium
@@ -38,11 +38,3 @@ jobs:
 
       - name: Run Playwright E2E suite
         run: npm test
-
-      - name: Upload Playwright failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-test-results
-          path: test-results/
-          retention-days: 7
