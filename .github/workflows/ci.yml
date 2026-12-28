@@ -27,8 +27,24 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check formatting
-        run: npx prettier --check bin scripts site tests "*.ts"
+      - name: Check formatting & TypeScript types
+        run: npx prettier --check bin scripts site tests "*.ts" && npx tsc --noEmit
+
+      - name: Verify zero runtime dependencies & packed tarball size (< 65 KB)
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { execSync } = require("node:child_process");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (Object.keys(pkg.dependencies || {}).length > 0) {
+              throw new Error("Runtime dependencies must remain empty");
+            }
+            const info = JSON.parse(execSync("npm pack --dry-run --json", { encoding: "utf8" }))[0];
+            if (info.size > 65 * 1024) {
+              throw new Error(`Packed tarball exceeded 65 KB (${info.size} bytes)`);
+            }
+            console.log(`Verified tarball: ${info.filename} (${(info.size / 1024).toFixed(1)} KB, 0 runtime deps)`);
+          '
 
       - name: Build interactive playground
         run: npm run build

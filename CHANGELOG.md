@@ -6,7 +6,7 @@ All notable changes to `uitune` are documented in this file.
 
 ### Added
 
-- **Dev-Only Code Integration (`0 bytes` in production, `< 55 KB` packed, `0` runtime npm deps)**:
+- **Dev-Only Code Integration (`0 bytes` in production, `< 65 KB` packed tarball, `0` runtime npm deps)**:
   - `uitune/vite` (`apply: 'serve'`): Same-origin Vite dev middleware & WebSocket upgrade forwarding with VLQ source-map `data-uitune-src="file:line"` tag stamping.
   - `uitune/client`: Universal dev-only client probe for Next.js, Webpack, Rspack, Tauri, and Electron (auto no-ops in SSR and `NODE_ENV === 'production'`), paired with `uitune dev` and `uitune init [--write]`.
 - **Direct-Manipulation Floating Inspector & Box-Model Overlay**:

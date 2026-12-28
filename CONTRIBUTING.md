@@ -5,7 +5,7 @@ Thank you for your interest in contributing to **uitune**!
 ## Core Principles
 
 1. **Minimal, deterministic 1-line diffs**: Only touch the exact declaration, Tailwind utility class, or JSX style property the user tuned — preserve surrounding formatting, comments, and dynamic expressions.
-2. **Zero runtime npm dependencies**: Everything shipped in `files` (`bin/`, `scripts/`) uses pure Node.js built-ins (`>=20.0.0`) and standard browser APIs so `npx uitune` stays under **50 KB** packed.
+2. **Zero runtime npm dependencies**: Everything shipped in `files` (`bin/`, `scripts/`) uses pure Node.js built-ins (`>=20.0.0`) and standard browser APIs so the packed npm tarball stays under **65 KB** (enforced in CI).
 3. **Cross-surface parity**: Changes to the runtime probe or bridge must work seamlessly across Web (`localhost`), Desktop Clients (`Tauri` / `Electron`), and Real Mobile (`LAN QR` 60fps remote sync).
 
 ## Local Development

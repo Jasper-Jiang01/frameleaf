@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/license-MIT-10b981.svg" alt="MIT License">
     <img src="https://img.shields.io/badge/runtime_deps-0-7c3aed.svg" alt="0 运行时依赖">
     <img src="https://img.shields.io/badge/prod_bundle-0_bytes-0284c7.svg" alt="生产环境 0 字节">
-    <img src="https://img.shields.io/badge/package_size-%3C_55_KB-0f172a.svg" alt="包体积小于 55 KB">
+    <img src="https://img.shields.io/badge/package_size-%3C_65_KB-0f172a.svg" alt="压缩包小于 65 KB">
   </p>
 </div>
 

@@ -97,8 +97,8 @@ test('Code-Integrated Vite Dev Workflow (`uitune/vite`): same-origin middleware,
   const plugin = uituneVitePlugin({ silent: true }) as any
   plugin.configResolved({ root: work })
   const transformed = plugin.transform(fileSrc, filePath)
-  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:4"')
-  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:5"')
+  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:4:7"')
+  expect(transformed.code).toContain('data-uitune-src="src/TwinButtons.tsx:5:7"')
 
   // Simulate Vite's dev HTTP server + connect middleware stack
   const middlewares: Array<(req: any, res: any, next: () => void) => void> = []
@@ -329,6 +329,7 @@ test('Mobile Real-Device Bottom-Sheet + Auto Disk Writeback + MCP: Mobile taps e
       })
       const text = promptRes.result.content[0].text as string
       expect(text).toContain('mobile')
+      expect(text).toContain('390×844')
       expect(text).toContain('src/CheckoutBar.vue:3')
       expect(text).toContain('24px')
     } finally {
@@ -336,6 +337,266 @@ test('Mobile Real-Device Bottom-Sheet + Auto Disk Writeback + MCP: Mobile taps e
     }
   } finally {
     await mobileCtx.close()
+    child.kill('SIGTERM')
+    devServer.close()
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('Architecture Review Regressions (P0-1..P0-4, P1-1, 1250-file O(1) fast-path & multi-tab draft isolation)', async ({
+  browser
+}) => {
+  const work = await mkdtemp(join(tmpdir(), 'uitune-arch-reg-'))
+  await mkdir(join(work, 'src'), { recursive: true })
+  await writeFile(
+    join(work, 'package.json'),
+    JSON.stringify({ name: 'arch-reg', dependencies: { tailwindcss: '^4.0.0' } }),
+    'utf8'
+  )
+
+  // --- P1-1: Vite plugin lexical scanner NEVER corrupts strings, template literals, or comments ---
+  const plugin = uituneVitePlugin()
+  plugin.configResolved?.({ root: work })
+  const trickyTsx = [
+    '// <div>line comment</div>',
+    '/* <button>block comment</button> */',
+    'const strA = "<div>Hello</div>"',
+    "const strB = '<span>World</span>'",
+    'const tpl = `<section>${strA}</section>`',
+    'export function Toolbar() {',
+    '  return <div><button>Edit</button><button id="save">Save</button></div>',
+    '}'
+  ].join('\n')
+  const stamped = plugin.transform!(trickyTsx, join(work, 'src/Toolbar.tsx'))
+  expect(stamped).not.toBeNull()
+  expect(stamped!.code).toContain('const strA = "<div>Hello</div>"')
+  expect(stamped!.code).toContain("const strB = '<span>World</span>'")
+  expect(stamped!.code).toContain('const tpl = `<section>${strA}</section>`')
+  expect(stamped!.code).toContain('// <div>line comment</div>')
+  expect(stamped!.code).toContain('/* <button>block comment</button> */')
+  // Both buttons on line 7 receive distinct `line:col` coordinates!
+  expect(stamped!.code).toContain(
+    '<button data-uitune-src="src/Toolbar.tsx:7:15">Edit</button><button data-uitune-src="src/Toolbar.tsx:7:36" id="save">Save</button>'
+  )
+
+  // --- 1,250+ unrelated `.ts` files before `src/Zebra.tsx` (verifies O(1) fast-path & no 1,200 cap starvation) ---
+  await Promise.all(
+    Array.from({ length: 1250 }, (_, idx) =>
+      writeFile(
+        join(work, `src/a_${String(idx).padStart(4, '0')}.ts`),
+        `export const v${idx} = ${idx}\n`,
+        'utf8'
+      )
+    )
+  )
+
+  // --- P0-1 files: same-line unclassed buttons + truly ambiguous twin buttons ---
+  const sameLinePath = join(work, 'src/Zebra.tsx')
+  await writeFile(
+    sameLinePath,
+    'export const Zebra = () => (\n  <div><button>Edit</button><button id="save">Save</button></div>\n)\n',
+    'utf8'
+  )
+  const ambigPath = join(work, 'src/Ambiguous.tsx')
+  const ambigOrig =
+    'export const Ambiguous = () => (\n  <div><button>Act</button><button>Act</button></div>\n)\n'
+  await writeFile(ambigPath, ambigOrig, 'utf8')
+
+  // --- P0-2 files: simultaneous TSX text edit + external CSS rule edit ---
+  const crossTsxPath = join(work, 'src/ActionRow.tsx')
+  const crossCssPath = join(work, 'src/action-row.css')
+  await writeFile(
+    crossTsxPath,
+    'export const ActionRow = () => <button className="ext-cta">Save</button>\n',
+    'utf8'
+  )
+  await writeFile(crossCssPath, '.ext-cta {\n  border-radius: 4px;\n}\n', 'utf8')
+
+  // --- P0-3 files: two Vue SFCs sharing identical `<style scoped> .cta` selector ---
+  const vueAPath = join(work, 'src/CompA.vue')
+  const vueBPath = join(work, 'src/CompB.vue')
+  const vueAOrig =
+    '<template>\n  <button class="cta">Alpha</button>\n</template>\n<style scoped>\n.cta {\n  border-radius: 4px;\n}\n</style>\n'
+  const vueBOrig =
+    '<template>\n  <button class="cta">Beta</button>\n</template>\n<style scoped>\n.cta {\n  border-radius: 4px;\n}\n</style>\n'
+  await writeFile(vueAPath, vueAOrig, 'utf8')
+  await writeFile(vueBPath, vueBOrig, 'utf8')
+
+  // --- P0-4 file: concurrent `/quick-patch` writes to the same CSS rule ---
+  const raceCssPath = join(work, 'src/race.css')
+  await writeFile(raceCssPath, '.race-btn {\n  padding: 6px;\n  border-radius: 4px;\n}\n', 'utf8')
+
+  const devServer = createServer((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(
+      '<!doctype html><html><head><style>.ext-cta{border-radius:4px}.race-btn{padding:6px;border-radius:4px}</style></head><body>' +
+        '<button id="b1" class="ext-cta" data-uitune-src="src/ActionRow.tsx:1:32">Save</button>' +
+        '<button id="b2" class="race-btn">Other</button>' +
+        '</body></html>'
+    )
+  })
+  await new Promise<void>((ok) => devServer.listen(0, '127.0.0.1', () => ok()))
+  const devPort = (devServer.address() as { port: number }).port
+
+  const child = spawn(
+    process.execPath,
+    [resolve('scripts/bridge.mjs'), work, '--port', '0', '--url', `http://127.0.0.1:${devPort}`],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  )
+
+  try {
+    const info = await waitBridgeReady(child)
+    const headers = { 'Content-Type': 'application/json', 'X-Uitune-Token': info.token }
+
+    // 1) P0-1 + 1,250-file fast-path: line-only anchor with 2 unclassed buttons on line 2 patches ONLY #save!
+    const p1Res = await fetch(`${info.url}/quick-patch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        element: {
+          tag: 'button',
+          id: 'save',
+          className: '',
+          text: 'Save',
+          sourceFile: 'src/Zebra.tsx',
+          sourceLine: 2
+        },
+        tweaks: [{ prop: 'border-radius', before: '0px', after: '9999px' }]
+      })
+    })
+    expect(p1Res.status).toBe(200)
+    const zebraAfter = await readFile(sameLinePath, 'utf8')
+    expect(zebraAfter).toContain(
+      '<button>Edit</button><button className="rounded-full" id="save">Save</button>'
+    )
+
+    // Truly ambiguous twin buttons without col/id MUST be rejected (422), leaving file untouched!
+    const ambRes = await fetch(`${info.url}/quick-patch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        element: {
+          tag: 'button',
+          className: '',
+          text: 'Act',
+          sourceFile: 'src/Ambiguous.tsx',
+          sourceLine: 2
+        },
+        tweaks: [{ prop: 'border-radius', before: '0px', after: '9999px' }]
+      })
+    })
+    expect(ambRes.status).toBe(422)
+    expect(await readFile(ambigPath, 'utf8')).toBe(ambigOrig)
+
+    // 2) P0-2: Simultaneous TSX text edit ("Save" -> "Done") + external CSS edit (`border-radius: 9999px`)
+    const p2Res = await fetch(`${info.url}/quick-patch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        element: {
+          tag: 'button',
+          className: 'ext-cta',
+          text: 'Save',
+          sourceFile: 'src/ActionRow.tsx',
+          sourceLine: 1
+        },
+        nextText: 'Done',
+        tweaks: [{ prop: 'border-radius', before: '4px', after: '9999px' }]
+      })
+    })
+    const p2Body = await p2Res.json()
+    expect(p2Res.status).toBe(200)
+    expect(p2Body.paths).toEqual(
+      expect.arrayContaining(['src/ActionRow.tsx', 'src/action-row.css'])
+    )
+    expect(await readFile(crossTsxPath, 'utf8')).toContain('>Done</button>')
+    expect(await readFile(crossCssPath, 'utf8')).toContain('border-radius: 9999px;')
+
+    // 3) P0-3: Resetting CompA.vue `.cta` MUST NOT reset CompB.vue `.cta`!
+    await fetch(`${info.url}/quick-patch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        element: { tag: 'button', className: 'cta', sourceFile: 'src/CompA.vue', sourceLine: 2 },
+        tweaks: [{ prop: 'border-radius', before: '4px', after: '16px' }]
+      })
+    })
+    await fetch(`${info.url}/quick-patch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        element: { tag: 'button', className: 'cta', sourceFile: 'src/CompB.vue', sourceLine: 2 },
+        tweaks: [{ prop: 'border-radius', before: '4px', after: '24px' }]
+      })
+    })
+    const resetARes = await fetch(`${info.url}/reset`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        element: { tag: 'button', className: 'cta', sourceFile: 'src/CompA.vue', sourceLine: 2 }
+      })
+    })
+    const resetABody = await resetARes.json()
+    expect(resetABody.undoneCount).toBe(1)
+    expect(await readFile(vueAPath, 'utf8')).toBe(vueAOrig)
+    expect(await readFile(vueBPath, 'utf8')).toContain('border-radius: 24px;')
+
+    // 4) P0-4: Concurrent `/quick-patch` writes to `.race-btn` preserve BOTH radius and padding!
+    const [r1, r2] = await Promise.all([
+      fetch(`${info.url}/quick-patch`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          element: { tag: 'button', className: 'race-btn' },
+          tweaks: [{ prop: 'border-radius', before: '4px', after: '20px' }]
+        })
+      }),
+      fetch(`${info.url}/quick-patch`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          element: { tag: 'button', className: 'race-btn' },
+          tweaks: [{ prop: 'padding', before: '6px', after: '18px' }]
+        })
+      })
+    ])
+    expect(r1.status).toBe(200)
+    expect(r2.status).toBe(200)
+    const raceAfter = await readFile(raceCssPath, 'utf8')
+    expect(raceAfter).toContain('border-radius: 20px;')
+    expect(raceAfter).toContain('padding: 18px;')
+
+    // 5) Multi-tab broadcast isolation: Tab A commits on #b1 while Tab B holds an unsaved manual draft on #b2!
+    const ctxA = await browser.newContext()
+    const ctxB = await browser.newContext()
+    try {
+      const pageA = await ctxA.newPage()
+      const pageB = await ctxB.newPage()
+      await pageA.goto(info.url + '/')
+      await pageB.goto(info.url + '/')
+
+      // Pause Tab B into Manual mode, pick #b2, and stage an unsaved 28px radius preview
+      await pageB.locator('#b2').click({ modifiers: ['Alt'] })
+      const hudB = pageB.locator('#__uitune_hud_host')
+      await hudB.locator('#utHmrToggle').click()
+      await hudB.locator('input[data-prop="border-radius"]').fill('28px')
+      await expect(pageB.locator('#b2')).toHaveCSS('border-radius', '28px')
+
+      // Tab A picks #b1 and commits a radius change
+      await pageA.locator('#b1').click({ modifiers: ['Alt'] })
+      const hudA = pageA.locator('#__uitune_hud_host')
+      await hudA.locator('input[data-prop="border-radius"]').fill('12px')
+      await hudA.locator('#utApplyBtn').click()
+      await expect(hudA.locator('#utStatus')).toContainText('action-row.css')
+
+      // Wait past broadcast + 340ms timer and confirm Tab B's unsaved 28px draft on #b2 is STILL intact!
+      await pageB.waitForTimeout(450)
+      await expect(pageB.locator('#b2')).toHaveCSS('border-radius', '28px')
+    } finally {
+      await ctxA.close()
+      await ctxB.close()
+    }
+  } finally {
     child.kill('SIGTERM')
     devServer.close()
     await rm(work, { recursive: true, force: true })

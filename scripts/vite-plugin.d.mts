@@ -5,7 +5,7 @@ export interface UituneViteOptions {
   host?: boolean
   /** Custom authentication token for the local dev session. */
   token?: string
-  /** Stamp intrinsic JSX/Vue tags with `data-uitune-src="file:line"` in dev mode (default: `true`). */
+  /** Stamp intrinsic JSX/Vue tags with `data-uitune-src="file:line:col"` in dev mode (default: `true`). */
   stampSource?: boolean
   /** Start in active left-click pick mode immediately when the dev page opens (default: `false`). */
   startInPick?: boolean

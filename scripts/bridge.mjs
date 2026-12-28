@@ -9,7 +9,17 @@ import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { createHash, randomBytes } from 'node:crypto'
 import { networkInterfaces, tmpdir } from 'node:os'
-import { mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -86,8 +96,29 @@ let clientSeq = 0
 const skipDir = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', 'vendor', '.next'])
 const skipExt = /\.(pem|key|p12|pfx|jks|keystore|crt|cer|env|zip|tar|gz|7z|db|sqlite|log)$/i
 const textExt = /\.(vue|html?|css|[cm]?[jt]sx?|jsonc?|scss|sass|less|svelte|astro|md|txt)$/i
+const uiSourceExt = /\.(vue|html?|css|scss|sass|less|[cm]?[jt]sx|svelte|astro)$/i
 
-async function scanFiles(dir, list = []) {
+let writeChain = Promise.resolve()
+let atomicSeq = 0
+
+function withWriteLock(task) {
+  const run = writeChain.then(task, task)
+  writeChain = run.catch(() => {})
+  return run
+}
+
+async function writeFileAtomic(fullPath, content) {
+  const tmpPath = `${fullPath}.uitune-${process.pid}-${++atomicSeq}.tmp`
+  await writeFile(tmpPath, content, 'utf8')
+  try {
+    await rename(tmpPath, fullPath)
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {})
+    throw err
+  }
+}
+
+async function scanFiles(dir, list = [], extFilter = textExt, limit = 1200) {
   let entries = []
   try {
     entries = await readdir(dir, { withFileTypes: true })
@@ -98,14 +129,14 @@ async function scanFiles(dir, list = []) {
     if (entry.name.startsWith('.') || skipDir.has(entry.name)) continue
     const full = resolve(dir, entry.name)
     if (entry.isDirectory()) {
-      await scanFiles(full, list)
-    } else if (entry.isFile() && !skipExt.test(entry.name) && textExt.test(entry.name)) {
+      await scanFiles(full, list, extFilter, limit)
+    } else if (entry.isFile() && !skipExt.test(entry.name) && extFilter.test(entry.name)) {
       const info = await stat(full).catch(() => null)
       if (!info || info.size > 2 * 1024 * 1024) continue
       const rel = relative(root, full).split(sep).join('/')
       list.push({ path: rel, size: info.size })
     }
-    if (list.length >= 1200) break
+    if (list.length >= limit) break
   }
   return list
 }
@@ -116,6 +147,24 @@ function safeTarget(relPath) {
   const full = resolve(root, relPath)
   if (full !== root && !full.startsWith(root + sep)) return null
   return full
+}
+
+async function safeRealTarget(relPath) {
+  const full = safeTarget(relPath)
+  if (!full) return null
+  try {
+    const resolved = await realpath(full)
+    if (resolved !== realRoot && !resolved.startsWith(realRoot + sep)) return null
+    return full
+  } catch {
+    try {
+      const parentReal = await realpath(dirname(full))
+      if (parentReal !== realRoot && !parentReal.startsWith(realRoot + sep)) return null
+      return full
+    } catch {
+      return null
+    }
+  }
 }
 
 function readJson(req) {
@@ -203,6 +252,11 @@ function lineOfOffset(text, offset) {
   let line = 1
   for (let i = 0; i < offset; i++) if (text.charCodeAt(i) === 10) line++
   return line
+}
+
+function colOfOffset(text, offset) {
+  const prevNl = text.lastIndexOf('\n', offset - 1)
+  return offset - (prevNl + 1) + 1
 }
 
 const TW_RADIUS = {
@@ -418,13 +472,126 @@ function camelCssProp(prop) {
   return prop.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
 }
 
+function normalizeSourceRelCandidate(rawSource) {
+  if (!rawSource || typeof rawSource !== 'string') return ''
+  let norm = rawSource.replace(/\\/g, '/').split(/[?#]/)[0]
+  try {
+    if (/^(https?|file):\/\//i.test(norm)) {
+      norm = decodeURIComponent(new URL(norm).pathname)
+    }
+  } catch {}
+  const fsIdx = norm.indexOf('/@fs/')
+  if (fsIdx >= 0) norm = norm.slice(fsIdx + 4)
+  const normRealRoot = realRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (norm.startsWith(normRealRoot + '/')) {
+    norm = norm.slice(normRealRoot.length + 1)
+  } else if (norm.startsWith(normRoot + '/')) {
+    norm = norm.slice(normRoot.length + 1)
+  } else if (norm.startsWith(normRealRoot.replace(/^\/+/, '') + '/')) {
+    norm = norm.slice(normRealRoot.replace(/^\/+/, '').length + 1)
+  } else if (norm.startsWith(normRoot.replace(/^\/+/, '') + '/')) {
+    norm = norm.slice(normRoot.replace(/^\/+/, '').length + 1)
+  }
+  return norm.replace(/^\/+/, '')
+}
+
+let cachedPkgTw = { mtimeMs: -1, hasTw: false, isV4: false }
+async function detectPkgTailwind() {
+  const pkgFull = safeTarget('package.json')
+  if (!pkgFull) return { hasTw: false, isV4: false }
+  const info = await stat(pkgFull).catch(() => null)
+  if (!info) return { hasTw: false, isV4: false }
+  if (info.mtimeMs === cachedPkgTw.mtimeMs) return cachedPkgTw
+  const text = await readFile(pkgFull, 'utf8').catch(() => '')
+  const hasTw = text.includes('tailwindcss')
+  const isV4 = /@tailwindcss\/vite/.test(text) || /"tailwindcss"\s*:\s*"[\^~]?4\./.test(text)
+  cachedPkgTw = { mtimeMs: info.mtimeMs, hasTw, isV4 }
+  return cachedPkgTw
+}
+
+// Fast-path source loader: reads known `element.sourceFile` directly in O(1) without scanning
+// 1,200 unrelated `.ts` files, and loads UI stylesheets (`.css`) separately so large workspaces
+// never starve target resolution.
+async function loadSourcesForElement(element) {
+  const byPath = new Map()
+  const addFile = async (relPath) => {
+    if (!relPath || byPath.has(relPath)) return byPath.get(relPath) || null
+    const full = await safeRealTarget(relPath)
+    if (!full) return null
+    const info = await stat(full).catch(() => null)
+    if (!info || !info.isFile() || info.size > 2 * 1024 * 1024) return null
+    const text = await readFile(full, 'utf8').catch(() => null)
+    if (text === null) return null
+    const entry = { path: relPath, full, text, orig: text }
+    byPath.set(relPath, entry)
+    return entry
+  }
+
+  let preferredPath = ''
+  let authoritativeSource = false
+  const normCandidate = normalizeSourceRelCandidate(element?.sourceFile)
+
+  if (normCandidate) {
+    const direct = await addFile(normCandidate)
+    if (direct) {
+      preferredPath = direct.path
+      authoritativeSource = true
+    } else {
+      const uiList = await scanFiles(root, [], uiSourceExt, 4000)
+      let best = ''
+      for (const s of uiList) {
+        if (
+          normCandidate === s.path ||
+          normCandidate.endsWith('/' + s.path) ||
+          s.path.endsWith('/' + normCandidate)
+        ) {
+          if (!best || s.path.length > best.length) best = s.path
+        }
+      }
+      if (best) {
+        const loaded = await addFile(best)
+        if (loaded) {
+          preferredPath = loaded.path
+          authoritativeSource = true
+        }
+      }
+    }
+  }
+
+  // Always load project `.css` stylesheets (only `.css` files — never starved by `.ts` files!)
+  const cssList = await scanFiles(root, [], /\.css$/i, 800)
+  for (const item of cssList) {
+    await addFile(item.path)
+  }
+
+  if (!preferredPath) {
+    const uiList = await scanFiles(root, [], /\.(vue|html?|[cm]?[jt]sx|svelte|astro)$/i, 1500)
+    if (element?.component) {
+      const re = new RegExp(`(^|/)${escapeRe(element.component)}\\.(tsx|jsx|vue|svelte)$`, 'i')
+      const found = uiList.find((s) => re.test(s.path))
+      if (found) {
+        const loaded = await addFile(found.path)
+        if (loaded) preferredPath = loaded.path
+      }
+    }
+    if (!preferredPath) {
+      for (const item of uiList) {
+        await addFile(item.path)
+      }
+    }
+  }
+
+  return {
+    sources: [...byPath.values()],
+    preferredPath,
+    authoritativeSource
+  }
+}
+
 async function resolvePreferredPath(sources, element) {
-  if (element?.sourceFile) {
-    let norm = String(element.sourceFile).replace(/\\/g, '/').split(/[?#]/)[0]
-    try {
-      if (/^https?:\/\//i.test(norm)) norm = new URL(norm).pathname
-    } catch {}
-    norm = norm.replace(/^\/+/, '')
+  const norm = normalizeSourceRelCandidate(element?.sourceFile)
+  if (norm) {
     let best = ''
     for (const s of sources) {
       if (norm === s.path || norm.endsWith('/' + s.path) || s.path.endsWith('/' + norm)) {
@@ -432,6 +599,11 @@ async function resolvePreferredPath(sources, element) {
       }
     }
     if (best) return best
+    const directFull = await safeRealTarget(norm)
+    if (directFull) {
+      const info = await stat(directFull).catch(() => null)
+      if (info?.isFile()) return norm
+    }
   }
   if (element?.component) {
     const re = new RegExp(`(^|/)${escapeRe(element.component)}\\.(tsx|jsx|vue|svelte)$`, 'i')
@@ -497,110 +669,261 @@ function replaceNearest(text, needle, replacement, approxLine) {
     positions.push(idx)
     idx = text.indexOf(needle, idx + 1)
   }
-  if (!positions.length) return { ok: false, text }
+  if (!positions.length) return { ok: false, conflict: true, text }
   let bestPos = positions[0]
   let bestDist = Math.abs(lineOfOffset(text, bestPos) - (approxLine || 1))
+  let tied = false
   for (let i = 1; i < positions.length; i++) {
     const dist = Math.abs(lineOfOffset(text, positions[i]) - (approxLine || 1))
     if (dist < bestDist) {
       bestDist = dist
       bestPos = positions[i]
+      tied = false
+    } else if (dist === bestDist) {
+      tied = true
     }
   }
+  if (tied) return { ok: false, ambiguous: true, text }
   return {
     ok: true,
     text: text.slice(0, bestPos) + replacement + text.slice(bestPos + needle.length)
   }
 }
 
-async function applyQuickPatch(element, tweaks, nextText) {
-  const list = await scanFiles(root)
-  const sources = []
-  for (const item of list) {
-    const full = safeTarget(item.path)
-    if (!full) continue
-    sources.push({ path: item.path, full, text: await readFile(full, 'utf8'), orig: '' })
+// Parse all `<tag ...>` opening tags within `[rangeStart, rangeEnd]` (balancing quotes & `{...}`),
+// capturing start line/col, static/dynamic `id`, `class`/`className`, and direct inner text.
+function parseOpeningTagsInRange(src, tag, rangeStart = 0, rangeEnd = src.length) {
+  const results = []
+  const tagRe = new RegExp(`<(${escapeRe(tag)})(?=\\s|/?>)`, 'gi')
+  tagRe.lastIndex = rangeStart
+  let m
+  while ((m = tagRe.exec(src)) !== null) {
+    if (m.index >= rangeEnd) break
+    // Ignore closing tags `</tag` or member properties
+    if (m.index > 0 && /[.\w:/]/.test(src[m.index - 1])) continue
+    const tagStart = m.index
+    const insertPos = tagStart + 1 + m[1].length
+    let depth = 0
+    let quote = ''
+    let tagEnd = -1
+    for (let k = insertPos; k < Math.min(src.length, tagStart + 1600); k++) {
+      const ch = src[k]
+      if (quote) {
+        if (ch === '\\') k++
+        else if (ch === quote) quote = ''
+      } else if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch
+      } else if (ch === '{') {
+        depth++
+      } else if (ch === '}') {
+        if (depth > 0) depth--
+      } else if (ch === '>' && depth === 0) {
+        tagEnd = k
+        break
+      }
+    }
+    if (tagEnd < insertPos) continue
+    const attrSlice = src.slice(insertPos, tagEnd)
+    const selfClosing = src[tagEnd - 1] === '/'
+    const staticIdMatch = /\bid\s*=\s*(?:(["'])([^"']*)\1|\{\s*(["'])([^"']*)\3\s*\})/.exec(
+      attrSlice
+    )
+    const staticId = staticIdMatch ? (staticIdMatch[2] ?? staticIdMatch[4] ?? '') : null
+    const hasAnyIdAttr = /\bid\s*=/.test(attrSlice)
+    const staticClassMatch = /\b(?:className|class)\s*=\s*(["'])([^"']*)\1/.exec(attrSlice)
+    const staticClass = staticClassMatch ? staticClassMatch[2].trim().replace(/\s+/g, ' ') : null
+    const hasAnyClassAttr = /\b(?:className|class)\s*=/.test(attrSlice)
+    const hasStyleAttr = /\bstyle\s*=/.test(attrSlice)
+
+    let innerText = null
+    let textStart = -1
+    let textEnd = -1
+    if (!selfClosing) {
+      const closeRe = new RegExp(`^([^<{]*)<\\/${escapeRe(tag)}\\s*>`, 'i')
+      const cm = closeRe.exec(src.slice(tagEnd + 1))
+      if (cm) {
+        innerText = cm[1].trim()
+        const leadWs = /^\s*/.exec(cm[1])?.[0]?.length || 0
+        const trailWs = /\s*$/.exec(cm[1])?.[0]?.length || 0
+        textStart = tagEnd + 1 + leadWs
+        textEnd = tagEnd + 1 + cm[1].length - trailWs
+      }
+    }
+
+    results.push({
+      tagStart,
+      insertPos,
+      tagEnd,
+      line: lineOfOffset(src, tagStart),
+      col: colOfOffset(src, tagStart),
+      staticId,
+      hasAnyIdAttr,
+      staticClass,
+      hasAnyClassAttr,
+      hasStyleAttr,
+      innerText,
+      textStart,
+      textEnd
+    })
+    tagRe.lastIndex = tagEnd + 1
   }
-  for (const s of sources) s.orig = s.text
+  return results
+}
 
-  const preferredPath = await resolvePreferredPath(sources, element)
+function findEnclosingOpeningTag(parsedTags, attrOffset) {
+  for (const t of parsedTags) {
+    if (attrOffset >= t.tagStart && attrOffset <= t.tagEnd) return t
+  }
+  return null
+}
+
+// Disambiguate among opening tags on an exact line using `exactCol` (when stamped directly on
+// the element), `id`, static `className`, and direct `text` — refusing to guess when >1 remain!
+function selectUniqueTagOnLine(tagsOnLine, exactCol, exactAnchor, element) {
+  if (!tagsOnLine.length) return { tag: null, ambiguous: false }
+  let pool = tagsOnLine
+
+  if (exactCol > 0 && exactAnchor) {
+    const exact = pool.filter((t) => t.col === exactCol)
+    if (exact.length === 1) return { tag: exact[0], ambiguous: false }
+    const near = pool.filter((t) => Math.abs(t.col - exactCol) <= 2)
+    if (near.length === 1) return { tag: near[0], ambiguous: false }
+  }
+
+  const wantedId = String(element?.id || '').trim()
+  if (wantedId) {
+    const exactId = pool.filter((t) => t.staticId === wantedId)
+    if (exactId.length === 1) return { tag: exactId[0], ambiguous: false }
+    if (exactId.length > 1) {
+      pool = exactId
+    } else {
+      pool = pool.filter((t) => t.staticId === null && t.hasAnyIdAttr)
+    }
+  } else {
+    const noStaticId = pool.filter((t) => !t.staticId)
+    if (noStaticId.length > 0) pool = noStaticId
+  }
+
+  const wantedClass = String(element?.className || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+  if (!wantedClass) {
+    pool = pool.filter((t) => !t.staticClass)
+  } else if (pool.length > 1) {
+    const exactCls = pool.filter((t) => t.staticClass === wantedClass)
+    if (exactCls.length >= 1) pool = exactCls
+  }
+
+  const wantedText = String(element?.text || '').trim()
+  if (wantedText && pool.length > 1) {
+    const exactTxt = pool.filter((t) => t.innerText === wantedText)
+    if (exactTxt.length >= 1) pool = exactTxt
+  }
+
+  if (pool.length === 1) return { tag: pool[0], ambiguous: false }
+  if (pool.length > 1) return { tag: null, ambiguous: true }
+  return { tag: null, ambiguous: false }
+}
+
+async function applyQuickPatch(element, tweaks, nextText) {
+  const { sources, preferredPath, authoritativeSource } = await loadSourcesForElement(element)
   const exactLine = Number(element?.sourceLine) || 0
+  const exactCol = Number(element?.sourceCol) || 0
+  const exactAnchor = element?.sourceExact !== false
 
-  const usesTailwind = sources.some(
-    (s) =>
-      (s.path.endsWith('package.json') && s.text.includes('tailwindcss')) ||
-      (s.path.endsWith('.css') && /@tailwind\b|@import\s+["']tailwindcss/i.test(s.text))
-  )
-  const isTailwindV4 = sources.some(
-    (s) =>
-      (s.path.endsWith('package.json') &&
-        (/@tailwindcss\/vite/.test(s.text) || /"tailwindcss"\s*:\s*"[\^~]?4\./.test(s.text))) ||
-      (s.path.endsWith('.css') && /@import\s+["']tailwindcss["']/.test(s.text))
-  )
+  const pkgTw = await detectPkgTailwind()
+  const usesTailwind =
+    pkgTw.hasTw ||
+    sources.some(
+      (s) => s.path.endsWith('.css') && /@tailwind\b|@import\s+["']tailwindcss/i.test(s.text)
+    )
+  const isTailwindV4 =
+    pkgTw.isV4 ||
+    sources.some((s) => s.path.endsWith('.css') && /@import\s+["']tailwindcss["']/.test(s.text))
   const markTwImportant = (tok) => {
     const bare = tok.replace(/^!|!$/g, '')
     return isTailwindV4 ? `${bare}!` : `!${bare}`
   }
 
-  const templateFiles = [
-    ...sources.filter(
-      (s) => s.path === preferredPath && /\.(tsx|jsx|vue|html?|svelte|astro)$/i.test(s.path)
-    ),
-    ...sources.filter(
-      (s) => s.path !== preferredPath && /\.(tsx|jsx|vue|html?|svelte|astro)$/i.test(s.path)
-    )
-  ]
+  // When an authoritative `sourceFile` was resolved, strictly confine template edits to that file
+  // so an unpatchable dynamic element in CardA.tsx NEVER falls back to patching CardB.tsx!
+  const templateFiles = authoritativeSource
+    ? sources.filter(
+        (s) => s.path === preferredPath && /\.(tsx|jsx|vue|html?|svelte|astro)$/i.test(s.path)
+      )
+    : [
+        ...sources.filter(
+          (s) => s.path === preferredPath && /\.(tsx|jsx|vue|html?|svelte|astro)$/i.test(s.path)
+        ),
+        ...sources.filter(
+          (s) => s.path !== preferredPath && /\.(tsx|jsx|vue|html?|svelte|astro)$/i.test(s.path)
+        )
+      ]
 
-  let touchedFile = null
+  const fileJournalMeta = new Map()
   let diffPreview = null
-  let patchedSelector = ''
-  let cssBeforeRule = ''
-  let cssAfterRule = ''
-  let cssRuleStartLine = 0
+  let ambiguousReason = ''
 
-  // 1) Optional static text edit
+  // 1) Optional static text edit (recorded per-file so text + external CSS edits both persist!)
   if (typeof nextText === 'string' && element?.text && nextText !== element.text && element?.tag) {
     const safeTag = String(element.tag).toLowerCase()
-    const re = new RegExp(
-      `(>\\s*)(${escapeRe(element.text.trim())})(\\s*<\\/${escapeRe(safeTag)}\\s*>)`,
-      'g'
-    )
+    const wantedText = element.text.trim()
+    const wantedId = String(element?.id || '').trim()
+    const wantedClass = String(element?.className || '')
+      .trim()
+      .replace(/\s+/g, ' ')
     const matches = []
+
     for (const file of templateFiles) {
-      for (const m of file.text.matchAll(re)) {
-        let score = 10
-        if (file.path === preferredPath) score += 25
+      const tags = parseOpeningTagsInRange(file.text, safeTag)
+      for (const t of tags) {
+        if (t.innerText !== wantedText || t.textStart < 0) continue
+        if (wantedId && t.staticId && t.staticId !== wantedId) continue
+        let score = 20
+        if (file.path === preferredPath) score += 30
         if (exactLine > 0) {
-          const dist = Math.abs(lineOfOffset(file.text, m.index) - exactLine)
-          if (dist <= 2) score += 60
-          else if (dist <= 8) score += 30
+          const dist = Math.abs(t.line - exactLine)
+          if (dist === 0) score += 80
+          else if (dist <= 2) score += 45
+          else if (dist <= 8) score += 15
         }
-        const beforeCtx = file.text.slice(Math.max(0, m.index - 180), m.index)
         if (
-          element.className &&
-          element.className.split(/\s+/).some((c) => c.length > 2 && beforeCtx.includes(c))
+          exactCol > 0 &&
+          exactAnchor &&
+          t.line === exactLine &&
+          Math.abs(t.col - exactCol) <= 2
         ) {
-          score += 30
+          score += 120
         }
-        matches.push({
-          file,
-          start: m.index + m[1].length,
-          end: m.index + m[1].length + m[2].length,
-          score
-        })
+        if (wantedId) {
+          if (t.staticId === wantedId) score += 90
+          else if (!t.hasAnyIdAttr) score -= 60
+        }
+        if (wantedClass && t.staticClass) {
+          if (t.staticClass === wantedClass) score += 40
+          else if (
+            wantedClass.split(' ').some((c) => c.length > 2 && t.staticClass.split(' ').includes(c))
+          ) {
+            score += 20
+          }
+        }
+        matches.push({ file, start: t.textStart, end: t.textEnd, score })
       }
     }
+
     matches.sort((a, b) => b.score - a.score)
     if (!matches.length || (matches.length > 1 && matches[0].score === matches[1].score)) {
       return {
         ok: false,
+        code: matches.length > 1 ? 'AMBIGUOUS_TARGET' : 'UNMATCHED_TEXT',
         error: 'Dynamic or repeated text node — cannot uniquely patch text literal.'
       }
     }
     const best = matches[0]
     const safe = nextText.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     best.file.text = best.file.text.slice(0, best.start) + safe + best.file.text.slice(best.end)
-    touchedFile = best.file
+    diffPreview = { before: wantedText, after: safe }
+    fileJournalMeta.set(best.file.path, { file: best.file, selector: '' })
   }
 
   // 2) Style tweaks
@@ -693,12 +1016,17 @@ async function applyQuickPatch(element, tweaks, nextText) {
           }
           const fullStart = match.index + match[1].length
           const fullEnd = match.index + match[0].length
-          cssBeforeRule = `${match[2]} {${oldBody}}`
-          cssAfterRule = `${match[2]} {${body}}`
-          cssRuleStartLine = lineOfOffset(file.orig, fullStart)
-          patchedSelector = sel
+          const cssBeforeRule = `${match[2]} {${oldBody}}`
+          const cssAfterRule = `${match[2]} {${body}}`
+          const cssRuleStartLine = lineOfOffset(file.orig, fullStart)
           file.text = file.text.slice(0, fullStart) + cssAfterRule + file.text.slice(fullEnd)
-          touchedFile = file
+          fileJournalMeta.set(file.path, {
+            file,
+            selector: sel,
+            cssBeforeRule,
+            cssAfterRule,
+            cssRuleStartLine
+          })
           patchedStyles = true
           diffPreview = {
             before: `${match[2]} {${oldBody.trim()}}`,
@@ -710,43 +1038,57 @@ async function applyQuickPatch(element, tweaks, nextText) {
       return false
     }
 
-    // In hybrid Tailwind + traditional CSS projects, if an element carries custom semantic CSS
-    // classes (or ancestor-scoped tag rules like `.device h2`) with no Tailwind utilities, patch
-    // its unique stylesheet rule directly first so unlayered CSS rules do not override Tailwind.
     if ((!hasTailwindUtility && selectors.length) || (!usesTailwind && selectors.length)) {
       tryPatchCssRule()
     }
 
-    // 2a) Tailwind CSS (existing className/class/cn()/template-literal, OR adding className to an exact-line tag!)
+    // 2a) Tailwind CSS (existing className/class/cn()/template-literal, OR adding className to a uniquely identified tag!)
     if (!patchedStyles && usesTailwind && element?.tag) {
+      const safeTag = String(element.tag).toLowerCase()
       const wanted = rawClass ? rawClass.split(' ') : []
       const runtimeSet = new Set(wanted)
+      const wantedId = String(element?.id || '').trim()
+      const wantedText = String(element?.text || '').trim()
       const attrRe = /\b(className|class)\s*=\s*(["'])([^"']*)\2/g
       const tplRe = /\b(className|class)\s*=\s*\{\s*`([^`$\\]+)(?=\$\{|`)/g
       const helperRe =
         /\bclassName\s*=\s*\{\s*(cn|clsx|twMerge|cx)\s*\(\s*(["'])([^"'\\]+)\2(?=\s*[,)])/g
       const candidates = []
 
-      const scoreMatch = (file, from, to, base) => {
-        let s = base
-        if (file.path === preferredPath) s += 20
-        const nearby = file.text.slice(
-          Math.max(0, from - 120),
-          Math.min(file.text.length, to + 160)
-        )
-        if (new RegExp(`<${escapeRe(element.tag)}\\b`, 'i').test(nearby)) s += 20
-        if (element.text && nearby.includes(element.text)) s += 20
-        if (exactLine > 0) {
-          const dist = Math.abs(lineOfOffset(file.text, from) - exactLine)
-          if (dist === 0) s += 80
-          else if (dist <= 3) s += 45
-          else if (dist <= 8) s += 15
-        }
-        return s
-      }
-
       if (rawClass) {
         for (const file of templateFiles) {
+          const parsedTags = parseOpeningTagsInRange(file.text, safeTag)
+          const scoreAttrMatch = (from, base) => {
+            const enc = findEnclosingOpeningTag(parsedTags, from)
+            if (!enc) return -1
+            if (wantedId && enc.staticId && enc.staticId !== wantedId) return -1
+            let s = base
+            if (file.path === preferredPath) s += 25
+            if (exactLine > 0) {
+              const dist = Math.abs(enc.line - exactLine)
+              if (dist === 0) s += 80
+              else if (dist <= 3) s += 40
+              else if (dist <= 8) s += 12
+            }
+            if (
+              exactCol > 0 &&
+              exactAnchor &&
+              enc.line === exactLine &&
+              Math.abs(enc.col - exactCol) <= 2
+            ) {
+              s += 130
+            }
+            if (wantedId) {
+              if (enc.staticId === wantedId) s += 95
+              else if (!enc.hasAnyIdAttr) s -= 65
+            }
+            if (wantedText && enc.innerText !== null) {
+              if (enc.innerText === wantedText) s += 35
+              else s -= 20
+            }
+            return s
+          }
+
           for (const m of file.text.matchAll(attrRe)) {
             const val = m[3]
             const norm = val.trim().replace(/\s+/g, ' ')
@@ -758,14 +1100,10 @@ async function applyQuickPatch(element, tweaks, nextText) {
               else if (toks.every((t) => runtimeSet.has(t))) base = 65
             }
             if (!base) continue
+            const score = scoreAttrMatch(m.index, base)
+            if (score < 0) continue
             const valStart = m.index + m[0].indexOf(m[2]) + 1
-            candidates.push({
-              file,
-              valStart,
-              valEnd: valStart + val.length,
-              val,
-              score: scoreMatch(file, m.index, m.index + m[0].length, base)
-            })
+            candidates.push({ file, valStart, valEnd: valStart + val.length, val, score })
           }
           for (const m of file.text.matchAll(tplRe)) {
             const val = m[2]
@@ -773,6 +1111,8 @@ async function applyQuickPatch(element, tweaks, nextText) {
             const toks = norm ? norm.split(' ').filter(Boolean) : []
             const base = toks.length && toks.every((t) => runtimeSet.has(t)) ? 72 : 0
             if (!base) continue
+            const score = scoreAttrMatch(m.index, base)
+            if (score < 0) continue
             const tickIdx = m[0].indexOf('`')
             const valStart = m.index + tickIdx + 1
             const trailingSpace = /\s+$/.exec(val)?.[0] || ''
@@ -781,7 +1121,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
               valStart,
               valEnd: valStart + val.length - trailingSpace.length,
               val: val.slice(0, val.length - trailingSpace.length),
-              score: scoreMatch(file, m.index, m.index + m[0].length, base)
+              score
             })
           }
           for (const m of file.text.matchAll(helperRe)) {
@@ -791,54 +1131,53 @@ async function applyQuickPatch(element, tweaks, nextText) {
             const base =
               norm === rawClass ? 100 : toks.length && toks.every((t) => runtimeSet.has(t)) ? 80 : 0
             if (!base) continue
+            const score = scoreAttrMatch(m.index, base)
+            if (score < 0) continue
             const valStart = m.index + m[0].indexOf(m[2]) + 1
-            candidates.push({
-              file,
-              valStart,
-              valEnd: valStart + val.length,
-              val,
-              score: scoreMatch(file, m.index, m.index + m[0].length, base)
-            })
+            candidates.push({ file, valStart, valEnd: valStart + val.length, val, score })
           }
         }
       } else if (preferredPath && exactLine > 0) {
-        // Element has no class yet, but Vite stamp / _debugStack gave exact file:line!
         const file = templateFiles.find((f) => f.path === preferredPath)
         if (file) {
-          const lines = file.text.split('\n')
-          if (exactLine <= lines.length) {
-            let lineStart = 0
-            for (let i = 0; i < exactLine - 1; i++) lineStart += lines[i].length + 1
-            const tagRe = new RegExp(`<${escapeRe(element.tag)}\\b`)
-            const m = tagRe.exec(lines[exactLine - 1])
-            if (m) {
-              const insertPos = lineStart + m.index + m[0].length
-              const attrName = /\.(tsx|jsx)$/i.test(file.path) ? 'className' : 'class'
-              let tokens = []
-              let allMapped = true
-              for (const tw of tweaks) {
-                const mapped = tailwindTokensFor(tw.prop, tw.after)
-                if (!mapped) {
-                  allMapped = false
-                  break
-                }
-                const needImportant = selectors.length > 0 && cssDeclaresProp(tw.prop)
-                tokens.push(...mapped.add.map((t) => (needImportant ? markTwImportant(t) : t)))
+          const allTags = parseOpeningTagsInRange(file.text, safeTag)
+          const onLine = allTags.filter((t) => t.line === exactLine && !t.hasAnyClassAttr)
+          const picked = selectUniqueTagOnLine(onLine, exactCol, exactAnchor, element)
+          if (picked.ambiguous) {
+            ambiguousReason =
+              'Multiple elements on the same line match — refused to auto-patch ambiguous target.'
+          } else if (picked.tag) {
+            const attrName = /\.(tsx|jsx)$/i.test(file.path) ? 'className' : 'class'
+            const tokens = []
+            let allMapped = true
+            for (const tw of tweaks) {
+              const mapped = tailwindTokensFor(tw.prop, tw.after)
+              if (!mapped) {
+                allMapped = false
+                break
               }
-              if (allMapped && tokens.length) {
-                const added = ` ${attrName}="${tokens.join(' ')}"`
-                file.text = file.text.slice(0, insertPos) + added + file.text.slice(insertPos)
-                touchedFile = file
-                patchedStyles = true
-                diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
-              }
+              const needImportant = selectors.length > 0 && cssDeclaresProp(tw.prop)
+              tokens.push(...mapped.add.map((t) => (needImportant ? markTwImportant(t) : t)))
+            }
+            if (allMapped && tokens.length) {
+              const added = ` ${attrName}="${tokens.join(' ')}"`
+              file.text =
+                file.text.slice(0, picked.tag.insertPos) +
+                added +
+                file.text.slice(picked.tag.insertPos)
+              fileJournalMeta.set(file.path, { file, selector: '' })
+              patchedStyles = true
+              diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
             }
           }
         }
       }
 
       candidates.sort((a, b) => b.score - a.score)
-      if (
+      if (!patchedStyles && candidates.length > 1 && candidates[0].score === candidates[1].score) {
+        ambiguousReason =
+          'Multiple identical Tailwind candidates match with equal confidence — refused to guess.'
+      } else if (
         !patchedStyles &&
         (candidates.length === 1 ||
           (candidates.length > 1 && candidates[0].score > candidates[1].score))
@@ -860,7 +1199,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
           const nextClass = tokens.join(' ')
           best.file.text =
             best.file.text.slice(0, best.valStart) + nextClass + best.file.text.slice(best.valEnd)
-          touchedFile = best.file
+          fileJournalMeta.set(best.file.path, { file: best.file, selector: '' })
           patchedStyles = true
           diffPreview = { before: best.val, after: nextClass }
         }
@@ -868,33 +1207,43 @@ async function applyQuickPatch(element, tweaks, nextText) {
     }
 
     // 2b) Vue <style scoped> or unique CSS rule in .css / .vue files
-    if (!patchedStyles) {
+    if (!patchedStyles && !ambiguousReason) {
       tryPatchCssRule()
     }
 
     // 2c) JSX `style={{ ... }}` inline style fallback
-    if (!patchedStyles && element?.tag) {
+    if (!patchedStyles && !ambiguousReason && element?.tag) {
+      const safeTag = String(element.tag).toLowerCase()
+      const wantedId = String(element?.id || '').trim()
       const jsxFiles = templateFiles.filter((f) => /\.[cm]?[jt]sx$/i.test(f.path))
       const styleRe = /\bstyle\s*=\s*\{\{([\s\S]*?)\}\}/g
       const hits = []
       for (const file of jsxFiles) {
+        const parsedTags = parseOpeningTagsInRange(file.text, safeTag)
         for (const m of file.text.matchAll(styleRe)) {
-          const beforeTag = file.text.slice(Math.max(0, m.index - 160), m.index)
-          if (!new RegExp(`<${escapeRe(element.tag)}\\b[^>]*$`, 'i').test(beforeTag)) continue
+          const enc = findEnclosingOpeningTag(parsedTags, m.index)
+          if (!enc) continue
+          if (wantedId && enc.staticId && enc.staticId !== wantedId) continue
           let score = 20
           if (file.path === preferredPath) score += 25
-          if (exactLine > 0 && Math.abs(lineOfOffset(file.text, m.index) - exactLine) <= 4)
-            score += 50
+          if (exactLine > 0 && Math.abs(enc.line - exactLine) <= 4) score += 50
           if (
-            element.text &&
-            file.text.slice(m.index, m.index + m[0].length + 120).includes(element.text)
-          )
-            score += 25
+            exactCol > 0 &&
+            exactAnchor &&
+            enc.line === exactLine &&
+            Math.abs(enc.col - exactCol) <= 2
+          ) {
+            score += 120
+          }
+          if (wantedId && enc.staticId === wantedId) score += 80
+          if (element.text && enc.innerText === element.text.trim()) score += 25
           hits.push({ file, match: m, score })
         }
       }
       hits.sort((a, b) => b.score - a.score)
-      if (hits.length === 1 || (hits.length > 1 && hits[0].score > hits[1].score)) {
+      if (hits.length > 1 && hits[0].score === hits[1].score) {
+        ambiguousReason = 'Multiple JSX inline style targets match — refused to guess.'
+      } else if (hits.length === 1 || (hits.length > 1 && hits[0].score > hits[1].score)) {
         const { file, match } = hits[0]
         let inner = match[1]
         for (const tw of tweaks) {
@@ -914,77 +1263,40 @@ async function applyQuickPatch(element, tweaks, nextText) {
           file.text.slice(0, match.index) +
           replacement +
           file.text.slice(match.index + match[0].length)
-        touchedFile = file
+        fileJournalMeta.set(file.path, { file, selector: '' })
         patchedStyles = true
         diffPreview = { before: match[0], after: replacement }
       }
     }
 
-    // 2d) Exact-line JSX / HTML `style` injection fallback when `sourceFile:sourceLine` is stamped
-    // (guarantees live HMR even on shared multi-instance CSS classes or dynamic `cva` components!)
-    if (!patchedStyles && preferredPath && exactLine > 0 && element?.tag) {
+    // 2d) Uniquely identified JSX / HTML `style` injection fallback when `sourceFile:sourceLine[:sourceCol]` is known
+    if (!patchedStyles && !ambiguousReason && preferredPath && exactLine > 0 && element?.tag) {
+      const safeTag = String(element.tag).toLowerCase()
       const file = templateFiles.find((f) => f.path === preferredPath)
       if (file) {
-        const lines = file.text.split('\n')
-        if (exactLine <= lines.length) {
-          let lineStart = 0
-          for (let i = 0; i < exactLine - 1; i++) lineStart += lines[i].length + 1
-          const windowSlice = file.text.slice(
-            lineStart,
-            Math.min(file.text.length, lineStart + 600)
-          )
-          const openTagRe = new RegExp(`<${escapeRe(element.tag)}\\b`)
-          const tm = openTagRe.exec(windowSlice)
-          if (tm) {
-            const tagAbsStart = lineStart + tm.index
-            const insertAfterName = tagAbsStart + tm[0].length
-            // Scan forward to end of opening tag `>` (accounting for `{...}` expressions)
-            let depth = 0
-            let quote = ''
-            let tagAbsEnd = -1
-            for (let k = insertAfterName; k < Math.min(file.text.length, tagAbsStart + 900); k++) {
-              const ch = file.text[k]
-              if (quote) {
-                if (ch === '\\') k++
-                else if (ch === quote) quote = ''
-              } else if (ch === '"' || ch === "'" || ch === '`') {
-                quote = ch
-              } else if (ch === '{') {
-                depth++
-              } else if (ch === '}') {
-                if (depth > 0) depth--
-              } else if (ch === '>' && depth === 0) {
-                tagAbsEnd = k
-                break
-              }
-            }
-            if (tagAbsEnd > insertAfterName) {
-              const tagSrc = file.text.slice(tagAbsStart, tagAbsEnd + 1)
-              const isJsx = /\.[cm]?[jt]sx$/i.test(file.path)
-              if (isJsx && !/\bstyle\s*=/.test(tagSrc)) {
-                const pairs = tweaks.map(
+        const allTags = parseOpeningTagsInRange(file.text, safeTag)
+        const onLine = allTags.filter((t) => t.line === exactLine && !t.hasStyleAttr)
+        const picked = selectUniqueTagOnLine(onLine, exactCol, exactAnchor, element)
+        if (picked.ambiguous) {
+          ambiguousReason =
+            'Multiple elements on the same line match — refused to auto-inject inline style.'
+        } else if (picked.tag) {
+          const isJsx = /\.[cm]?[jt]sx$/i.test(file.path)
+          const added = isJsx
+            ? ` style={{ ${tweaks
+                .map(
                   (tw) =>
                     `${camelCssProp(tw.prop)}: ${JSON.stringify(rgbToHexIfPossible(tw.after, tw.prop))}`
                 )
-                const added = ` style={{ ${pairs.join(', ')} }}`
-                file.text =
-                  file.text.slice(0, insertAfterName) + added + file.text.slice(insertAfterName)
-                touchedFile = file
-                patchedStyles = true
-                diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
-              } else if (!isJsx && !/\bstyle\s*=/.test(tagSrc)) {
-                const pairs = tweaks.map(
-                  (tw) => `${tw.prop}: ${rgbToHexIfPossible(tw.after, tw.prop)}`
-                )
-                const added = ` style="${pairs.join('; ')}"`
-                file.text =
-                  file.text.slice(0, insertAfterName) + added + file.text.slice(insertAfterName)
-                touchedFile = file
-                patchedStyles = true
-                diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
-              }
-            }
-          }
+                .join(', ')} }}`
+            : ` style="${tweaks
+                .map((tw) => `${tw.prop}: ${rgbToHexIfPossible(tw.after, tw.prop)}`)
+                .join('; ')}"`
+          file.text =
+            file.text.slice(0, picked.tag.insertPos) + added + file.text.slice(picked.tag.insertPos)
+          fileJournalMeta.set(file.path, { file, selector: '' })
+          patchedStyles = true
+          diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
         }
       }
     }
@@ -992,67 +1304,138 @@ async function applyQuickPatch(element, tweaks, nextText) {
     if (!patchedStyles) {
       return {
         ok: false,
-        error: 'Dynamic or shared styling — could not resolve a unique static style target.'
+        code: ambiguousReason ? 'AMBIGUOUS_TARGET' : 'UNMATCHED_STYLE',
+        error:
+          ambiguousReason ||
+          'Dynamic or shared styling — could not resolve a unique static style target.'
       }
     }
   }
 
-  if (!touchedFile) {
+  const touchedList = [...fileJournalMeta.values()].map((m) => m.file)
+  if (!touchedList.length) {
     return { ok: false, error: 'No matching source change produced' }
   }
-  if (touchedFile.text === touchedFile.orig) {
-    return { ok: true, path: touchedFile.path, alreadySynced: true, diff: diffPreview }
+  const changedFiles = touchedList.filter((f) => f.text !== f.orig)
+  if (!changedFiles.length) {
+    return {
+      ok: true,
+      path: touchedList[0].path,
+      paths: touchedList.map((f) => f.path),
+      opIds: [],
+      alreadySynced: true,
+      diff: diffPreview
+    }
   }
 
-  await writeFile(touchedFile.full, touchedFile.text, 'utf8')
-  const slice =
-    patchedSelector && cssBeforeRule && cssAfterRule
-      ? { startLine: cssRuleStartLine, origSlice: cssBeforeRule, curSlice: cssAfterRule }
-      : computeDiffSlice(touchedFile.orig, touchedFile.text)
-  patchJournal.push({
-    id: ++journalSeq,
-    path: touchedFile.path,
-    full: touchedFile.full,
-    selector: patchedSelector,
-    sourceFile: preferredPath || touchedFile.path,
-    sourceLine: exactLine,
-    tag: String(element?.tag || '').toLowerCase(),
-    idAttr: element?.id || '',
-    startLine: slice.startLine,
-    origSlice: slice.origSlice,
-    curSlice: slice.curSlice
-  })
-  return { ok: true, path: touchedFile.path, diff: diffPreview }
+  // Atomic multi-file commit with rollback if any write fails
+  const committed = []
+  try {
+    for (const f of changedFiles) {
+      await writeFileAtomic(f.full, f.text)
+      committed.push(f)
+    }
+  } catch (err) {
+    for (let i = committed.length - 1; i >= 0; i--) {
+      await writeFileAtomic(committed[i].full, committed[i].orig).catch(() => {})
+    }
+    throw err
+  }
+
+  const opIds = []
+  for (const f of changedFiles) {
+    const meta = fileJournalMeta.get(f.path) || {}
+    const slice =
+      meta.selector && meta.cssBeforeRule && meta.cssAfterRule
+        ? {
+            startLine: meta.cssRuleStartLine,
+            origSlice: meta.cssBeforeRule,
+            curSlice: meta.cssAfterRule
+          }
+        : computeDiffSlice(f.orig, f.text)
+    const id = ++journalSeq
+    opIds.push(id)
+    patchJournal.push({
+      id,
+      path: f.path,
+      full: f.full,
+      selector: meta.selector || '',
+      sourceFile: preferredPath || f.path,
+      sourceLine: exactLine,
+      sourceCol: exactAnchor ? exactCol : 0,
+      tag: String(element?.tag || '').toLowerCase(),
+      idAttr: element?.id || '',
+      startLine: slice.startLine,
+      origSlice: slice.origSlice,
+      curSlice: slice.curSlice
+    })
+  }
+
+  const paths = changedFiles.map((f) => f.path)
+  return { ok: true, path: paths[0], paths, opIds, diff: diffPreview }
 }
 
-async function resetElementPatches(element) {
-  const list = await scanFiles(root)
-  const sources = list.map((item) => ({ path: item.path }))
-  const preferredPath = await resolvePreferredPath(sources, element)
+async function resetElementPatches(element, explicitOpIds) {
+  const opIdSet =
+    Array.isArray(explicitOpIds) && explicitOpIds.length > 0
+      ? new Set(explicitOpIds.map((n) => Number(n)).filter(Boolean))
+      : null
+
+  let preferredPath = ''
+  if (!opIdSet) {
+    const uiList = await scanFiles(root, [], uiSourceExt, 2500)
+    preferredPath = await resolvePreferredPath(uiList, element)
+  }
   const exactLine = Number(element?.sourceLine) || 0
+  const exactCol = element?.sourceExact !== false ? Number(element?.sourceCol) || 0 : 0
   const selectors = collectElementSelectors(element)
   const tag = String(element?.tag || '').toLowerCase()
-  const idAttr = element?.id || ''
-  const lastSyncedPath = String(element?.lastSyncedPath || '')
+  const idAttr = String(element?.id || '').trim()
+  const lastSyncedSet = new Set(
+    String(element?.lastSyncedPath || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  )
+
+  const isComponentScopedPath = (p) => /\.(vue|svelte|astro|[cm]?[jt]sx|html?)$/i.test(p)
 
   const matchesEntry = (entry) => {
-    if (entry.selector && selectors.includes(entry.selector)) return true
-    if (
-      preferredPath &&
-      entry.sourceFile === preferredPath &&
-      (exactLine > 0
-        ? entry.sourceLine === exactLine
-        : (!entry.tag || entry.tag === tag) && (!entry.idAttr || entry.idAttr === idAttr))
-    ) {
-      return true
+    if (opIdSet) return opIdSet.has(entry.id)
+
+    const targetComponent = preferredPath || ([...lastSyncedSet].find(isComponentScopedPath) ?? '')
+
+    // Strict component-scope isolation: edits inside `.vue` (`<style scoped>`), `.tsx`, `.svelte`, etc.
+    // MUST match the target component file path — resetting CompA.vue NEVER touches CompB.vue!
+    if (isComponentScopedPath(entry.path)) {
+      if (!targetComponent || entry.path !== targetComponent) return false
+    } else if (preferredPath && entry.sourceFile && entry.sourceFile !== preferredPath) {
+      return false
     }
-    if (
-      lastSyncedPath &&
-      entry.path === lastSyncedPath &&
-      (exactLine > 0 && entry.sourceLine > 0 ? entry.sourceLine === exactLine : true)
-    ) {
-      return true
+
+    if (entry.selector) {
+      if (!selectors.includes(entry.selector)) return false
+      if (
+        isComponentScopedPath(entry.path) ||
+        (preferredPath && entry.sourceFile === preferredPath)
+      ) {
+        if (exactLine > 0 && entry.sourceLine > 0 && entry.sourceLine !== exactLine) return false
+        if (exactCol > 0 && entry.sourceCol > 0 && entry.sourceCol !== exactCol) return false
+      }
+      return Boolean(preferredPath || lastSyncedSet.has(entry.path) || !entry.sourceFile)
     }
+
+    if (targetComponent && entry.path === targetComponent) {
+      if (exactLine > 0 && entry.sourceLine > 0) {
+        if (entry.sourceLine !== exactLine) return false
+        if (exactCol > 0 && entry.sourceCol > 0 && entry.sourceCol !== exactCol) return false
+        if (idAttr && entry.idAttr && entry.idAttr !== idAttr) return false
+        return true
+      }
+      if (idAttr && entry.idAttr) return entry.idAttr === idAttr
+      if (lastSyncedSet.has(entry.path) && (!entry.tag || entry.tag === tag)) return true
+    }
+
     return false
   }
 
@@ -1062,12 +1445,13 @@ async function resetElementPatches(element) {
     if (matchesEntry(patchJournal[i])) toUndo.push(patchJournal[i])
   }
   if (!toUndo.length) {
-    return { ok: true, reset: false, undoneCount: 0, paths: [] }
+    return { ok: true, reset: false, undoneCount: 0, paths: [], conflicts: [] }
   }
 
   const fileTexts = new Map()
   const modifiedFiles = new Map()
   const touchedPaths = new Set()
+  const conflicts = []
   let undoneCount = 0
 
   for (const entry of toUndo) {
@@ -1084,18 +1468,26 @@ async function resetElementPatches(element) {
       touchedPaths.add(entry.path)
       matchedIds.add(entry.id)
       undoneCount++
+    } else {
+      conflicts.push(entry.path)
     }
   }
 
   for (const [full, nextText] of modifiedFiles.entries()) {
-    await writeFile(full, nextText, 'utf8')
+    await writeFileAtomic(full, nextText)
   }
 
   for (let i = patchJournal.length - 1; i >= 0; i--) {
     if (matchedIds.has(patchJournal[i].id)) patchJournal.splice(i, 1)
   }
 
-  return { ok: true, reset: undoneCount > 0, undoneCount, paths: [...touchedPaths] }
+  return {
+    ok: true,
+    reset: undoneCount > 0,
+    undoneCount,
+    paths: [...touchedPaths],
+    conflicts
+  }
 }
 
 // ============================================================================
@@ -1252,11 +1644,15 @@ function handleWsMessage(socket, msg) {
   if (msg.type === 'selection') {
     latestSelection = {
       updatedAt: new Date().toISOString(),
+      clientId: typeof msg.clientId === 'string' ? msg.clientId : '',
       deviceId: dev?.id || '',
-      deviceKind: dev?.kind || 'web',
+      deviceKind: msg.deviceKind || dev?.kind || 'web',
       route: typeof msg.route === 'string' ? msg.route : '/',
+      viewport: msg.viewport && typeof msg.viewport === 'object' ? msg.viewport : null,
+      syncState: typeof msg.syncState === 'string' ? msg.syncState : 'idle',
       element: msg.element || null,
       tweaks: Array.isArray(msg.tweaks) ? msg.tweaks : [],
+      syncedTweaks: Array.isArray(msg.syncedTweaks) ? msg.syncedTweaks : [],
       nextText: msg.nextText,
       note: typeof msg.note === 'string' ? msg.note : ''
     }
@@ -1409,7 +1805,6 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && routePath === '/health') {
-      const files = await scanFiles(root)
       const authed = isAuthed(req, url)
       return send(200, {
         ok: true,
@@ -1417,7 +1812,6 @@ const server = createServer(async (req, res) => {
         port: actualPort,
         ...(authed ? { root, lanIp, exposeLan } : {}),
         targetUrl: targetOrigin,
-        filesCount: files.length,
         devices: [...connectedDevices.values()]
       })
     }
@@ -1431,10 +1825,14 @@ const server = createServer(async (req, res) => {
         const body = await readJson(req)
         latestSelection = {
           updatedAt: new Date().toISOString(),
+          clientId: typeof body.clientId === 'string' ? body.clientId : '',
           deviceKind: body.deviceKind || 'web',
           route: typeof body.route === 'string' ? body.route : '/',
+          viewport: body.viewport && typeof body.viewport === 'object' ? body.viewport : null,
+          syncState: typeof body.syncState === 'string' ? body.syncState : 'idle',
           element: body.element || null,
           tweaks: Array.isArray(body.tweaks) ? body.tweaks : [],
+          syncedTweaks: Array.isArray(body.syncedTweaks) ? body.syncedTweaks : [],
           nextText: body.nextText,
           note: typeof body.note === 'string' ? body.note : ''
         }
@@ -1445,20 +1843,35 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'POST' && routePath === '/quick-patch') {
       if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
-      const { element, tweaks, nextText } = await readJson(req)
-      const result = await applyQuickPatch(element, tweaks, nextText)
+      const { element, tweaks, nextText, clientId } = await readJson(req)
+      const result = await withWriteLock(() => applyQuickPatch(element, tweaks, nextText))
       if (result.ok) {
-        broadcastWs({ type: 'applied', path: result.path, diff: result.diff })
+        if (latestSelection?.element && !result.alreadySynced) {
+          latestSelection.syncState = 'synced'
+          if (Array.isArray(tweaks) && tweaks.length) latestSelection.syncedTweaks = tweaks
+        }
+        broadcastWs({
+          type: 'applied',
+          clientId: clientId || '',
+          path: result.path,
+          paths: result.paths || [result.path],
+          opIds: result.opIds || [],
+          diff: result.diff
+        })
       }
       return send(result.ok ? 200 : 422, result)
     }
 
     if (req.method === 'POST' && routePath === '/reset') {
       if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
-      const { element } = await readJson(req)
-      const result = await resetElementPatches(element)
+      const { element, opIds, clientId } = await readJson(req)
+      const result = await withWriteLock(() => resetElementPatches(element, opIds))
       if (result.reset) {
-        broadcastWs({ type: 'reset', paths: result.paths })
+        broadcastWs({
+          type: 'reset',
+          clientId: clientId || '',
+          paths: result.paths
+        })
       }
       return send(200, result)
     }
@@ -1475,64 +1888,70 @@ const server = createServer(async (req, res) => {
       if (!Array.isArray(files) || !files.length) {
         return send(400, { error: 'Invalid files payload' })
       }
-      const conflicts = []
-      const verified = []
-      for (const item of files) {
-        const full = safeTarget(item.path)
-        if (!full || typeof item.next !== 'string') {
-          return send(400, { error: 'Invalid file entry: ' + String(item?.path) })
-        }
-        if (item.created) {
-          try {
-            await stat(full)
-            conflicts.push(item.path)
-            continue
-          } catch (err) {
-            if (err?.code !== 'ENOENT') {
-              return send(500, { error: `Failed to inspect ${item.path}` })
+      const writeRes = await withWriteLock(async () => {
+        const conflicts = []
+        const verified = []
+        for (const item of files) {
+          const full = await safeRealTarget(item?.path)
+          if (!full || typeof item.next !== 'string') {
+            return { status: 400, body: { error: 'Invalid file entry: ' + String(item?.path) } }
+          }
+          if (item.created) {
+            try {
+              await stat(full)
+              conflicts.push(item.path)
+              continue
+            } catch (err) {
+              if (err?.code !== 'ENOENT') {
+                return { status: 500, body: { error: `Failed to inspect ${item.path}` } }
+              }
             }
-          }
-          verified.push({ path: item.path, full, next: item.next, created: true, prevText: '' })
-        } else {
-          if (typeof item.expected !== 'string') {
-            return send(400, { error: 'Missing expected baseline: ' + String(item.path) })
-          }
-          try {
-            const disk = await readFile(full, 'utf8')
-            if (disk !== item.expected) {
+            verified.push({ path: item.path, full, next: item.next, created: true, prevText: '' })
+          } else {
+            if (typeof item.expected !== 'string') {
+              return {
+                status: 400,
+                body: { error: 'Missing expected baseline: ' + String(item.path) }
+              }
+            }
+            try {
+              const disk = await readFile(full, 'utf8')
+              if (disk !== item.expected) {
+                conflicts.push(item.path)
+                continue
+              }
+              verified.push({
+                path: item.path,
+                full,
+                next: item.next,
+                created: false,
+                prevText: disk
+              })
+            } catch {
               conflicts.push(item.path)
               continue
             }
-            verified.push({
-              path: item.path,
-              full,
-              next: item.next,
-              created: false,
-              prevText: disk
-            })
-          } catch {
-            conflicts.push(item.path)
-            continue
           }
         }
-      }
-      if (conflicts.length) {
-        return send(409, { error: 'Conflict on disk', conflicts })
-      }
-      for (const item of verified) {
-        await mkdir(dirname(item.full), { recursive: true })
-        if (item.created) {
-          const fh = await open(item.full, 'wx')
-          try {
-            await fh.writeFile(item.next, 'utf8')
-          } finally {
-            await fh.close()
-          }
-        } else {
-          await writeFile(item.full, item.next, 'utf8')
+        if (conflicts.length) {
+          return { status: 409, body: { error: 'Conflict on disk', conflicts } }
         }
-      }
-      return send(200, { ok: true, written: verified.map((v) => v.path) })
+        for (const item of verified) {
+          await mkdir(dirname(item.full), { recursive: true })
+          if (item.created) {
+            const fh = await open(item.full, 'wx')
+            try {
+              await fh.writeFile(item.next, 'utf8')
+            } finally {
+              await fh.close()
+            }
+          } else {
+            await writeFileAtomic(item.full, item.next)
+          }
+        }
+        return { status: 200, body: { ok: true, written: verified.map((v) => v.path) } }
+      })
+      return send(writeRes.status, writeRes.body)
     }
 
     if (targetOrigin) {
@@ -1585,7 +2004,9 @@ server.listen(port, bindHost, async () => {
   actualPort = typeof addr === 'object' && addr ? addr.port : port
   const localUrl = `http://127.0.0.1:${actualPort}`
   const lanUrl =
-    exposeLan && lanIp ? `http://${lanIp}:${actualPort}/?__ut=${encodeURIComponent(token)}` : ''
+    exposeLan && lanIp && targetOrigin
+      ? `http://${lanIp}:${actualPort}/?__ut=${encodeURIComponent(token)}`
+      : ''
   try {
     await writeFile(
       sessionPath,

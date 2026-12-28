@@ -134,13 +134,18 @@ function formatSelectionPrompt(selection, snippetInfo) {
   const el = selection.element || {}
   const tweaks = Array.isArray(selection.tweaks) ? selection.tweaks : []
   const fileLabel = snippetInfo?.path || el.sourceFile || '(unmapped source file)'
-  const lineLabel = el.sourceLine ? `:${el.sourceLine}` : ''
+  const lineLabel = el.sourceLine
+    ? `:${el.sourceLine}${el.sourceCol ? ':' + el.sourceCol : ''}`
+    : ''
+  const vp = selection.viewport
+  const vpLabel = vp && vp.width && vp.height ? ` (${vp.width}×${vp.height})` : ''
+  const stateLabel = selection.syncState ? ` [${selection.syncState}]` : ''
   const lines = [
     '# uitune Live Multi-Device Selection & Minimal-Diff Context',
     '',
-    `- **Target Source**: \`${fileLabel}${lineLabel}\``,
+    `- **Target Source**: \`${fileLabel}${lineLabel}\`${stateLabel}`,
     ...(el.component ? [`- **Component**: \`${el.component}\``] : []),
-    `- **Device / Route**: \`${selection.deviceKind || 'web'}\` · \`${selection.route || '/'}\``,
+    `- **Device / Viewport / Route**: \`${selection.deviceKind || 'web'}\`${vpLabel} · \`${selection.route || '/'}\``,
     `- **DOM Element**: \`<${el.tag || 'div'}>\`${el.id ? ` #${el.id}` : ''}${el.className ? ` class="${el.className}"` : ''}`,
     ...(el.text ? [`- **Visible Text**: ${JSON.stringify(el.text)}`] : [])
   ]

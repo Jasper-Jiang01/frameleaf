@@ -48,8 +48,11 @@
   let appliedText = undefined
   let autoCommitTimer = null
   let clearInlineTimer = null
+  let scrubRafId = 0
   let isScrubbing = false
   let lastSyncedPath = ''
+  let appliedOpIds = []
+  const clientId = 'ut_' + Math.random().toString(36).slice(2, 10)
   const demoOrigins = new WeakMap()
 
   // ==========================================================================
@@ -248,24 +251,37 @@
     for (const ln of lines) {
       if (ln.includes('node_modules') || ln.includes('/@fs/') || ln.includes('__uitune')) continue
       const m = ln.match(
-        /(?:https?:\/\/[^/\s)]+\/|file:\/\/\/?)([^?()\s:]+\.(?:tsx|jsx|ts|js|vue))(?:\?[^:)\s]*)?:(\d+)/i
+        /(?:https?:\/\/[^/\s)]+\/|file:\/\/\/?)([^?()\s:]+\.(?:tsx|jsx|ts|js|vue))(?:\?[^:)\s]*)?:(\d+)(?::(\d+))?/i
       )
       if (m) {
-        return { file: decodeURIComponent(m[1]), line: Number(m[2]) || 0 }
+        return {
+          file: decodeURIComponent(m[1]),
+          line: Number(m[2]) || 0,
+          col: Number(m[3]) || 0,
+          exact: false
+        }
       }
     }
     return null
   }
 
+  function parseStampValue(raw) {
+    const m = /^(.*?):(\d+)(?::(\d+))?$/.exec(raw || '')
+    if (m) {
+      return { file: m[1], line: Number(m[2]) || 0, col: Number(m[3]) || 0 }
+    }
+    return { file: raw || '', line: 0, col: 0 }
+  }
+
   function sourceOf(el) {
+    if (el.hasAttribute?.('data-uitune-src')) {
+      const parsed = parseStampValue(el.getAttribute('data-uitune-src'))
+      return { ...parsed, exact: true }
+    }
     const stampedEl = el.closest?.('[data-uitune-src]')
     if (stampedEl) {
-      const raw = stampedEl.getAttribute('data-uitune-src') || ''
-      const idx = raw.lastIndexOf(':')
-      if (idx > 0) {
-        return { file: raw.slice(0, idx), line: Number(raw.slice(idx + 1)) || 0 }
-      }
-      if (raw) return { file: raw, line: 0 }
+      const parsed = parseStampValue(stampedEl.getAttribute('data-uitune-src'))
+      return { file: parsed.file, line: parsed.line, col: 0, exact: false }
     }
 
     for (let cur = el; cur; cur = cur.parentElement) {
@@ -275,7 +291,12 @@
         while (f) {
           const dbg = f._debugSource || f._debugOwner?._debugSource
           if (dbg && typeof dbg.fileName === 'string' && dbg.fileName) {
-            return { file: dbg.fileName, line: Number(dbg.lineNumber) || 0 }
+            return {
+              file: dbg.fileName,
+              line: Number(dbg.lineNumber) || 0,
+              col: Number(dbg.columnNumber) || 0,
+              exact: cur === el && Boolean(f._debugSource)
+            }
           }
           const stack = f._debugStack?.stack || f._debugOwner?._debugStack?.stack
           const parsed = parseReact19Stack(stack)
@@ -286,12 +307,12 @@
       let comp = cur.__vueParentComponent
       while (comp) {
         if (typeof comp.type?.__file === 'string' && comp.type.__file) {
-          return { file: comp.type.__file, line: 0 }
+          return { file: comp.type.__file, line: 0, col: 0, exact: false }
         }
         comp = comp.parent
       }
     }
-    return { file: '', line: 0 }
+    return { file: '', line: 0, col: 0, exact: false }
   }
 
   function cleanClassName(el) {
@@ -336,6 +357,8 @@
       component: componentOf(el),
       sourceFile: src.file || '',
       sourceLine: src.line || 0,
+      sourceCol: src.col || 0,
+      sourceExact: Boolean(src.exact),
       bounds: {
         left: Math.round(r.left),
         top: Math.round(r.top),
@@ -401,13 +424,28 @@
 
   function broadcastSelection(note = '') {
     if (!selectedEl || !baselineDesc) return
+    const pendingTweaks = [...stagedTweaks.values()]
+    const committedTweaks = [...appliedTweaks.values()]
     const payload = {
       type: 'selection',
+      clientId,
       deviceKind: deviceKind(),
       route: location.pathname + location.search,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      syncState:
+        pendingTweaks.length > 0 || stagedText !== undefined
+          ? 'preview'
+          : lastSyncedPath
+            ? 'synced'
+            : 'idle',
       element: baselineDesc,
-      tweaks: [...stagedTweaks.values()],
-      ...(stagedText !== undefined ? { nextText: stagedText } : {}),
+      tweaks: pendingTweaks.length > 0 ? pendingTweaks : committedTweaks,
+      syncedTweaks: committedTweaks,
+      ...(stagedText !== undefined
+        ? { nextText: stagedText }
+        : appliedText !== undefined
+          ? { nextText: appliedText }
+          : {}),
       note
     }
     if (ws && ws.readyState === 1) {
@@ -907,13 +945,18 @@
         const res = await fetch(bridgeBase + '/reset', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
-          body: JSON.stringify({ element: resetElement })
+          body: JSON.stringify({
+            clientId,
+            opIds: appliedOpIds.length > 0 ? [...appliedOpIds] : undefined,
+            element: resetElement
+          })
         })
         const data = await res.json().catch(() => ({}))
         renderHmrToggleState(false)
         if (res.ok && data.reset) {
           appliedTweaks.clear()
           appliedText = undefined
+          appliedOpIds = []
           lastSyncedPath = ''
           setTimeout(() => {
             const cur = rebindSelectedElIfReplaced()
@@ -1135,6 +1178,18 @@
     }, delayMs)
   }
 
+  function flushVisualOverlayAndBroadcast() {
+    if (scrubRafId) {
+      cancelAnimationFrame(scrubRafId)
+      scrubRafId = 0
+    }
+    const target = rebindSelectedElIfReplaced()
+    if (!target) return
+    paintSelection(target, true)
+    if (activeTab === 'inspect') renderInspectTab(target)
+    broadcastSelection()
+  }
+
   function applyLiveTweak(prop, value, syncInput = true, triggerAuto = true, delayMs = 220) {
     const target = rebindSelectedElIfReplaced()
     if (!target || !baselineDesc) return
@@ -1151,9 +1206,20 @@
       swatchRefs.get(prop).style.background = clean === 'transparent' ? 'transparent' : clean
     }
     updateActiveChipHighlight(prop, clean)
-    paintSelection(target, true)
-    if (activeTab === 'inspect') renderInspectTab(target)
-    broadcastSelection()
+    if (isScrubbing) {
+      if (!scrubRafId) {
+        scrubRafId = requestAnimationFrame(() => {
+          scrubRafId = 0
+          const cur = rebindSelectedElIfReplaced()
+          if (!cur) return
+          paintSelection(cur, true)
+          if (activeTab === 'inspect') renderInspectTab(cur)
+          broadcastSelection()
+        })
+      }
+    } else {
+      flushVisualOverlayAndBroadcast()
+    }
     if (demoMode && autoHmr) {
       scheduleAutoCommit(0)
     } else if (triggerAuto) {
@@ -1207,6 +1273,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
         body: JSON.stringify({
+          clientId,
           element: targetDesc,
           tweaks: tweaksList,
           ...(textNext !== undefined ? { nextText: textNext } : {})
@@ -1226,8 +1293,13 @@
         return
       }
 
-      lastSyncedPath = data.path || ''
+      const writtenPaths =
+        Array.isArray(data.paths) && data.paths.length ? data.paths : [data.path].filter(Boolean)
+      lastSyncedPath = writtenPaths.join(', ')
       if (!snapshot) {
+        if (Array.isArray(data.opIds) && data.opIds.length) {
+          appliedOpIds.push(...data.opIds)
+        }
         for (const t of tweaksList) {
           const prev = appliedTweaks.get(t.prop)
           appliedTweaks.set(t.prop, {
@@ -1239,15 +1311,18 @@
         if (textNext !== undefined) appliedText = textNext
         stagedTweaks.clear()
         stagedText = undefined
+        broadcastSelection('synced')
 
-        const shortPath = String(data.path || '')
-          .split('/')
-          .slice(-2)
-          .join('/')
+        const shortPath = writtenPaths
+          .map((p) => String(p).split('/').slice(-2).join('/'))
+          .join(', ')
         showStatus(
           auto
             ? tr(`✓ 已实时同步 · ${shortPath}`, `✓ Live synced · ${shortPath}`)
-            : tr(`✓ 已按最小 Diff 写回 ${data.path}`, `✓ Minimal diff written to ${data.path}`)
+            : tr(
+                `✓ 已按最小 Diff 写回 ${lastSyncedPath}`,
+                `✓ Minimal diff written to ${lastSyncedPath}`
+              )
         )
 
         // Wait briefly for Vite CSS/React HMR to apply before clearing temporary inline preview!
@@ -1315,6 +1390,7 @@
       initialOriginDesc = JSON.parse(JSON.stringify(baselineDesc))
       appliedTweaks.clear()
       appliedText = undefined
+      appliedOpIds = []
       lastSyncedPath = ''
     }
     baselineInlineStyle = el.getAttribute('style') || ''
@@ -1412,6 +1488,7 @@
               lbl.removeEventListener('pointermove', onMove)
               lbl.removeEventListener('pointerup', onUp)
               isScrubbing = false
+              flushVisualOverlayAndBroadcast()
               if (stagedTweaks.has(ctrl.prop)) scheduleAutoCommit(90)
             }
             lbl.addEventListener('pointermove', onMove)
@@ -1544,36 +1621,31 @@
     renderInspector(el, false)
   }
 
-  // Handle sync notifications from the local uitune bridge
+  // Handle sync notifications from OTHER windows/devices without wiping local unsaved drafts!
   function onRemoteMessage(msg) {
     if (!msg) return
+    if (msg.clientId && msg.clientId === clientId) return
     if (msg.type === 'reset') {
-      if (!selectedEl) return
+      if (!selectedEl || stagedTweaks.size > 0 || stagedText !== undefined) return
       appliedTweaks.clear()
       appliedText = undefined
-      stagedTweaks.clear()
-      stagedText = undefined
+      appliedOpIds = []
       lastSyncedPath = ''
       setTimeout(() => {
         const cur = rebindSelectedElIfReplaced()
-        if (cur) {
+        if (cur && stagedTweaks.size === 0 && stagedText === undefined) {
           if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
           else cur.removeAttribute('style')
           renderInspector(cur, false)
-          showStatus(tr('✓ 已重置参数', '✓ Parameters reset'))
+          showStatus(tr('✓ 已同步远端重置', '✓ Synced remote reset'))
         }
       }, 280)
     } else if (msg.type === 'applied') {
-      const target = rebindSelectedElIfReplaced()
-      if (!target) return
-      stagedTweaks.clear()
-      stagedText = undefined
-      showStatus(tr(`✓ 已热更同步至 ${msg.path}`, `✓ Synced to ${msg.path}`))
+      // Never clear or overwrite an active unsaved draft in this window when another tab commits!
+      if (!selectedEl || stagedTweaks.size > 0 || stagedText !== undefined) return
       setTimeout(() => {
         const cur = rebindSelectedElIfReplaced()
-        if (cur) {
-          if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
-          else cur.removeAttribute('style')
+        if (cur && stagedTweaks.size === 0 && stagedText === undefined) {
           baselineDesc = describe(cur)
           paintSelection(cur, true)
         }

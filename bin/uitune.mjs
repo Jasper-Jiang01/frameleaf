@@ -271,9 +271,14 @@ bridgeProc.stdout.on('data', (chunk) => {
         console.log(`     ${info.lanUrl}\n`)
         console.log(renderQrTerminal(info.lanUrl, '     '))
         console.log('')
+      } else if (exposeLan && info.lanIp) {
+        console.log(`\n  \x1b[32m📱 LAN Sync Daemon Active (${info.lanIp}:${info.port}):\x1b[0m`)
+        console.log(
+          `     Open your app's own LAN dev URL on mobile (e.g. \`next dev -H 0.0.0.0\`), or pass \`--url http://localhost:3000\` to print a proxied QR code.\n`
+        )
       } else {
         console.log(
-          `  \x1b[90mℹ  Tip: pass \`--host\` to enable LAN mobile pairing & QR code.\x1b[0m\n`
+          `  \x1b[90mℹ  Tip: pass \`--host --url <local-dev-url>\` (or \`vite --host\`) for LAN mobile QR pairing.\x1b[0m\n`
         )
       }
 

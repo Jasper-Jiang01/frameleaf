@@ -3,24 +3,96 @@
 // inside your running dev environment across Web, Tauri + Vite, Electron-Vite, and Mobile LAN.
 // - Strict dev-only (`apply: 'serve'`): 0 bytes shipped in production builds (`vite build`).
 // - Mounts `/__uitune*` HTTP & `/__uitune_ws` WebSocket directly on Vite's own dev server (same-origin!).
-// - Stamps intrinsic JSX/Vue tags with `data-uitune-src="src/Card.tsx:17"` via source-map VLQ lookup.
+// - Lexically stamps JSX/Vue/Svelte/Astro start tags with `data-uitune-src="src/Card.tsx:17:5"`
+//   via VLQ source-map line+column lookup while skipping JS strings, comments, and template literals.
 
 import { request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { networkInterfaces } from 'node:os'
 import { dirname, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const bridgeScript = resolve(__dirname, 'bridge.mjs')
 
-const INTRINSIC_TAG_RE =
-  /(?<![.\w<:/])<(div|button|span|p|a|section|article|header|footer|main|nav|aside|h[1-6]|ul|ol|li|img|input|textarea|select|label|form)(?=(\s[^>]*>|>))/g
+const INTRINSIC_TAGS = new Set([
+  'div',
+  'button',
+  'span',
+  'p',
+  'a',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'main',
+  'nav',
+  'aside',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'ul',
+  'ol',
+  'li',
+  'img',
+  'input',
+  'textarea',
+  'select',
+  'label',
+  'form',
+  'svg'
+])
+
+const VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr'
+])
+
+const JSX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'yield',
+  'await',
+  'case',
+  'throw',
+  'default',
+  'else',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete'
+])
 
 const B64_VLQ = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
-function buildSourceMapLineLookup(mappings) {
+function detectLanIp() {
+  const nets = networkInterfaces()
+  for (const list of Object.values(nets)) {
+    for (const iface of list || []) {
+      if (iface.family === 'IPv4' && !iface.internal) return iface.address
+    }
+  }
+  return ''
+}
+
+function buildSourceMapPosLookup(mappings) {
   if (!mappings || typeof mappings !== 'string') return null
   const lines = mappings.split(';')
   const table = new Array(lines.length)
@@ -58,7 +130,7 @@ function buildSourceMapLineLookup(mappings) {
         origLine += vals[2]
         origCol += vals[3]
         if (vals.length >= 5) nameIdx += vals[4]
-        segs.push([genCol, origLine + 1])
+        segs.push([genCol, origLine + 1, origCol + 1])
       } else if (vals.length >= 1) {
         genCol += vals[0]
       }
@@ -66,37 +138,27 @@ function buildSourceMapLineLookup(mappings) {
     table[l] = segs
   }
   void sourceIdx
-  void origCol
   void nameIdx
   return (genLine1Based, genCol0Based) => {
     const segs = table[genLine1Based - 1]
-    if (!segs || !segs.length) return genLine1Based
-    let best = segs[0][1]
+    if (!segs || !segs.length) return { line: genLine1Based, col: genCol0Based + 1 }
+    let best = segs[0]
     for (let k = 0; k < segs.length; k++) {
-      if (segs[k][0] <= genCol0Based) best = segs[k][1]
+      if (segs[k][0] <= genCol0Based) best = segs[k]
       else break
     }
-    return best
+    const deltaCol = Math.max(0, genCol0Based - best[0])
+    return { line: best[1], col: best[2] + deltaCol }
   }
 }
 
-function stampSourceLocations(code, relPath, isVue, combinedMap) {
-  let startLimit = 0
-  let endLimit = code.length
-  if (isVue) {
-    const tStart = code.indexOf('<template')
-    const tEnd = code.lastIndexOf('</template>')
-    if (tStart < 0 || tEnd <= tStart) return null
-    startLimit = code.indexOf('>', tStart) + 1
-    endLimit = tEnd
-  }
-
+function createPosResolver(code, combinedMap) {
   const lineStarts = [0]
   for (let i = 0; i < code.length; i++) {
     if (code.charCodeAt(i) === 10) lineStarts.push(i + 1)
   }
-  const origLookup = buildSourceMapLineLookup(combinedMap?.mappings)
-  const lineAt = (offset) => {
+  const origLookup = buildSourceMapPosLookup(combinedMap?.mappings)
+  return (offset) => {
     let lo = 0
     let hi = lineStarts.length - 1
     while (lo <= hi) {
@@ -105,29 +167,334 @@ function stampSourceLocations(code, relPath, isVue, combinedMap) {
       else hi = mid - 1
     }
     const genLine = hi + 1
-    if (!origLookup) return genLine
     const genCol = offset - lineStarts[hi]
+    if (!origLookup) return { line: genLine, col: genCol + 1 }
     return origLookup(genLine, genCol)
   }
+}
+
+function isIdentStart(ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$'
+}
+
+function isIdentPart(ch) {
+  return isIdentStart(ch) || (ch >= '0' && ch <= '9') || ch === '-' || ch === '.' || ch === ':'
+}
+
+function canStartJsxAt(code, ltIdx, minBound) {
+  let p = ltIdx - 1
+  while (p >= minBound && /\s/.test(code[p])) p--
+  if (p < minBound) return true
+  const prev = code[p]
+  if ('([{:?,;=!&|>+-*%~^'.includes(prev)) return true
+  if (isIdentPart(prev)) {
+    let kwEnd = p + 1
+    while (p >= minBound && isIdentStart(code[p])) p--
+    const word = code.slice(p + 1, kwEnd)
+    return JSX_PRECEDING_KEYWORDS.has(word)
+  }
+  return false
+}
+
+// Stamp HTML-like template regions (Vue <template>, Svelte, Astro body) while skipping
+// comments, <script>/<style> blocks, quoted attribute values, and {...} JS expressions.
+function collectTemplateInsertions(code, startLimit, endLimit, relPath, posAt) {
+  const insertions = []
+  let i = startLimit
+
+  const scanJsExpr = (fromIdx) => {
+    let depth = 1
+    let k = fromIdx
+    while (k < endLimit && depth > 0) {
+      const ch = code[k]
+      if (ch === '"' || ch === "'") {
+        const q = ch
+        k++
+        while (k < endLimit) {
+          if (code[k] === '\\') k += 2
+          else if (code[k++] === q) break
+        }
+      } else if (ch === '`') {
+        k++
+        while (k < endLimit) {
+          if (code[k] === '\\') k += 2
+          else if (code[k] === '$' && code[k + 1] === '{') {
+            k = scanJsExpr(k + 2)
+          } else if (code[k++] === '`') break
+        }
+      } else if (ch === '/' && code[k + 1] === '/') {
+        k += 2
+        while (k < endLimit && code[k] !== '\n') k++
+      } else if (ch === '/' && code[k + 1] === '*') {
+        const end = code.indexOf('*/', k + 2)
+        k = end < 0 ? endLimit : end + 2
+      } else if (ch === '{') {
+        depth++
+        k++
+      } else if (ch === '}') {
+        depth--
+        k++
+      } else {
+        k++
+      }
+    }
+    return k
+  }
+
+  while (i < endLimit) {
+    if (code[i] === '{') {
+      i = scanJsExpr(i + 1)
+      continue
+    }
+    if (code.startsWith('<!--', i)) {
+      const end = code.indexOf('-->', i + 4)
+      i = end < 0 ? endLimit : end + 3
+      continue
+    }
+    if (code[i] === '<' && isIdentStart(code[i + 1] || '')) {
+      const tagStart = i
+      let nEnd = i + 1
+      while (nEnd < endLimit && isIdentPart(code[nEnd])) nEnd++
+      const tagName = code.slice(i + 1, nEnd)
+      const boundary = code[nEnd] || ''
+      if (boundary && !/[\s/>]/.test(boundary)) {
+        i = nEnd
+        continue
+      }
+      // Scan to end of opening tag `>`, skipping quoted attributes and `{...}` expressions
+      let k = nEnd
+      let hasExistingStamp = false
+      while (k < endLimit) {
+        const c = code[k]
+        if (c === '"' || c === "'") {
+          const q = c
+          k++
+          while (k < endLimit) {
+            if (code[k] === '\\') k += 2
+            else if (code[k++] === q) break
+          }
+        } else if (c === '{') {
+          k = scanJsExpr(k + 1)
+        } else if (c === '>') {
+          break
+        } else {
+          if (code.startsWith('data-uitune-src=', k)) hasExistingStamp = true
+          k++
+        }
+      }
+      if (k < endLimit && code[k] === '>') {
+        if (INTRINSIC_TAGS.has(tagName) && !hasExistingStamp) {
+          const pos = posAt(tagStart)
+          insertions.push({
+            at: nEnd,
+            attr: ` data-uitune-src="${relPath}:${pos.line}:${pos.col}"`
+          })
+        }
+        // Skip raw <script> / <style> blocks inside Svelte/HTML templates
+        if ((tagName === 'script' || tagName === 'style') && code[k - 1] !== '/') {
+          const closeIdx = code.indexOf(`</${tagName}`, k + 1)
+          i = closeIdx < 0 ? endLimit : closeIdx + tagName.length + 3
+          continue
+        }
+        i = k + 1
+        continue
+      }
+    }
+    i++
+  }
+  return insertions
+}
+
+// Lexically scan JSX / TSX modules: skips comments, single/double-quoted strings, and template
+// literals so `"<div>Hello</div>"` in JS code is NEVER corrupted, while stamping every real JSX
+// intrinsic opening tag (including JSX nested inside props or template expressions).
+function collectJsxInsertions(code, endLimit, relPath, posAt) {
+  const insertions = []
+
+  function scanJs(startIdx, stopOnCloseBrace) {
+    let i = startIdx
+    let braceDepth = 0
+    while (i < endLimit) {
+      const ch = code[i]
+      if (ch === '"' || ch === "'") {
+        const q = ch
+        i++
+        while (i < endLimit) {
+          if (code[i] === '\\') i += 2
+          else if (code[i++] === q) break
+        }
+        continue
+      }
+      if (ch === '`') {
+        i++
+        while (i < endLimit) {
+          if (code[i] === '\\') i += 2
+          else if (code[i] === '$' && code[i + 1] === '{') {
+            i = scanJs(i + 2, true)
+          } else if (code[i++] === '`') {
+            break
+          }
+        }
+        continue
+      }
+      if (ch === '/' && code[i + 1] === '/') {
+        i += 2
+        while (i < endLimit && code[i] !== '\n') i++
+        continue
+      }
+      if (ch === '/' && code[i + 1] === '*') {
+        const end = code.indexOf('*/', i + 2)
+        i = end < 0 ? endLimit : end + 2
+        continue
+      }
+      if (ch === '{') {
+        braceDepth++
+        i++
+        continue
+      }
+      if (ch === '}') {
+        if (braceDepth > 0) {
+          braceDepth--
+          i++
+          continue
+        }
+        if (stopOnCloseBrace) return i + 1
+        i++
+        continue
+      }
+      if (ch === '<' && canStartJsxAt(code, i, 0)) {
+        const afterJsx = tryScanJsxElement(i)
+        if (afterJsx > i) {
+          i = afterJsx
+          continue
+        }
+      }
+      i++
+    }
+    return i
+  }
+
+  function tryScanJsxElement(ltIdx) {
+    // JSX Fragment `<> ... </>`
+    if (code[ltIdx + 1] === '>') {
+      return scanJsxChildren(ltIdx + 2)
+    }
+    const first = code[ltIdx + 1] || ''
+    if (!isIdentStart(first)) return -1
+    let nEnd = ltIdx + 1
+    while (nEnd < endLimit && isIdentPart(code[nEnd])) nEnd++
+    const tagName = code.slice(ltIdx + 1, nEnd)
+    const nextCh = code[nEnd] || ''
+    if (!nextCh || !/[\s/>]/.test(nextCh)) return -1
+
+    // Scan JSX attributes up to matching `>` or `/>`
+    let k = nEnd
+    let hasExistingStamp = false
+    const pendingBefore = insertions.length
+    while (k < endLimit) {
+      const c = code[k]
+      if (c === '"' || c === "'") {
+        const q = c
+        k++
+        while (k < endLimit) {
+          if (code[k] === '\\') k += 2
+          else if (code[k++] === q) break
+        }
+      } else if (c === '{') {
+        k = scanJs(k + 1, true)
+      } else if (c === '>') {
+        break
+      } else if (c === '<' || c === ';' || c === ')') {
+        // Not a valid JSX opening tag (e.g. comparison expression `a < b`) — roll back nested
+        insertions.length = pendingBefore
+        return -1
+      } else {
+        if (code.startsWith('data-uitune-src=', k)) hasExistingStamp = true
+        k++
+      }
+    }
+    if (k >= endLimit || code[k] !== '>') {
+      insertions.length = pendingBefore
+      return -1
+    }
+
+    const selfClosing = code[k - 1] === '/'
+    if (INTRINSIC_TAGS.has(tagName) && !hasExistingStamp) {
+      const pos = posAt(ltIdx)
+      insertions.push({
+        at: nEnd,
+        attr: ` data-uitune-src="${relPath}:${pos.line}:${pos.col}"`
+      })
+    }
+
+    if (selfClosing || VOID_TAGS.has(tagName)) {
+      return k + 1
+    }
+    return scanJsxChildren(k + 1)
+  }
+
+  function scanJsxChildren(fromIdx) {
+    let k = fromIdx
+    while (k < endLimit) {
+      const ch = code[k]
+      if (ch === '{') {
+        k = scanJs(k + 1, true)
+        continue
+      }
+      if (ch === '<') {
+        if (code[k + 1] === '/') {
+          const closeGt = code.indexOf('>', k + 2)
+          return closeGt < 0 ? endLimit : closeGt + 1
+        }
+        const nested = tryScanJsxElement(k)
+        if (nested > k) {
+          k = nested
+          continue
+        }
+      }
+      k++
+    }
+    return k
+  }
+
+  scanJs(0, false)
+  insertions.sort((a, b) => a.at - b.at)
+  return insertions
+}
+
+export function stampSourceLocations(code, relPath, isVueOrTemplate, combinedMap, ext = '') {
+  const posAt = createPosResolver(code, combinedMap)
+  let insertions = []
+
+  if (isVueOrTemplate || /\.(vue|svelte|astro|html?)$/i.test(ext || relPath)) {
+    let startLimit = 0
+    let endLimit = code.length
+    if ((ext || relPath).endsWith('.vue')) {
+      const tStart = code.indexOf('<template')
+      const tEnd = code.lastIndexOf('</template>')
+      if (tStart < 0 || tEnd <= tStart) return null
+      const openEnd = code.indexOf('>', tStart)
+      if (openEnd < 0 || openEnd >= tEnd) return null
+      startLimit = openEnd + 1
+      endLimit = tEnd
+    } else if ((ext || relPath).endsWith('.astro')) {
+      const fm = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(code)
+      if (fm) startLimit = fm[0].length
+    }
+    insertions = collectTemplateInsertions(code, startLimit, endLimit, relPath, posAt)
+  } else {
+    insertions = collectJsxInsertions(code, code.length, relPath, posAt)
+  }
+
+  if (!insertions.length) return null
 
   let out = ''
   let lastIdx = 0
-  let changed = false
-  INTRINSIC_TAG_RE.lastIndex = startLimit
-
-  let m
-  while ((m = INTRINSIC_TAG_RE.exec(code)) !== null) {
-    if (m.index >= endLimit) break
-    const afterTag = code.slice(m.index, Math.min(endLimit, m.index + 240))
-    if (afterTag.includes('data-uitune-src=')) continue
-    const insertAt = m.index + 1 + m[1].length
-    const line = lineAt(m.index)
-    out += code.slice(lastIdx, insertAt) + ` data-uitune-src="${relPath}:${line}"`
-    lastIdx = insertAt
-    changed = true
+  for (const ins of insertions) {
+    if (ins.at < lastIdx) continue
+    out += code.slice(lastIdx, ins.at) + ins.attr
+    lastIdx = ins.at
   }
-
-  if (!changed) return null
   out += code.slice(lastIdx)
   return { code: out, map: null }
 }
@@ -163,7 +530,8 @@ export function uitune(options = {}) {
       if (rel.startsWith('..')) return null
       const combinedMap =
         typeof this?.getCombinedSourcemap === 'function' ? this.getCombinedSourcemap() : null
-      return stampSourceLocations(code, rel, cleanId.endsWith('.vue'), combinedMap)
+      const isTemplate = /\.(vue|svelte|astro)$/i.test(cleanId)
+      return stampSourceLocations(code, rel, isTemplate, combinedMap, cleanId)
     },
     configureServer(server) {
       const exposeLan = Boolean(options.host || server.config?.server?.host)
@@ -174,7 +542,8 @@ export function uitune(options = {}) {
         const bridgePort = options.port ?? 0
         const args = [bridgeScript, projectRoot, '--port', String(bridgePort)]
         if (viteOrigin) args.push('--url', viteOrigin)
-        if (exposeLan) args.push('--host')
+        // In same-origin Vite middleware mode, keep internal bridge process strictly loopback-only!
+        if (exposeLan && !hasViteHttpServer) args.push('--host')
 
         bridgeReady = new Promise((resolveReady) => {
           const timer = setTimeout(resolveReady, 3000)
@@ -189,9 +558,10 @@ export function uitune(options = {}) {
             if (!bridgeInfo && line.includes('"ready":true')) {
               try {
                 bridgeInfo = JSON.parse(line)
-                if (exposeLan && bridgeInfo.lanIp && viteOrigin) {
+                const lan = bridgeInfo.lanIp || detectLanIp()
+                if (exposeLan && lan && viteOrigin) {
                   const u = new URL(viteOrigin)
-                  viteLanOriginUrl = `${u.protocol}//${bridgeInfo.lanIp}:${u.port}/`
+                  viteLanOriginUrl = `${u.protocol}//${lan}:${u.port}/`
                 }
                 if (!options.silent && server.config?.logger) {
                   server.config.logger.info(

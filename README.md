@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/badge/license-MIT-10b981.svg" alt="MIT License">
     <img src="https://img.shields.io/badge/runtime_deps-0-7c3aed.svg" alt="Zero runtime dependencies">
     <img src="https://img.shields.io/badge/prod_bundle-0_bytes-0284c7.svg" alt="0 bytes in production">
-    <img src="https://img.shields.io/badge/package_size-%3C_55_KB-0f172a.svg" alt="Under 55 KB">
+    <img src="https://img.shields.io/badge/package_size-%3C_65_KB-0f172a.svg" alt="Under 65 KB">
   </p>
 </div>
 
