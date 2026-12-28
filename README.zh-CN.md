@@ -26,6 +26,8 @@ npx frameleaf
 
 在任意前端项目根目录敲一行命令：自动探测本机正在跑的 `localhost` 开发服务器（`5173`、`3000` 等），**0 运行时依赖**秒开。在真实页面上点选元素微调间距、圆角、字号、配色与文案，直接生成干净的 **1 行源码 Diff** 落盘并触发原生热更新（HMR）。
 
+![在 localhost 原页面按住 Alt+Click 呼出悬浮胶囊微调 Tailwind 并原地写回 1 行最小 Diff](docs/hud-demo-en.gif)
+
 ![在分屏模式可视化调整圆角与颜色，底部 CSS 源码逐行实时联动](docs/visual-css.gif)
 
 ---

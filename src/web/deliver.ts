@@ -1,5 +1,6 @@
 import { createTwoFilesPatch } from 'diff'
 import type { Edit } from './history'
+import { localizeEditLabel } from './inspectorGroups'
 import type { Project } from './project'
 
 export interface SelectiveResult {
@@ -200,8 +201,9 @@ export function createDeliverySummary(
         if (s.note) {
           const empty = en ? 'empty' : '空'
           const sep = en ? ': ' : '：'
+          const label = localizeEditLabel(s.note.label, locale)
           lines.push(
-            `- ${s.note.target} · ${s.note.label}${sep}\`${s.note.before || empty}\` → \`${s.note.after || empty}\``
+            `- ${s.note.target} · ${label}${sep}\`${s.note.before || empty}\` → \`${s.note.after || empty}\``
           )
         } else {
           lines.push(en ? '- Manual source edit' : '- 手动源码调整')

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { ArrowUpRight, Check, Copy, Download, FileDiff, RotateCcw, Sparkles } from 'lucide-react'
 import type { Change } from 'diff'
 import type { Edit } from '../../web/history'
+import { localizeEditLabel } from '../../web/inspectorGroups'
 import type { DeferredIntent } from '../../web/visualDraft'
 import { useI18n } from '../../i18n'
 
@@ -56,7 +57,7 @@ export function ChangesDialog({
   deferred?: DeferredIntent[]
   onOpenAiHandoff?: () => void
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const dialogRef = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
@@ -159,7 +160,7 @@ export function ChangesDialog({
                       {edit.note ? (
                         <>
                           <b>
-                            {edit.note.target} · {edit.note.label}
+                            {edit.note.target} · {localizeEditLabel(edit.note.label, locale)}
                           </b>
                           <span>
                             {edit.note.before || t('空', 'empty')} →{' '}

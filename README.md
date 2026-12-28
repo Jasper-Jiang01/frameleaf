@@ -26,7 +26,7 @@ npx frameleaf
 
 Run one command inside any frontend repository. Frameleaf auto-detects your running `localhost` dev server (`5173`, `3000`, etc.), attaches a **zero-dependency local bridge**, and lets you visually adjust spacing, radius, colors, typography, and copy — writing **surgical 1-line diffs** back to your real source files.
 
-![Visually editing radius and fill in Split view while CSS updates line-by-line](docs/visual-css.gif)
+![Alt+Click any element on localhost to tweak Tailwind styles and write a 1-line minimal diff](docs/hud-demo-en.gif)
 
 ---
 
@@ -41,7 +41,9 @@ Frameleaf closes that last mile without hijacking your codebase like a low-code 
 - **🤖 Built for Coding Agents (`1-Click Copy` + `--mcp`)** — Hitting a dynamic class expression or a shared template with 6 instances? Frameleaf blocks unsafe writes and hands your AI agent the exact `file:line`, React Fiber / Vue component trail, source snippet, and visual before→after spec.
 - **🔬 Full Split Studio When You Need Depth** — Jump into the full browser workbench for live Split CodeMirror editing, `Desktop ⇄ Mobile` quick-flip, per-item `git apply` `.patch` checkboxes, 3-way project sync, and pixel-level design-vs-DOM diffing.
 
-![Frameleaf English Split Studio inspecting a component and highlighting exact CSS lines](docs/vue-studio-en.png)
+![Frameleaf English Split Studio live-syncing visual edits and per-item minimal diffs](docs/visual-css-en.gif)
+
+![Frameleaf English Split Studio inspecting a Vue component and highlighting exact CSS lines](docs/vue-studio-en.png)
 
 ---
 

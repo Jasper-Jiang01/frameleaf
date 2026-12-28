@@ -105,3 +105,14 @@ export function propertyLabel(name: Property, locale: Locale = 'zh') {
   if (locale === 'en') return enPropertyLabels[name] ?? name
   return groups.flatMap((group) => group.items).find(([key]) => key === name)?.[1] ?? name
 }
+
+const zhToEnLabel: Record<string, string> = Object.fromEntries([
+  ...groups.flatMap((g) => g.items.map(([prop, zh]) => [zh, enPropertyLabels[prop]])),
+  ['文本', 'Text'],
+  ['尺寸', 'Size']
+])
+
+export function localizeEditLabel(label: string, locale: Locale = 'zh'): string {
+  if (locale !== 'en') return label
+  return zhToEnLabel[label] ?? label.replace(/(\d+)\s*项属性/, '$1 properties')
+}
