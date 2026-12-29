@@ -871,11 +871,65 @@
 
   pickBtn.addEventListener('click', () => setPickMode(mode !== 'pick'))
 
+  // Keep previews out of the framework's inline style. HMR can update or replace
+  // the node without a delayed cleanup restoring old React/Vue values.
+  const previewAttr = 'data-uitune-' + clientId
+  let previewNode = null
+  let previewSheet = null
+  function clearPreview() {
+    previewNode?.removeAttribute(previewAttr)
+    previewSheet?.remove()
+    previewSheet = previewNode = null
+  }
+  function previewStyle(target) {
+    if (demoMode) return target.style
+    if (previewNode !== target) {
+      clearPreview()
+      previewNode = target
+      target.setAttribute(previewAttr, '')
+      previewSheet = document.createElement('style')
+      document.head.append(previewSheet)
+      previewSheet.sheet.insertRule('[' + previewAttr + ']:is(#' + clientId + ',*){}')
+    }
+    return previewSheet.sheet.cssRules[0].style
+  }
+
+  function matchingRules(el) {
+    const matches = []
+    function visit(rules, path, media) {
+      for (const rule of rules) {
+        if (rule.selectorText) {
+          try {
+            if (el.matches(rule.selectorText))
+              matches.push({
+                path,
+                selector: rule.selectorText.replace(/\[data-v-[\w-]+\]/gi, ''),
+                media: media.join('|')
+              })
+          } catch {}
+        } else if (rule.media && matchMedia(rule.conditionText).matches) {
+          visit(rule.cssRules, path, [...media, rule.conditionText])
+        }
+      }
+    }
+    for (const sheet of el.ownerDocument.styleSheets) {
+      if (sheet.disabled || sheet.ownerNode === previewSheet) continue
+      if (sheet.media.mediaText && !matchMedia(sheet.media.mediaText).matches) continue
+      try {
+        visit(
+          sheet.cssRules,
+          sheet.ownerNode?.getAttribute('data-vite-dev-id') || sheet.href || '',
+          []
+        )
+      } catch {}
+    }
+    return matches
+  }
+
   function revertDomPreview() {
+    clearPreview()
     const target = rebindSelectedElIfReplaced()
     if (!target) return
-    if (baselineInlineStyle) target.setAttribute('style', baselineInlineStyle)
-    else target.removeAttribute('style')
     if (baselineText !== null && stagedText !== undefined) {
       target.textContent = baselineText
     }
@@ -892,6 +946,7 @@
         void commitPatch({ auto: true })
       }
     }
+    clearPreview()
     panelEl.classList.remove('open')
     selectedEl = null
     selectedHint = null
@@ -910,6 +965,9 @@
       clearTimeout(clearInlineTimer)
       clearInlineTimer = null
     }
+    const owner = initialOriginDesc
+    await writes
+    if (owner !== initialOriginDesc) return
     const hadStaged = stagedTweaks.size > 0 || stagedText !== undefined
     const resetElement = {
       ...(initialOriginDesc || baselineDesc || describe(target)),
@@ -953,6 +1011,11 @@
         })
         const data = await res.json().catch(() => ({}))
         renderHmrToggleState(false)
+        if (owner !== initialOriginDesc) return
+        if (data.conflicts?.length) {
+          showStatus(tr('源码已变化，无法安全重置', 'Source changed. Reset canceled.'), true)
+          return
+        }
         if (res.ok && data.reset) {
           appliedTweaks.clear()
           appliedText = undefined
@@ -960,21 +1023,17 @@
           lastSyncedPath = ''
           setTimeout(() => {
             const cur = rebindSelectedElIfReplaced()
-            if (cur) {
-              if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
-              else cur.removeAttribute('style')
+            if (
+              cur &&
+              owner === initialOriginDesc &&
+              !stagedTweaks.size &&
+              stagedText === undefined
+            ) {
               renderInspector(cur, false)
               showStatus(tr('✓ 已重置参数并热更回写', '✓ Parameters reset via HMR'))
               broadcastSelection()
             }
           }, 260)
-          setTimeout(() => {
-            if (stagedTweaks.size > 0 || isScrubbing || !selectedEl) return
-            const cur2 = rebindSelectedElIfReplaced()
-            if (cur2) {
-              renderInspector(cur2, true)
-            }
-          }, 520)
           return
         }
       } catch {
@@ -1162,7 +1221,7 @@
     if (demoMode) {
       if (typeof cfg.onDemoApply === 'function' && baselineDesc) {
         const res = cfg.onDemoApply({
-          element: baselineDesc,
+          element: { ...baselineDesc, cssRules: matchingRules(selectedEl) },
           tweaks: [...stagedTweaks.values()],
           nextText: stagedText
         })
@@ -1197,7 +1256,7 @@
     if (!clean) return
     const ctrl = ALL_CONTROLS.find((c) => c.prop === prop)
     const before = ctrl ? baselineDesc.styles[ctrl.key] || '' : ''
-    target.style.setProperty(prop, clean, 'important')
+    previewStyle(target).setProperty(prop, clean, 'important')
     stagedTweaks.set(prop, { prop, before, after: clean })
     if (syncInput && inputRefs.has(prop)) {
       inputRefs.get(prop).value = ctrl?.color ? formatColorDisplay(clean) : clean
@@ -1227,12 +1286,23 @@
     }
   }
 
-  async function commitPatch({ auto = false, snapshot = null } = {}) {
+  // Queue writes so an older response cannot consume a newer draft.
+  const savedText = new WeakMap()
+  let writes = Promise.resolve()
+  function commitPatch(options = {}) {
+    const owner = initialOriginDesc
     if (autoCommitTimer) {
       clearTimeout(autoCommitTimer)
       autoCommitTimer = null
     }
-    const targetDesc = snapshot ? snapshot.element : baselineDesc
+    writes = writes.then(() => sendPatch(options, owner))
+    return writes
+  }
+  async function sendPatch({ auto = false, snapshot = null }, owner) {
+    if (!snapshot && owner !== initialOriginDesc) return
+    const targetDesc = snapshot
+      ? { ...snapshot.element, text: savedText.get(owner) ?? owner.text }
+      : baselineDesc
     const tweaksList = snapshot ? snapshot.tweaks : [...stagedTweaks.values()]
     const textNext = snapshot ? snapshot.nextText : stagedText
 
@@ -1274,73 +1344,88 @@
         headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
         body: JSON.stringify({
           clientId,
-          element: targetDesc,
+          element:
+            !snapshot && selectedEl && tweaksList.length
+              ? { ...targetDesc, cssRules: matchingRules(selectedEl) }
+              : targetDesc,
           tweaks: tweaksList,
           ...(textNext !== undefined ? { nextText: textNext } : {})
         })
       })
       const data = await res.json().catch(() => ({}))
       renderHmrToggleState(false)
+      if (res.ok && data.ok && textNext !== undefined) savedText.set(owner, textNext.trim())
+      if (snapshot || owner !== initialOriginDesc) return
 
       if (!res.ok || !data.ok) {
-        if (!snapshot) {
-          showStatus(
-            data.error ||
-              tr('未匹配到可直写的静态样式规则', 'Could not locate unique static style target'),
-            true
-          )
-        }
+        showStatus(
+          data.error ||
+            tr('未匹配到可直写的静态样式规则', 'Could not locate unique static style target'),
+          true
+        )
         return
       }
 
       const writtenPaths =
         Array.isArray(data.paths) && data.paths.length ? data.paths : [data.path].filter(Boolean)
       lastSyncedPath = writtenPaths.join(', ')
-      if (!snapshot) {
-        if (Array.isArray(data.opIds) && data.opIds.length) {
-          appliedOpIds.push(...data.opIds)
-        }
-        for (const t of tweaksList) {
-          const prev = appliedTweaks.get(t.prop)
-          appliedTweaks.set(t.prop, {
-            prop: t.prop,
-            before: prev ? prev.before : t.before,
-            after: t.after
-          })
-        }
-        if (textNext !== undefined) appliedText = textNext
-        stagedTweaks.clear()
-        stagedText = undefined
-        broadcastSelection('synced')
-
-        const shortPath = writtenPaths
-          .map((p) => String(p).split('/').slice(-2).join('/'))
-          .join(', ')
-        showStatus(
-          auto
-            ? tr(`✓ 已实时同步 · ${shortPath}`, `✓ Live synced · ${shortPath}`)
-            : tr(
-                `✓ 已按最小 Diff 写回 ${lastSyncedPath}`,
-                `✓ Minimal diff written to ${lastSyncedPath}`
-              )
-        )
-
-        // Wait briefly for Vite CSS/React HMR to apply before clearing temporary inline preview!
-        if (clearInlineTimer) clearTimeout(clearInlineTimer)
-        clearInlineTimer = setTimeout(() => {
-          clearInlineTimer = null
-          if (stagedTweaks.size > 0 || isScrubbing) return
-          const cur = rebindSelectedElIfReplaced()
-          if (!cur) return
-          if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
-          else cur.removeAttribute('style')
-          baselineDesc = describe(cur)
-          paintSelection(cur, true)
-        }, 340)
+      if (Array.isArray(data.opIds) && data.opIds.length) {
+        appliedOpIds.push(...data.opIds)
       }
+      for (const t of tweaksList) {
+        const prev = appliedTweaks.get(t.prop)
+        appliedTweaks.set(t.prop, {
+          prop: t.prop,
+          before: prev ? prev.before : t.before,
+          after: t.after
+        })
+      }
+      for (const t of tweaksList) {
+        const pending = stagedTweaks.get(t.prop)
+        if (pending === t) stagedTweaks.delete(t.prop)
+        else if (pending) pending.before = t.after
+      }
+      if (textNext !== undefined) {
+        appliedText = textNext
+        baselineText = textNext
+        baselineDesc.text = textNext.trim()
+        if (stagedText === textNext) stagedText = undefined
+      }
+      if (stagedTweaks.size || stagedText !== undefined) {
+        broadcastSelection()
+        return
+      }
+      broadcastSelection('synced')
+
+      const shortPath = writtenPaths.map((p) => String(p).split('/').slice(-2).join('/')).join(', ')
+      showStatus(
+        auto
+          ? tr(`✓ 已实时同步 · ${shortPath}`, `✓ Live synced · ${shortPath}`)
+          : tr(
+              `✓ 已按最小 Diff 写回 ${lastSyncedPath}`,
+              `✓ Minimal diff written to ${lastSyncedPath}`
+            )
+      )
+
+      if (clearInlineTimer) clearTimeout(clearInlineTimer)
+      clearInlineTimer = setTimeout(() => {
+        clearInlineTimer = null
+        if (
+          owner !== initialOriginDesc ||
+          stagedTweaks.size ||
+          stagedText !== undefined ||
+          isScrubbing
+        )
+          return
+        clearPreview()
+        const cur = rebindSelectedElIfReplaced()
+        if (!cur) return
+        baselineDesc = describe(cur)
+        paintSelection(cur, true)
+      }, 340)
     } catch (err) {
       renderHmrToggleState(false)
-      if (!snapshot) {
+      if (!snapshot && owner === initialOriginDesc) {
         showStatus(err instanceof Error ? err.message : 'Write failed', true)
       }
     }
@@ -1585,7 +1670,12 @@
   }
 
   function selectElement(el) {
-    if (!el || isOverlayEl(el)) return
+    if (
+      !el ||
+      isOverlayEl(el) ||
+      (el === selectedEl && !demoMode && (stagedTweaks.size || stagedText !== undefined))
+    )
+      return
     // Flush any unsaved Auto-HMR edits on the previous element instead of discarding them!
     if (selectedEl && selectedEl !== el && (stagedTweaks.size > 0 || stagedText !== undefined)) {
       if (autoHmr && demoMode) {
@@ -1593,7 +1683,7 @@
         stagedText = undefined
       } else if (autoHmr && !demoMode && baselineDesc) {
         const snap = {
-          element: baselineDesc,
+          element: { ...baselineDesc, cssRules: matchingRules(selectedEl) },
           tweaks: [...stagedTweaks.values()],
           nextText: stagedText
         }
@@ -1608,6 +1698,7 @@
       clearTimeout(clearInlineTimer)
       clearInlineTimer = null
     }
+    clearPreview()
     selectedEl = el
     const stamped = el.closest?.('[data-uitune-src]')
     selectedHint = {
@@ -1634,8 +1725,7 @@
       setTimeout(() => {
         const cur = rebindSelectedElIfReplaced()
         if (cur && stagedTweaks.size === 0 && stagedText === undefined) {
-          if (baselineInlineStyle) cur.setAttribute('style', baselineInlineStyle)
-          else cur.removeAttribute('style')
+          clearPreview()
           renderInspector(cur, false)
           showStatus(tr('✓ 已同步远端重置', '✓ Synced remote reset'))
         }
@@ -1736,6 +1826,7 @@
     if (e.key === 'Escape') {
       if (mode === 'pick') setPickMode(false)
       else if (panelEl.classList.contains('open')) {
+        clearPreview()
         panelEl.classList.remove('open')
         selectedEl = null
         selectedHint = null

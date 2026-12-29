@@ -532,24 +532,19 @@ async function loadSourcesForElement(element) {
   let authoritativeSource = false
   const normCandidate = normalizeSourceRelCandidate(element?.sourceFile)
 
+  const stamped = element?.sourceLine && element?.sourceExact !== false
   if (normCandidate) {
     const direct = await addFile(normCandidate)
     if (direct) {
       preferredPath = direct.path
       authoritativeSource = true
-    } else {
+    } else if (!stamped) {
       const uiList = await scanFiles(root, [], uiSourceExt, 4000)
-      let best = ''
-      for (const s of uiList) {
-        if (
-          normCandidate === s.path ||
-          normCandidate.endsWith('/' + s.path) ||
-          s.path.endsWith('/' + normCandidate)
-        ) {
-          if (!best || s.path.length > best.length) best = s.path
-        }
-      }
-      if (best) {
+      const matches = uiList.filter(
+        (s) => normCandidate.endsWith('/' + s.path) || s.path.endsWith('/' + normCandidate)
+      )
+      if (matches.length === 1) {
+        const best = matches[0].path
         const loaded = await addFile(best)
         if (loaded) {
           preferredPath = loaded.path
@@ -559,13 +554,7 @@ async function loadSourcesForElement(element) {
     }
   }
 
-  // Always load project `.css` stylesheets (only `.css` files — never starved by `.ts` files!)
-  const cssList = await scanFiles(root, [], /\.css$/i, 800)
-  for (const item of cssList) {
-    await addFile(item.path)
-  }
-
-  if (!preferredPath) {
+  if (!preferredPath && !(stamped && normCandidate)) {
     const uiList = await scanFiles(root, [], /\.(vue|html?|[cm]?[jt]sx|svelte|astro)$/i, 1500)
     if (element?.component) {
       const re = new RegExp(`(^|/)${escapeRe(element.component)}\\.(tsx|jsx|vue|svelte)$`, 'i')
@@ -583,7 +572,16 @@ async function loadSourcesForElement(element) {
   }
 
   return {
-    sources: [...byPath.values()],
+    byPath,
+    async loadCss(hints) {
+      if (hints && hints.every((h) => h.path)) {
+        for (const path of new Set(hints.map((h) => h.path))) {
+          if (/\.css$/i.test(path)) await addFile(path)
+        }
+      } else {
+        for (const item of await scanFiles(root, [], /\.css$/i, 800)) await addFile(item.path)
+      }
+    },
     preferredPath,
     authoritativeSource
   }
@@ -706,6 +704,7 @@ function parseOpeningTagsInRange(src, tag, rangeStart = 0, rangeEnd = src.length
     let depth = 0
     let quote = ''
     let tagEnd = -1
+    const stylePositions = []
     for (let k = insertPos; k < Math.min(src.length, tagStart + 1600); k++) {
       const ch = src[k]
       if (quote) {
@@ -713,6 +712,13 @@ function parseOpeningTagsInRange(src, tag, rangeStart = 0, rangeEnd = src.length
         else if (ch === quote) quote = ''
       } else if (ch === '"' || ch === "'" || ch === '`') {
         quote = ch
+      } else if (
+        !depth &&
+        ch === 's' &&
+        /\s/.test(src[k - 1]) &&
+        /^style\s*=/.test(src.slice(k, k + 32))
+      ) {
+        stylePositions.push(k)
       } else if (ch === '{') {
         depth++
       } else if (ch === '}') {
@@ -733,7 +739,8 @@ function parseOpeningTagsInRange(src, tag, rangeStart = 0, rangeEnd = src.length
     const staticClassMatch = /\b(?:className|class)\s*=\s*(["'])([^"']*)\1/.exec(attrSlice)
     const staticClass = staticClassMatch ? staticClassMatch[2].trim().replace(/\s+/g, ' ') : null
     const hasAnyClassAttr = /\b(?:className|class)\s*=/.test(attrSlice)
-    const hasStyleAttr = /\bstyle\s*=/.test(attrSlice)
+    const boundStyle = /\s(?:v-bind:|:)style\s*=/.test(attrSlice)
+    const hasStyleAttr = boundStyle || stylePositions.length > 0
 
     let innerText = null
     let textStart = -1
@@ -742,7 +749,12 @@ function parseOpeningTagsInRange(src, tag, rangeStart = 0, rangeEnd = src.length
       const closeRe = new RegExp(`^([^<{]*)<\\/${escapeRe(tag)}\\s*>`, 'i')
       const cm = closeRe.exec(src.slice(tagEnd + 1))
       if (cm) {
-        innerText = cm[1].trim()
+        innerText = cm[1]
+          .trim()
+          .replace(
+            /&(amp|lt|gt|#123|#125);/g,
+            (_, key) => ({ amp: '&', lt: '<', gt: '>', '#123': '{', '#125': '}' })[key]
+          )
         const leadWs = /^\s*/.exec(cm[1])?.[0]?.length || 0
         const trailWs = /\s*$/.exec(cm[1])?.[0]?.length || 0
         textStart = tagEnd + 1 + leadWs
@@ -761,6 +773,7 @@ function parseOpeningTagsInRange(src, tag, rangeStart = 0, rangeEnd = src.length
       staticClass,
       hasAnyClassAttr,
       hasStyleAttr,
+      stylePos: !boundStyle && stylePositions.length === 1 ? stylePositions[0] : -1,
       innerText,
       textStart,
       textEnd
@@ -786,9 +799,9 @@ function selectUniqueTagOnLine(tagsOnLine, exactCol, exactAnchor, element) {
   if (exactCol > 0 && exactAnchor) {
     const exact = pool.filter((t) => t.col === exactCol)
     if (exact.length === 1) return { tag: exact[0], ambiguous: false }
-    const near = pool.filter((t) => Math.abs(t.col - exactCol) <= 2)
-    if (near.length === 1) return { tag: near[0], ambiguous: false }
+    return { tag: null, ambiguous: true }
   }
+  if (pool.length === 1) return { tag: pool[0], ambiguous: false }
 
   const wantedId = String(element?.id || '').trim()
   if (wantedId) {
@@ -825,12 +838,100 @@ function selectUniqueTagOnLine(tagsOnLine, exactCol, exactAnchor, element) {
   return { tag: null, ambiguous: false }
 }
 
+// Accept only a complete object of literal properties. A comma inside a call,
+// spread or computed key is never a safe boundary for a string replacement.
+function patchObject(body, tweaks) {
+  const field =
+    /\s*([A-Za-z_$][\w$]*)\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|-?(?:\d+(?:\.\d*)?|\.\d+))\s*(,|$)/y
+  const keys = new Set()
+  const edits = []
+  while (body.slice(field.lastIndex).trim()) {
+    const m = field.exec(body)
+    if (!m || keys.has(m[1])) return null
+    keys.add(m[1])
+    const t = tweaks.find((t) => camelCssProp(t.prop) === m[1])
+    if (t) edits.push([m.index + m[0].indexOf(m[2], m[0].indexOf(':')), m[2].length, t])
+  }
+  const value = (t) => JSON.stringify(rgbToHexIfPossible(t.after, t.prop))
+  for (const [at, len, t] of edits.reverse())
+    body = body.slice(0, at) + value(t) + body.slice(at + len)
+  for (const t of tweaks) {
+    const key = camelCssProp(t.prop)
+    if (!/^[a-zA-Z_$][\w$]*$/.test(key)) return null
+    if (keys.has(key)) continue
+    keys.add(key)
+    body = body.trimEnd()
+    body += (body && !body.endsWith(',') ? ', ' : ' ') + key + ': ' + value(t) + ' '
+  }
+  return body
+}
+
+function declaration(prop) {
+  return new RegExp(
+    '(^|;)\\s*' + escapeRe(prop) + '\\s*:\\s*([^;]*?)(\\s*(?:!\\s*important\\s*)?)(?=;|$)',
+    'gi'
+  )
+}
+function patchDeclarations(body, tweaks) {
+  // Do not treat a semicolon inside a string or comment as a declaration boundary.
+  if (/\/\*|"(?:\\.|[^"\\])*;|'(?:\\.|[^'\\])*;/.test(body)) return null
+  for (const t of tweaks) {
+    const value = rgbToHexIfPossible(t.after, t.prop)
+    const hits = [...body.matchAll(declaration(t.prop))]
+    if (hits.length > 1) return null
+    if (hits.length) {
+      const m = hits[0]
+      const at = m.index + m[0].length - m[2].length - m[3].length
+      body = body.slice(0, at) + value + body.slice(at + m[2].length)
+    } else {
+      const indent = body.includes('\n') ? '\n  ' : ' '
+      body = body.trimEnd()
+      body +=
+        (body && !body.endsWith(';') ? ';' : '') +
+        (body ? indent : '') +
+        t.prop +
+        ': ' +
+        value +
+        '; '
+    }
+  }
+  return body
+}
+
 async function applyQuickPatch(element, tweaks, nextText) {
-  const { sources, preferredPath, authoritativeSource } = await loadSourcesForElement(element)
+  const { byPath, loadCss, preferredPath, authoritativeSource } =
+    await loadSourcesForElement(element)
   const exactLine = Number(element?.sourceLine) || 0
   const exactCol = Number(element?.sourceCol) || 0
   const exactAnchor = element?.sourceExact !== false
 
+  const source = byPath.get(preferredPath)
+  const selectors = collectElementSelectors(element)
+  const hints = Array.isArray(element?.cssRules)
+    ? element.cssRules.map((h) => ({ ...h, path: normalizeSourceRelCandidate(h.path) }))
+    : null
+  let locked = null
+  // Resolve identity before filtering on style/class presence. Never fall through to a sibling.
+  if (exactAnchor && exactLine && element?.sourceFile && !authoritativeSource)
+    return { ok: false, code: 'UNMATCHED_TARGET', error: 'Source file not found.' }
+  if (source && element?.tag && exactLine) {
+    const tags = parseOpeningTagsInRange(source.text, element.tag.toLowerCase())
+    const pool = exactAnchor ? tags.filter((t) => t.line === exactLine) : tags
+    locked = selectUniqueTagOnLine(pool, exactCol, exactAnchor, element).tag
+    if (
+      !locked ||
+      (locked.staticId && element.id && locked.staticId !== element.id) ||
+      (locked.innerText && element.text && locked.innerText !== element.text.trim())
+    )
+      return {
+        ok: false,
+        code: 'AMBIGUOUS_TARGET',
+        error: 'Source location changed or ambiguous. Reselect the element.'
+      }
+  }
+  const owns = (file, t) => !locked || (file === source && t.tagStart === locked.tagStart)
+  if (tweaks?.length && selectors.length && !locked?.hasStyleAttr) await loadCss(hints)
+  const sources = [...byPath.values()]
   const pkgTw = await detectPkgTailwind()
   const usesTailwind =
     pkgTw.hasTw ||
@@ -877,7 +978,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
     for (const file of templateFiles) {
       const tags = parseOpeningTagsInRange(file.text, safeTag)
       for (const t of tags) {
-        if (t.innerText !== wantedText || t.textStart < 0) continue
+        if (!owns(file, t) || t.innerText !== wantedText || t.textStart < 0) continue
         if (wantedId && t.staticId && t.staticId !== wantedId) continue
         let score = 20
         if (file.path === preferredPath) score += 30
@@ -920,7 +1021,12 @@ async function applyQuickPatch(element, tweaks, nextText) {
       }
     }
     const best = matches[0]
-    const safe = nextText.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    const safe = nextText
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('{', '&#123;')
+      .replaceAll('}', '&#125;')
     best.file.text = best.file.text.slice(0, best.start) + safe + best.file.text.slice(best.end)
     diffPreview = { before: wantedText, after: safe }
     fileJournalMeta.set(best.file.path, { file: best.file, selector: '' })
@@ -928,6 +1034,13 @@ async function applyQuickPatch(element, tweaks, nextText) {
 
   // 2) Style tweaks
   if (Array.isArray(tweaks) && tweaks.length > 0) {
+    if (
+      tweaks.some(
+        (t) =>
+          !/^[-a-z]+$/.test(t.prop) || typeof t.after !== 'string' || /[;{}<>"'\r\n]/.test(t.after)
+      )
+    )
+      return { ok: false, error: 'Unsupported style literal.' }
     let patchedStyles = false
     const rawClass = String(element?.className || '')
       .trim()
@@ -941,7 +1054,6 @@ async function applyQuickPatch(element, tweaks, nextText) {
       ...sources.filter((s) => s.path === preferredPath && /\.(vue|css)$/i.test(s.path)),
       ...sources.filter((s) => s.path !== preferredPath && /\.css$/i.test(s.path))
     ]
-    const selectors = collectElementSelectors(element)
 
     const cssDeclaresProp = (prop) => {
       const propRe = new RegExp(`(^|[;\\s])${escapeRe(prop)}\\s*:`, 'i')
@@ -959,91 +1071,109 @@ async function applyQuickPatch(element, tweaks, nextText) {
       return false
     }
 
-    const braceDepthAt = (src, idx) => {
-      let depth = 0
-      let i = 0
-      while (i < idx) {
-        if (src[i] === '/' && src[i + 1] === '*') {
-          const end = src.indexOf('*/', i + 2)
-          i = end < 0 ? idx : end + 2
-          continue
-        }
-        if (src[i] === '{') depth++
-        else if (src[i] === '}' && depth > 0) depth--
-        i++
-      }
-      return depth
-    }
-
     const tryPatchCssRule = () => {
-      for (const sel of selectors) {
-        const ruleRe = new RegExp(
-          `(^|[}\\n>]\\s*)((?:[^{};@/*\\n]+\\s)?${escapeRe(sel)})\\s*\\{([^}]*)\\}`,
-          'gm'
-        )
-        const allHits = []
-        for (const file of styleHolders) {
-          for (const m of file.text.matchAll(ruleRe)) {
-            const fullStart = m.index + m[1].length
-            allHits.push({ file, match: m, depth: braceDepthAt(file.text, fullStart) })
-          }
-        }
-        const topLevelHits = allHits.filter((h) => h.depth === 0)
-        const exactTopHits = topLevelHits.filter((h) => h.match[2].trim() === sel)
-        const hits =
-          allHits.length === 1
-            ? allHits
-            : topLevelHits.length === 1
-              ? topLevelHits
-              : exactTopHits.length === 1
-                ? exactTopHits
-                : []
-        if (hits.length === 1) {
-          const { file, match } = hits[0]
-          let body = match[3]
-          const oldBody = body
-          for (const tw of tweaks) {
-            const cleanAfter = rgbToHexIfPossible(tw.after, tw.prop)
-            const propRe = new RegExp(`(^|[;\\s])(${escapeRe(tw.prop)}\\s*:\\s*)([^;\\n}]+)`, 'i')
-            if (propRe.test(body)) {
-              body = body.replace(propRe, `$1$2${cleanAfter}`)
-            } else {
-              const indent = body.includes('\n') ? '\n  ' : ' '
-              body =
-                body.trimEnd() +
-                `${body.trim().endsWith(';') || !body.trim() ? '' : ';'}${indent}${tw.prop}: ${cleanAfter}; `
+      if (locked?.hasStyleAttr) return
+      const hits = []
+      const compact = (s) => s.replace(/\s+/g, '')
+      for (const file of styleHolders) {
+        const styles = file.path.endsWith('.vue')
+          ? [...file.text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => [
+              m[1],
+              m.index + m[0].indexOf('>') + 1
+            ])
+          : [[file.text, 0]]
+        for (const [css, offset] of styles) {
+          const mask = css.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (m) =>
+            ' '.repeat(m.length)
+          )
+          const stack = []
+          let start = 0
+          for (const token of mask.matchAll(/[{};]/g)) {
+            const i = token.index
+            if (token[0] === '{') {
+              const header = mask.slice(start, i)
+              const sel = header.trim()
+              if (stack.length) stack.at(-1).nested = true
+              stack.push({
+                sel,
+                at: offset + start + header.length - header.trimStart().length,
+                bodyStart: offset + i + 1
+              })
+            } else if (token[0] === '}' && stack.length) {
+              const { sel, at, bodyStart, nested } = stack.pop()
+              // A matched global/reset rule must not become the selected element's owner.
+              const targeted =
+                selectors.some(
+                  (s) => sel === s || (sel.endsWith(s) && /[\s>+~]/.test(sel.at(-s.length - 1)))
+                ) && !sel.includes(',')
+              if (targeted && !nested && stack.every((p) => /^@media\b/i.test(p.sel))) {
+                const media = stack.map((p) => compact(p.sel.slice(6))).join('|')
+                const matches = hints
+                  ? hints.some(
+                      (h) =>
+                        (!h.path || h.path === file.path) &&
+                        h.selector === sel &&
+                        compact(h.media || '') === media
+                    )
+                  : selectors.includes(sel)
+                if (matches) {
+                  const body = file.text.slice(bodyStart, offset + i)
+                  const score = tweaks.reduce((sum, t) => {
+                    const m = declaration(t.prop).exec(body)
+                    if (!m) return sum
+                    return sum + (m[2].trim() === t.before ? 2 : 1) + (m[3].includes('!') ? 4 : 0)
+                  }, 0)
+                  hits.push({ file, sel, at, bodyStart, body, score, media })
+                }
+              }
             }
+            start = i + 1
           }
-          const fullStart = match.index + match[1].length
-          const fullEnd = match.index + match[0].length
-          const cssBeforeRule = `${match[2]} {${oldBody}}`
-          const cssAfterRule = `${match[2]} {${body}}`
-          const cssRuleStartLine = lineOfOffset(file.orig, fullStart)
-          file.text = file.text.slice(0, fullStart) + cssAfterRule + file.text.slice(fullEnd)
-          fileJournalMeta.set(file.path, {
-            file,
-            selector: sel,
-            cssBeforeRule,
-            cssAfterRule,
-            cssRuleStartLine
-          })
-          patchedStyles = true
-          diffPreview = {
-            before: `${match[2]} {${oldBody.trim()}}`,
-            after: `${match[2]} {${body.trim()}}`
-          }
-          return true
         }
       }
-      return false
+      if (!hits.length) return
+      hits.sort((a, b) => b.score - a.score)
+      const { file, sel, at, bodyStart, body, score, media } = hits[0]
+      const next = patchDeclarations(body, tweaks)
+      if (
+        hits[1]?.score === score ||
+        (!hints &&
+          (media || hits.some((h) => h.media)) &&
+          !tweaks.some((t) => declaration(t.prop).exec(body)?.[2].trim() === t.before)) ||
+        next === null
+      ) {
+        ambiguousReason = 'Multiple or unsupported CSS declarations. Select a unique static rule.'
+        return
+      }
+      const end = bodyStart + body.length + 1
+      const before = file.text.slice(at, end)
+      const after = file.text.slice(at, bodyStart) + next + '}'
+      file.text = file.text.slice(0, at) + after + file.text.slice(end)
+      // A combined text + style patch in a single SFC needs one complete undo slice.
+      if (!fileJournalMeta.has(file.path))
+        fileJournalMeta.set(file.path, {
+          file,
+          selector: sel,
+          cssBeforeRule: before,
+          cssAfterRule: after,
+          cssRuleStartLine: lineOfOffset(file.orig, at)
+        })
+      patchedStyles = true
+      diffPreview = { before, after }
     }
 
-    if ((!hasTailwindUtility && selectors.length) || (!usesTailwind && selectors.length)) {
+    if (selectors.length && !(hasTailwindUtility && usesTailwind)) {
       tryPatchCssRule()
     }
 
     // 2a) Tailwind CSS (existing className/class/cn()/template-literal, OR adding className to a uniquely identified tag!)
-    if (!patchedStyles && usesTailwind && element?.tag) {
+    if (
+      !patchedStyles &&
+      !ambiguousReason &&
+      !locked?.hasStyleAttr &&
+      usesTailwind &&
+      element?.tag
+    ) {
       const safeTag = String(element.tag).toLowerCase()
       const wanted = rawClass ? rawClass.split(' ') : []
       const runtimeSet = new Set(wanted)
@@ -1060,7 +1190,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
           const parsedTags = parseOpeningTagsInRange(file.text, safeTag)
           const scoreAttrMatch = (from, base) => {
             const enc = findEnclosingOpeningTag(parsedTags, from)
-            if (!enc) return -1
+            if (!enc || !owns(file, enc)) return -1
             if (wantedId && enc.staticId && enc.staticId !== wantedId) return -1
             let s = base
             if (file.path === preferredPath) s += 25
@@ -1141,7 +1271,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
         const file = templateFiles.find((f) => f.path === preferredPath)
         if (file) {
           const allTags = parseOpeningTagsInRange(file.text, safeTag)
-          const onLine = allTags.filter((t) => t.line === exactLine && !t.hasAnyClassAttr)
+          const onLine = allTags.filter((t) => owns(file, t) && !t.hasAnyClassAttr)
           const picked = selectUniqueTagOnLine(onLine, exactCol, exactAnchor, element)
           if (picked.ambiguous) {
             ambiguousReason =
@@ -1207,96 +1337,37 @@ async function applyQuickPatch(element, tweaks, nextText) {
     }
 
     // 2b) Vue <style scoped> or unique CSS rule in .css / .vue files
-    if (!patchedStyles && !ambiguousReason) {
+    if (!patchedStyles && !ambiguousReason && hasTailwindUtility && usesTailwind) {
       tryPatchCssRule()
     }
 
-    // 2c) JSX `style={{ ... }}` inline style fallback
-    if (!patchedStyles && !ambiguousReason && element?.tag) {
-      const safeTag = String(element.tag).toLowerCase()
-      const wantedId = String(element?.id || '').trim()
-      const jsxFiles = templateFiles.filter((f) => /\.[cm]?[jt]sx$/i.test(f.path))
-      const styleRe = /\bstyle\s*=\s*\{\{([\s\S]*?)\}\}/g
-      const hits = []
-      for (const file of jsxFiles) {
-        const parsedTags = parseOpeningTagsInRange(file.text, safeTag)
-        for (const m of file.text.matchAll(styleRe)) {
-          const enc = findEnclosingOpeningTag(parsedTags, m.index)
-          if (!enc) continue
-          if (wantedId && enc.staticId && enc.staticId !== wantedId) continue
-          let score = 20
-          if (file.path === preferredPath) score += 25
-          if (exactLine > 0 && Math.abs(enc.line - exactLine) <= 4) score += 50
-          if (
-            exactCol > 0 &&
-            exactAnchor &&
-            enc.line === exactLine &&
-            Math.abs(enc.col - exactCol) <= 2
-          ) {
-            score += 120
-          }
-          if (wantedId && enc.staticId === wantedId) score += 80
-          if (element.text && enc.innerText === element.text.trim()) score += 25
-          hits.push({ file, match: m, score })
-        }
-      }
-      hits.sort((a, b) => b.score - a.score)
-      if (hits.length > 1 && hits[0].score === hits[1].score) {
-        ambiguousReason = 'Multiple JSX inline style targets match — refused to guess.'
-      } else if (hits.length === 1 || (hits.length > 1 && hits[0].score > hits[1].score)) {
-        const { file, match } = hits[0]
-        let inner = match[1]
-        for (const tw of tweaks) {
-          const camel = camelCssProp(tw.prop)
-          const cleanAfter = rgbToHexIfPossible(tw.after, tw.prop)
-          const propRe = new RegExp(`(\\b${escapeRe(camel)}\\s*:\\s*)(?:"[^"]*"|'[^']*'|[^,}]+)`)
-          if (propRe.test(inner)) {
-            inner = inner.replace(propRe, `$1${JSON.stringify(cleanAfter)}`)
-          } else {
-            inner =
-              inner.trimEnd() +
-              `${inner.trim() ? ', ' : ' '}${camel}: ${JSON.stringify(cleanAfter)} `
-          }
-        }
-        const replacement = `style={{${inner}}}`
-        file.text =
-          file.text.slice(0, match.index) +
-          replacement +
-          file.text.slice(match.index + match[0].length)
-        fileJournalMeta.set(file.path, { file, selector: '' })
-        patchedStyles = true
-        diffPreview = { before: match[0], after: replacement }
-      }
-    }
-
-    // 2d) Uniquely identified JSX / HTML `style` injection fallback when `sourceFile:sourceLine[:sourceCol]` is known
-    if (!patchedStyles && !ambiguousReason && preferredPath && exactLine > 0 && element?.tag) {
-      const safeTag = String(element.tag).toLowerCase()
-      const file = templateFiles.find((f) => f.path === preferredPath)
-      if (file) {
-        const allTags = parseOpeningTagsInRange(file.text, safeTag)
-        const onLine = allTags.filter((t) => t.line === exactLine && !t.hasStyleAttr)
-        const picked = selectUniqueTagOnLine(onLine, exactCol, exactAnchor, element)
-        if (picked.ambiguous) {
-          ambiguousReason =
-            'Multiple elements on the same line match — refused to auto-inject inline style.'
-        } else if (picked.tag) {
-          const isJsx = /\.[cm]?[jt]sx$/i.test(file.path)
-          const added = isJsx
-            ? ` style={{ ${tweaks
-                .map(
-                  (tw) =>
-                    `${camelCssProp(tw.prop)}: ${JSON.stringify(rgbToHexIfPossible(tw.after, tw.prop))}`
-                )
-                .join(', ')} }}`
-            : ` style="${tweaks
-                .map((tw) => `${tw.prop}: ${rgbToHexIfPossible(tw.after, tw.prop)}`)
-                .join('; ')}"`
-          file.text =
-            file.text.slice(0, picked.tag.insertPos) + added + file.text.slice(picked.tag.insertPos)
-          fileJournalMeta.set(file.path, { file, selector: '' })
+    // Inline fallback is confined to the same opening tag as text and utility edits.
+    if (!patchedStyles && !ambiguousReason && locked) {
+      const { insertPos, tagEnd, stylePos } = locked
+      const attrs = source.text.slice(insertPos, tagEnd)
+      const jsx = /\.[cm]?[jt]sx$/i.test(source.path)
+      const match =
+        stylePos < 0
+          ? null
+          : (jsx ? /^style\s*=\s*\{\s*\{([\s\S]*?)\}\s*\}/ : /^style\s*=\s*(["'])(.*?)\1/s).exec(
+              source.text.slice(stylePos, tagEnd)
+            )
+      if ((!locked.hasStyleAttr || match) && !/\{\s*\.\.\./.test(attrs)) {
+        const before = match?.[0] || ''
+        const start = match ? stylePos : insertPos
+        const body = jsx
+          ? patchObject(match?.[1] || '', tweaks)
+          : patchDeclarations(match?.[2] || '', tweaks)
+        if (body !== null) {
+          const quote = match?.[1] || '"'
+          const after =
+            (match ? '' : ' ') +
+            (jsx ? 'style={{' + body + '}}' : 'style=' + quote + body.trimEnd() + quote)
+          source.text =
+            source.text.slice(0, start) + after + source.text.slice(start + before.length)
+          fileJournalMeta.set(source.path, { file: source, selector: '' })
           patchedStyles = true
-          diffPreview = { before: `<${element.tag}>`, after: `<${element.tag}${added}>` }
+          diffPreview = { before, after }
         }
       }
     }
@@ -1457,7 +1528,10 @@ async function resetElementPatches(element, explicitOpIds) {
   for (const entry of toUndo) {
     if (!fileTexts.has(entry.full)) {
       const disk = await readFile(entry.full, 'utf8').catch(() => null)
-      if (disk === null) continue
+      if (disk === null) {
+        conflicts.push(entry.path)
+        continue
+      }
       fileTexts.set(entry.full, disk)
     }
     const curText = fileTexts.get(entry.full)
@@ -1473,6 +1547,7 @@ async function resetElementPatches(element, explicitOpIds) {
     }
   }
 
+  if (conflicts.length) return { ok: false, reset: false, conflicts, undoneCount: 0, paths: [] }
   for (const [full, nextText] of modifiedFiles.entries()) {
     await writeFileAtomic(full, nextText)
   }

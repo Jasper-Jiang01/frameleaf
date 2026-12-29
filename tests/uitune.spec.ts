@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { createServer } from 'node:http'
+import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -430,7 +431,7 @@ test('Architecture Review Regressions (P0-1..P0-4, P1-1, 1250-file O(1) fast-pat
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     res.end(
       '<!doctype html><html><head><style>.ext-cta{border-radius:4px}.race-btn{padding:6px;border-radius:4px}</style></head><body>' +
-        '<button id="b1" class="ext-cta" data-uitune-src="src/ActionRow.tsx:1:32">Save</button>' +
+        '<button id="b1" class="ext-cta" data-uitune-src="src/ActionRow.tsx:1:32">Done</button>' +
         '<button id="b2" class="race-btn">Other</button>' +
         '</body></html>'
     )
@@ -599,6 +600,75 @@ test('Architecture Review Regressions (P0-1..P0-4, P1-1, 1250-file O(1) fast-pat
   } finally {
     child.kill('SIGTERM')
     devServer.close()
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('Disk writes reject stale coordinates, dynamic bindings and ambiguous styles without partial changes', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'uitune-literals-'))
+  const child = spawn(process.execPath, [resolve('scripts/bridge.mjs'), work, '--port', '0'])
+  try {
+    const info = await waitBridgeReady(child)
+    const jsx = join(work, 'Panel.tsx')
+    const css = join(work, 'theme.css')
+    const prefix = 'export const Panel=()=> '
+    const element = {
+      sourceFile: 'Panel.tsx',
+      sourceLine: 1,
+      sourceCol: prefix.length + 1,
+      tag: 'button',
+      text: 'Save'
+    }
+    const tweaks = [{ prop: 'border-radius', before: '4px', after: '18px' }]
+    const patch = async (overrides: object = {}, nextText?: string) =>
+      fetch(info.url + '/quick-patch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': info.token },
+        body: JSON.stringify({ element: { ...element, ...overrides }, tweaks, nextText })
+      })
+    const original = prefix + '<button style={{ color: "blue", }}>Save</button>'
+    await writeFile(jsx, original)
+    expect((await patch({ sourceCol: element.sourceCol + 1 })).status).toBe(422)
+    expect((await patch({ text: 'Stale' })).status).toBe(422)
+    expect(await readFile(jsx, 'utf8')).toBe(original)
+    expect((await patch({}, 'Save {draft')).status).toBe(200)
+    const output = await readFile(jsx, 'utf8')
+    expect(output).toContain('Save &#123;draft')
+    expect(output).toContain('borderRadius: "18px"')
+    const parsed = ts.transpileModule(output, {
+      fileName: 'Panel.tsx',
+      compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext },
+      reportDiagnostics: true
+    })
+    expect(parsed.diagnostics).toEqual([])
+    for (const binding of [
+      '{{ borderRadius: Math.max(4, 6) }}',
+      '{{ ...defaults, color: "blue" }}',
+      '{styles}'
+    ]) {
+      const dynamic = prefix + '<button style=' + binding + '>Save</button>'
+      await writeFile(jsx, dynamic)
+      expect((await patch({}, 'Done')).status).toBe(422)
+      expect(await readFile(jsx, 'utf8')).toBe(dynamic)
+    }
+    const vue = '<template><button :style="styles">Save</button></template>'
+    await writeFile(join(work, 'Row.vue'), vue)
+    expect((await patch({ sourceFile: 'Row.vue', sourceCol: 11 })).status).toBe(422)
+    expect(await readFile(join(work, 'Row.vue'), 'utf8')).toBe(vue)
+    const button = prefix + '<button className="cta">Save</button>'
+    await writeFile(jsx, button)
+    const repeated = '.cta{border-radius:4px}.cta{border-radius:4px}'
+    await writeFile(css, repeated)
+    expect((await patch({ className: 'cta' }, 'Done')).status).toBe(422)
+    expect(await readFile(css, 'utf8')).toBe(repeated)
+    expect(await readFile(jsx, 'utf8')).toBe(button)
+    const unrelated = '.sidebar .cta{border-radius:4px}'
+    await writeFile(css, unrelated)
+    expect((await patch({ className: 'cta' })).status).toBe(200)
+    expect(await readFile(css, 'utf8')).toBe(unrelated)
+    expect(await readFile(jsx, 'utf8')).toContain('borderRadius: "18px"')
+  } finally {
+    child.kill('SIGTERM')
     await rm(work, { recursive: true, force: true })
   }
 })
