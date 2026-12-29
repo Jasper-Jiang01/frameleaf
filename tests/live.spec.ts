@@ -9,7 +9,8 @@ import uitune from '../scripts/vite-plugin.mjs'
 async function liveApp(
   page: Page,
   files: Record<string, string>,
-  run: (read: (name: string) => Promise<string>) => Promise<void>
+  run: (read: (name: string) => Promise<string>) => Promise<void>,
+  hmr = true
 ) {
   const root = await mkdtemp(resolve('.uitune-test-'))
   const errors: string[] = []
@@ -20,7 +21,7 @@ async function liveApp(
     logLevel: 'error',
     plugins: [files['App.vue'] ? vue() : react(), uitune({ silent: true })],
     // Use Vite's fs.watch backend on macOS too, so Linux event coalescing is exercised.
-    server: { host: '127.0.0.1', port: 0, watch: { useFsEvents: false, usePolling: false } }
+    server: { host: '127.0.0.1', port: 0, hmr, watch: { useFsEvents: false, usePolling: false } }
   })
   try {
     await writeFile(
@@ -209,6 +210,135 @@ test('Same-origin component preview frames support picking, live preview and res
       await h.reset()
       await expect.poll(() => read('App.jsx')).toBe(original)
       await expect(button).toHaveCSS('border-radius', before)
+    }
+  )
+})
+
+test('Trace distinguishes shared templates, active selectors and variables before a verified edit', async ({
+  page
+}) => {
+  const css = [
+    ':root{--brand:#245abc}',
+    '.card {border-radius:4px; color:var(--brand)}',
+    '.group .card {',
+    '  border-radius:4px;',
+    '}',
+    '@media(max-width:420px){.card{border-radius:6px!important}}'
+  ].join('\n')
+  await liveApp(
+    page,
+    {
+      'main.jsx':
+        'import {createRoot} from "react-dom/client";import App from "./App.jsx";import "./theme.css";createRoot(document.getElementById("app")).render(<App/>)',
+      'App.jsx':
+        'function Item(){return <button className="card">Edit</button>}\nexport default function App(){return <><section className="group"><Item/><Item/></section><button className="card">Other</button></>}',
+      'theme.css': css
+    },
+    async (read) => {
+      const h = hud(page)
+      const panel = page.locator('#__uitune_hud_host')
+      const impact = panel.locator('#utImpact')
+      const sources = panel.locator('#utSources')
+      await h.pick('.group button:first-child')
+      await expect(impact).toContainText('Same source 2')
+      await expect(impact).toContainText('Rule matches 2')
+      await expect(impact).toContainText('Shared')
+      await panel.locator('[data-origin="gap"]').click()
+      await expect(impact).toContainText('Possible rule matches 3')
+      await expect(sources).toContainText('Possible insertion into .card')
+      await panel.locator('[data-origin="color"]').click()
+      await expect(sources).toContainText('var(--brand)')
+      await expect(impact).toContainText('Rule matches 3')
+      await panel.locator('[data-origin="border-radius"]').click()
+      await expect(sources).toContainText('✓ theme.css:4')
+      await expect(sources).not.toContainText('420px')
+      await page.setViewportSize({ width: 405, height: 810 })
+      await expect(sources).toContainText('420px')
+      await expect(impact).toContainText('Rule matches 3')
+      await page.setViewportSize({ width: 1200, height: 810 })
+      await expect(sources).not.toContainText('420px')
+      await h.radius.fill('16')
+      await expect(panel.locator('#utStatus')).toHaveAttribute('data-state', 'synced')
+      await expect(page.locator('.group button').last()).toHaveCSS('border-radius', '16px')
+      await expect(page.locator('#app > button')).toHaveCSS('border-radius', '4px')
+      expect(await read('theme.css')).toBe(
+        css.replace('  border-radius:4px;', '  border-radius:16px;')
+      )
+      await h.reset()
+      await expect.poll(() => read('theme.css')).toBe(css)
+    }
+  )
+})
+
+test('A real disk save without HMR cannot pass verification via the temporary preview', async ({
+  page
+}) => {
+  const source =
+    'export default function App(){return <button style={{borderRadius:4}}>Save</button>}'
+  await liveApp(
+    page,
+    {
+      'main.jsx':
+        'import {createRoot} from "react-dom/client";import App from "./App.jsx";createRoot(document.getElementById("app")).render(<App/>)',
+      'App.jsx': source
+    },
+    async (read) => {
+      const h = hud(page)
+      const panel = page.locator('#__uitune_hud_host')
+      const status = panel.locator('#utStatus')
+      await h.pick('#app button')
+      await expect(panel.locator('[data-origin="border-radius"]')).toHaveText('Inline')
+      await h.text.fill('Done')
+      await h.radius.fill('18')
+      await expect(page.locator('#app button')).toHaveCSS('border-radius', '18px')
+      await expect(status).toHaveAttribute('data-state', 'checking')
+      expect(await read('App.jsx')).toContain('18px')
+      expect(await read('App.jsx')).toContain('Done')
+      await expect(status).toHaveAttribute('data-state', 'unverified')
+      await expect(status).toContainText('18px ≠ 4px')
+      await expect(status).toContainText('Text mismatch')
+      await expect(page.locator('#app button')).toHaveText('Save')
+      await h.reset()
+      await expect.poll(() => read('App.jsx')).toBe(source)
+    },
+    false
+  )
+})
+
+test('An overriding rule cannot falsely verify a saved inline style and retry does not write twice', async ({
+  page
+}) => {
+  const source =
+    'export default function App(){return <button id="save" style={{borderRadius:4}}>Save</button>}'
+  await liveApp(
+    page,
+    {
+      'main.jsx':
+        'import {createRoot} from "react-dom/client";import App from "./App.jsx";import "./theme.css";createRoot(document.getElementById("app")).render(<App/>)',
+      'App.jsx': source,
+      'theme.css': '#app #save {border-radius:8px!important}'
+    },
+    async (read) => {
+      const h = hud(page)
+      const panel = page.locator('#__uitune_hud_host')
+      const status = panel.locator('#utStatus')
+      let writes = 0
+      page.on('request', (r) => {
+        if (r.url().endsWith('/quick-patch')) writes++
+      })
+      await h.pick('#save')
+      await h.radius.fill('24')
+      await expect(status).toHaveAttribute('data-state', 'unverified')
+      await expect(status).toContainText('24px ≠ 8px')
+      expect(await read('App.jsx')).toContain('24px')
+      await page.locator('style[data-vite-dev-id$="theme.css"]').evaluate((el) => {
+        ;(el as HTMLStyleElement).disabled = true
+      })
+      await panel.locator('#utApplyBtn').click()
+      await expect(status).toHaveAttribute('data-state', 'synced')
+      expect(writes).toBe(1)
+      await h.reset()
+      await expect.poll(() => read('App.jsx')).toBe(source)
     }
   )
 })

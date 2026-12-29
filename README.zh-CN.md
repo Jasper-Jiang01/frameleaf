@@ -1,86 +1,63 @@
 <div align="center">
-  <img src="public/uitune.svg" width="52" alt="uitune">
+  <img src="public/uitune.svg" width="52" alt="">
   <h1>uitune</h1>
-  <p><strong>开发阶段在代码轻量接入，在开发环境下 60fps 动态微调 UI，并实时同步 1 行最小源码 Diff 与多端热更新。</strong></p>
-  <p>别再为了挪 4px 间距跟 AI 来回拉扯 5 轮了。在工程开发配置中一行接入（<strong>生产构建 0 字节</strong>），直接在运行中的 <strong>Web 开发页</strong>、<strong>Tauri / Electron 客户端</strong> 或 <strong>手机真机</strong> 上点选滑动调参，松手即实时写回源码并触发 HMR。</p>
-  <p>
-    <a href="https://jasper-jiang01.github.io/uitune/?lang=zh"><strong>⚡ 在线实操交互 Demo</strong></a> ·
-    <a href="#核心研发工作流三步闭环">三步研发闭环</a> ·
-    <a href="#第-1-步开发阶段代码接入生产环境-0-字节">代码接入指南</a> ·
-    <a href="#跨端实时同步桌面客户端与手机真机">客户端与手机联调</a> ·
-    <a href="#接入-claude-code--cursor-mcp">MCP 服务</a> ·
-    <a href="README.md">English</a>
-  </p>
-  <p>
-    <img src="https://img.shields.io/badge/license-MIT-10b981.svg" alt="MIT License">
-    <img src="https://img.shields.io/badge/runtime_deps-0-7c3aed.svg" alt="0 运行时依赖">
-    <img src="https://img.shields.io/badge/prod_bundle-0_bytes-0284c7.svg" alt="生产环境 0 字节">
-    <img src="https://img.shields.io/badge/package_size-%3C_65_KB-0f172a.svg" alt="压缩包小于 65 KB">
-  </p>
+  <p><strong>在正在运行的应用里调样式，把改动写回项目源码。</strong></p>
+  <p><a href="https://jasper-jiang01.github.io/uitune/">交互演示</a> · <a href="README.md">English</a> · <a href="docs/framework-smoke-tests.md">真实项目测试</a> · <a href="CHANGELOG.md">更新记录</a></p>
 </div>
 
----
+设计师想把一张卡片的圆角调大，开发者需要知道这个改动会不会影响整个列表。uitune 把这两个问题放到同一个页面里。你可以直接选中卡片、拖动数值，查看样式来源和共享范围，再用项目自己的热更新确认效果。开发者仍然可以在 Git 中查看和审查改动。
 
-```sh
-npm i -D uitune
-```
+uitune 是开发环境中的可视化编辑工具。Vite 插件只在开发服务器运行，生产构建不包含面板，运行时依赖为零。[在线演示](https://jasper-jiang01.github.io/uitune/)使用内存示例，写入真实文件需要接入本地项目。
 
-```ts
-// vite.config.ts — 仅开发环境生效（apply: 'serve'），生产构建 0 字节侵入
-import uitune from 'uitune/vite'
+![选中页面元素，拖动属性并查看源码变化](docs/uitune-hero.gif)
 
-export default defineConfig({
-  plugins: [react(), uitune()]
-})
-```
+## v1.1.0 可以帮你判断什么
 
-**0 运行时外部依赖 · 生产打包 0 字节 · 开发环境实时热更同步 · 100% 纯本地免登录。**
+| 操作 | 从面板读到的信息 |
+| --- | --- |
+| 点击属性旁的来源标签 | 查看行内样式、匹配的选择器、声明值、变量和当前命中的媒体条件。能唯一定位的 CSS、Vue 或 Svelte 样式声明会显示文件和行号。✓ 表示推断生效的直接声明，≈ 表示候选。 |
+| 修改之前看范围 | “同源元素”统计当前文档内来自同一源码位置的实例。“规则匹配”统计符合选择器的元素，包含可能被其他规则覆盖的元素。新增属性时，面板也会提示可能写入的共享规则。 |
+| 写入后看状态 | “已写入，校验中”表示文件写入成功。面板移除临时预览后检查所选元素，连续两次读到目标计算样式或文案才显示“页面已生效”。 |
 
-![在开发环境中点选元素显示盒模型色块、左右滑动标签丝滑调参并实时写回 1 行 Tailwind Diff](docs/uitune-hero.gif)
+例如，在 IT-Tools 首页，选中一个卡片标题能看到 **86 个同源元素**。调整模板可能改变整页标题。如果只想改一个实例，先在项目中给它单独的类或变体，再选中它编辑。
 
----
+范围统计限于所选元素所在的文档，同源 iframe 单独计算。其他路由、未挂载的组件和跨域页面不在统计内。复杂级联、生成的工具类和不可读的样式表会限制定位精度。看到变量引用时，请检查原始表达式，面板不会自动追溯整条变量定义链。
 
-## 核心研发工作流（三步闭环）
+## 接入项目
 
-1. **开发阶段代码接入（生产 0 字节）**：前端开发在工程中安装 `npm i -D uitune`，通过 `uitune/vite` 插件或 `import('uitune/client')` 接入开发环境。编译期自动注入精准 `文件:行号` 锚点，生产环境构建自动剥离为 **0 字节**。
-2. **在开发环境下动态修改**：照常运行 `npm run dev`（或 `tauri dev`），直接在你真实的开发端口（`localhost:5173`、`localhost:3000`、客户端窗口或局域网手机端）点选任意元素，按住 `内边距 ↔`、`圆角 ↔`、`字号 ↔` 左右滑动 **60fps** 动态调参、换色或改文案。
-3. **实时同步源码与跨端 HMR**：**无需手动点击保存按钮**——滑动松手或点击预设即自动向真实源码写回 **1 行最小 Diff**（原生支持 Tailwind、`cn()`、Vue `<style scoped>`、JSX `style={{}}` 与 `.css`），并即时触发 Vite / Next / Vue 原生 HMR 与跨端 WebSocket 实时同步！
+安装已发布版本可使用 `npm i -D uitune`。要试用仓库中的 **v1.1.0**，在这个仓库执行 `npm ci` 和 `npm pack`，再到目标项目执行 `npm i -D /path/to/uitune-1.1.0.tgz`。
 
----
+### 使用 Vite
 
-## 快速上手
-
-### 第 1 步：开发阶段代码接入（生产环境 0 字节）
-
-安装开发依赖：
-
-```sh
-npm i -D uitune
-```
-
-#### 方式 A：Vite / Tauri + Vite / Electron-Vite 项目（React / Vue / Svelte / Astro）
-
-在 `vite.config.ts` 中加入 `uitune()`（或执行 `npx uitune init --write` 自动写入）：
+把 `uitune()` 加到已有的插件列表中。下面以 React 为例，Vue 和 Svelte 项目保留自己的框架插件。
 
 ```ts
+// vite.config.ts
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import uitune from 'uitune/vite'
 
 export default defineConfig({
-  plugins: [react(), uitune()]
+  plugins: [uitune(), react()]
 })
 ```
 
-> `uitune/vite` 直接挂载在 Vite 自身的开发中间件与同源端口上，**无需额外打开代理端口**；开启 `vite --host` 时，手机连同一 Wi-Fi 打开 Vite 局域网地址即可原生双向实时同步！
+1. 运行 `npm run dev`，打开原来的开发地址。点击浮窗中的选取按钮，或按住 Alt / Option 点击元素。
+2. 点击来源标签查看声明，拖动圆角、间距和字号等属性的名称，或输入颜色、数值及静态文案。
+3. 默认开启实时同步。停止输入或松开拖动后，uitune 会尝试修改静态 CSS、Vue scoped 样式、行内样式或可定位的 Tailwind 工具类。可以关闭实时同步，或配置 `uitune({ autoSync: false })`，检查后再点击“确定同步”。
+4. 查看校验结果和 `git diff`。需要撤销时，使用面板的重置按钮。若源文件已出现冲突，请先检查本地改动。
 
-在多包仓库中，如果 Vite 应用与共享组件目录同级，可用 `uitune({ sourceRoot: '..' })` 将可编辑范围扩展到父目录。请只指定必要且可信的目录。默认仅允许编辑应用目录。
+默认只允许编辑 Vite 应用根目录。共享组件位于同级目录时，可显式配置 `uitune({ sourceRoot: '..' })`。这会将可写范围扩展到父目录，请选择满足项目需要的最小目录。
 
-SvelteKit 同源 iframe 中的示例也支持 Alt/Option + 点击选取。修改共享组件会影响所有实例。调整相邻的静态值时，工具会保留 `v-bind()` 和 Svelte 插值等运行时绑定。
+### 同步没有生效时
 
-#### 方式 B：Next.js / Webpack / Rspack / 自定义客户端工程（`uitune/client`）
+- **已写入，页面未确认** 表示约 2.2 秒内未确认结果，文件中可能已存在这次修改。检查面板里的期望值与实际值、热更新连接、媒体条件和优先级。恢复后点击“确定同步”重新校验，也可以重置。
+- **拒绝写入** 表示无法安全确定修改位置。例如 Vue 的 `v-bind()`、Svelte 插值或 JSX 展开属性可能需要直接修改组件逻辑。临时预览可以用重置清除。
 
-1. 在应用入口文件（如 `app/layout.tsx` 或 `src/main.tsx`）中加入开发态导入（内置 SSR 与 `production` 环境自动静默保护）：
+## 其他开发环境
+
+- **Next.js、Webpack、Rspack** 在客户端开发入口按条件加载 `uitune/client`，通过 CLI 同时启动本地服务，例如 `npx uitune dev -- next dev`。可用的源码位置取决于框架提供的开发信息。
+- **Tauri / Electron** 在渲染进程使用 Vite 插件或开发入口。手机调试可在可信局域网使用 `vite --host`，再用手机打开开发地址。服务可以写入本地源码，请勿暴露到公网。
 
 ```ts
 if (process.env.NODE_ENV === 'development') {
@@ -88,69 +65,19 @@ if (process.env.NODE_ENV === 'development') {
 }
 ```
 
-2. 在 `package.json` 的 `dev` 脚本中串联 `uitune dev` 实时同步守护进程：
+## 把选择交给编程助手
 
-```json
-{
-  "scripts": {
-    "dev": "uitune dev -- next dev"
-  }
-}
-```
-
-*（无打包器的原生 WebView / HTML 开发环境，也可仅在开发态引入 `<script src="http://127.0.0.1:5390/__uitune.js"></script>` 并运行 `npx uitune dev`。）*
-
----
-
-### 第 2 步：在开发环境下动态调参 & 实时同步
-
-启动你的开发环境（`npm run dev` 或 `tauri dev`）：
-
-- **点选与滑动调参**：点击右下角胶囊的 **点选调参**（或按住 `Alt + 左键点击` 页面元素），高亮实时 Padding / Margin 盒模型导引带；按住标签（`↔`）像 Figma / SwiftUI Preview 一样左右拖动修改数值。
-- **源码实时同步（Live Sync）**：调参过程中 60fps 实时预览，**松手即自动计算 1 行最小源码 Diff 落盘并触发 HMR 热更新**，刷新不丢、无冗余代码污染。
-- **一键 HMR 还原（`↺`）**：随时点击面板右上角 `↺` 将元素连同磁盘源码一键热更还原回初始状态；如需攒批提交，也可点击顶部 **`实时同步`** 胶囊临时切换为手动模式。
-
----
-
-### 跨端实时同步（桌面客户端与手机真机）
-
-- **手机真机局域网 60 帧联调**：启动 `vite --host`（或 `uitune dev --host -- next dev -H 0.0.0.0`），用 iPhone / Android 扫描终端二维码（或访问局域网开发地址），通过手机端自适应触控底部面板点选微调，本地源码与多端屏幕实时热更同步！
-- **无边框 Tauri / Electron 客户端**：无需在狭窄窗口里硬塞 DevTools，直接在客户端窗口内点选微调并实时热更回源码。
-
----
-
-### 接入 Claude Code / Cursor MCP
-
-遇到动态复杂条件类名或多实例共享组件重整时，让 AI 编程助手直接读取你刚刚在开发环境中选中的精确 `文件:行号`、终端尺寸与调好的视觉参数：
+在支持 MCP 的客户端配置以下 stdio 服务。`get_selected_element` 返回选中元素，`get_visual_handoff_prompt` 整理交接信息，`inspect_project_ui_stack` 识别项目技术栈。
 
 ```json
 {
   "mcpServers": {
-    "uitune": {
-      "command": "npx",
-      "args": ["uitune", "--mcp"]
-    }
+    "uitune": { "command": "npx", "args": ["uitune", "--mcp"] }
   }
 }
 ```
 
-内置 `get_selected_element`、`get_visual_handoff_prompt` 与 `inspect_project_ui_stack`，纯 Node 原生实现，0 外部依赖。
-
----
-
-## 技术栈支持
-
-| 目标终端 / 技术栈 | 开发态接入方式 | 源码实时同步机制 |
-| :--- | :--- | :--- |
-| **Vite（React / Vue / Svelte / Astro）** | `import uitune from 'uitune/vite'` | 同源开发中间件 + Source Map 精准 `文件:行号` 锚点 + 原生 HMR |
-| **Next.js / Webpack / Rspack** | `import('uitune/client')` + `uitune dev` | React 19 `_debugStack` / React 18 `_debugSource` / Vue SFC + 实时落盘 |
-| **Tailwind CSS（v3 & v4）** | 自动识别生效 | 原地替换冲突原子类（含 `cn` / `clsx` / `twMerge` 内静态基类字符串） |
-| **Vue 3 / Nuxt 与 Scoped CSS** | `uitune/vite` 或 `uitune/client` | 原地更新 `<style scoped>` 声明、`.css` 规则或 Tailwind 类名 |
-| **Tauri / Electron / 手机真机** | `uitune/vite` 或 `uitune/client` | 窗口内悬浮面板 / 手机自适应底部抽屉 + 实时写回源码触发热更新 |
-
----
-
-## 本地开发与测试
+## 开发与验证
 
 ```sh
 git clone https://github.com/Jasper-Jiang01/uitune.git
@@ -160,6 +87,6 @@ npm run build
 CHROME_CHANNEL=chrome npm test
 ```
 
-## 开源协议
+v1.1.0 已用打包后的插件在 Excalidraw、IT-Tools 和 Flowbite Svelte 上验证 6 次修改及重置，并检查 4 次受保护的写入。详见[测试版本、页面与复现步骤](docs/framework-smoke-tests.md)。
 
-基于宽松的 [MIT License](LICENSE) 开源 © Jasper Jiang and uitune contributors。
+[MIT 许可](LICENSE) © Jasper Jiang 和 uitune 贡献者。

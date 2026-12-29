@@ -1,6 +1,6 @@
 {
   "name": "uitune",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Dev-only UI live-tuning SDK & Vite plugin — integrate in code to point, scrub & real-time sync 1-line diffs across Web, Tauri/Electron & Mobile.",
   "type": "module",
   "license": "MIT",
@@ -51,7 +51,7 @@
     "scripts/bridge.mjs",
     "scripts/client.mjs",
     "scripts/client.d.mts",
-    "scripts/overlay-client.js",
+    "scripts/packed/overlay-client.js",
     "scripts/qr.mjs",
     "scripts/mcp.mjs",
     "scripts/vite-plugin.mjs",
@@ -63,6 +63,7 @@
   ],
   "scripts": {
     "dev": "node scripts/build-site.mjs --watch",
+    "prepack": "node scripts/pack-client.mjs",
     "build": "node scripts/build-site.mjs",
     "preview": "node scripts/serve-dist.mjs",
     "test": "playwright test",

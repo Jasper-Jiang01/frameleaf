@@ -2,6 +2,20 @@
 
 All notable changes to `uitune` are documented in this file.
 
+## [1.1.0]
+
+### Added
+
+- Property badges show direct style declarations, active media conditions and variable references. Unique CSS and component style matches include a source line.
+- The inspector estimates shared template instances, selector matches and possible shared rules before inserting a property.
+- The browser removes the draft and checks computed styles and text after a save. An unconfirmed edit can be checked again without rewriting the file.
+
+### Changed
+
+- Prefer the active CSS rule when multiple selectors have the same value. Recompute traces after viewport changes.
+- Pause queued automatic edits when switching to manual mode. Avoid duplicate commits when an input loses focus.
+- Minify the browser client at pack time using the existing Vite development dependency.
+
 ## [1.0.0] - 2026-12-28
 
 ### Added

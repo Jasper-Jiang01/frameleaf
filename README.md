@@ -1,86 +1,63 @@
 <div align="center">
-  <img src="public/uitune.svg" width="52" alt="uitune">
+  <img src="public/uitune.svg" width="52" alt="">
   <h1>uitune</h1>
-  <p><strong>Integrate once in dev code — dynamically tune UI in your dev environment and sync minimal 1-line diffs in real time.</strong></p>
-  <p>Stop burning 5 AI prompts just to fix 4px of optical padding. Wire <code>uitune</code> into your dev setup (<strong>0 bytes</strong> in production), scrub styles at 60fps across <strong>Web</strong>, <strong>Tauri / Electron</strong>, and <strong>real iPhone / Android</strong>, and watch real source files + HMR sync automatically.</p>
-  <p>
-    <a href="https://jasper-jiang01.github.io/uitune/"><strong>⚡ Try Live Interactive Demo</strong></a> ·
-    <a href="#how-it-works-3-step-dev-workflow">3-Step Workflow</a> ·
-    <a href="#step-1--integrate-in-code-dev-only">Code Integration</a> ·
-    <a href="#multi-device-real-time-sync-mobile--desktop-clients">Mobile &amp; Tauri/Electron</a> ·
-    <a href="#mcp-for-claude-code--cursor">MCP Server</a> ·
-    <a href="README.zh-CN.md">简体中文</a>
-  </p>
-  <p>
-    <img src="https://img.shields.io/badge/license-MIT-10b981.svg" alt="MIT License">
-    <img src="https://img.shields.io/badge/runtime_deps-0-7c3aed.svg" alt="Zero runtime dependencies">
-    <img src="https://img.shields.io/badge/prod_bundle-0_bytes-0284c7.svg" alt="0 bytes in production">
-    <img src="https://img.shields.io/badge/package_size-%3C_65_KB-0f172a.svg" alt="Under 65 KB">
-  </p>
+  <p><strong>Tune a running app visually and write the changes back to source.</strong></p>
+  <p><a href="https://jasper-jiang01.github.io/uitune/">Interactive demo</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/framework-smoke-tests.md">Upstream tests</a> · <a href="CHANGELOG.md">Changelog</a></p>
 </div>
 
----
+You want a softer corner on one card. Will changing it affect the entire grid? Pick the card in your running app, inspect the rule and its reach, then drag the radius label. uitune writes the edit into your project and checks the result after hot reload. Your team can review the change in Git.
 
-```sh
-npm i -D uitune
-```
+uitune is a development tool with zero runtime dependencies. The Vite plugin runs only on the dev server and adds nothing to production builds. The [interactive demo](https://jasper-jiang01.github.io/uitune/) uses an in-memory example. Connect a local project to edit real files.
 
-```ts
-// vite.config.ts — dev-only (`apply: 'serve'`), 0 bytes in production builds
-import uitune from 'uitune/vite'
+![Pick a page element, scrub a property and inspect the source change](docs/uitune-hero.gif)
 
-export default defineConfig({
-  plugins: [react(), uitune()]
-})
-```
+## What v1.1.0 tells you
 
-Zero runtime dependencies. **0 bytes** in production builds. 100% local real-time HMR sync.
+| Question | Where to look |
+| --- | --- |
+| What sets this value? | Click the badge beside a property. Inspect inline styles, matching selectors, values, variable references and active media conditions. A unique CSS, Vue or Svelte declaration can include a file and line. ✓ marks the inferred winning declaration and ≈ a candidate. |
+| What else might change? | **Same source** counts mounted instances of the same source location. **Rule matches** counts elements matching the selector, including those with overrides. Adding a missing property can also show a possible shared destination. |
+| Did the page update? | **Saved, verifying** means the file was written. uitune removes its preview, then checks the selected element's computed values and text. **Verified** requires two consecutive matches. |
 
-![Alt+Click any element in dev mode to inspect box-model bands, scrub styles, and sync 1-line Tailwind diffs in real time](docs/uitune-hero.gif)
+For example, picking a card title on the IT-Tools home page revealed **86 instances** of the same template. Editing that template can change the entire list. To target one item, give it a separate class or component variant first.
 
----
+Counts are estimates within the selected document. Same-origin frames have independent counts. Other routes, unmounted components and cross-origin pages are outside this view. Complex cascades, generated utilities and inaccessible stylesheets can limit attribution. A variable badge shows the reference without resolving its entire definition chain.
 
-## How It Works (3-Step Dev Workflow)
+## Connect your app
 
-1. **Integrate in Code (Dev-Only)** — Add `uitune/vite` to `vite.config.ts` (or `import 'uitune/client'` in Next.js / Webpack / Tauri / Electron dev entries). `uitune` stamps exact `file:line` anchors at compile time and strips down to **0 bytes** in production builds.
-2. **Dynamically Tune in Your Dev Environment** — Run `npm run dev` as usual on your real dev port (`localhost:5173`, `localhost:3000`, `tauri dev`, or LAN mobile URL). Pick any element to reveal live **Padding / Margin** guides and drag-scrub (`↔`) `Padding`, `Radius`, `Gap`, `Font Size`, `Color`, or `Text` at **60fps**.
-3. **Real-Time Source & Multi-Device Sync** — No manual "Save / Apply" button needed. Releasing a scrub or clicking a preset **automatically writes a surgical 1-line diff** back to your source file (`Tailwind`, `cn()`, `Vue <style scoped>`, `JSX style={{}}`, or `.css`) and triggers native HMR across all connected screens in real time.
+Use `npm i -D uitune` for the published package. To test **v1.1.0 from this checkout**, run `npm ci` and `npm pack` here, then `npm i -D /path/to/uitune-1.1.0.tgz` in the target project.
 
----
+### Vite
 
-## Quickstart
-
-### Step 1 — Integrate in Code (Dev-Only)
-
-Install as a dev dependency:
-
-```sh
-npm i -D uitune
-```
-
-#### Option A: Vite, Tauri + Vite & Electron-Vite (`React` / `Vue` / `Svelte` / `Astro`)
-
-Add `uitune()` to `vite.config.ts` (or run `npx uitune init --write` to wire it automatically):
+Add `uitune()` to your existing plugins. This example uses React. Keep your framework plugin for Vue or Svelte.
 
 ```ts
+// vite.config.ts
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import uitune from 'uitune/vite'
 
 export default defineConfig({
-  plugins: [react(), uitune()]
+  plugins: [uitune(), react()]
 })
 ```
 
-> `uitune/vite` mounts `/__uitune*` and `/__uitune_ws` **same-origin** directly onto Vite's own dev server — no extra proxy port needed, and `vite --host` works out of the box on real phones over Wi-Fi!
+1. Start `npm run dev` and open your usual development URL. Click **Pick** or Alt/Option-click an element.
+2. Check the source badge. Drag labels for radius, spacing or typography, or type a value, color or static text.
+3. **Live Sync** is on by default. Pausing or releasing a drag triggers a targeted edit to supported static CSS, Vue scoped styles, inline styles or Tailwind utilities. Toggle it off or set `uitune({ autoSync: false })` to review a draft before **Confirm & Sync**.
+4. Check the verification result and `git diff`. Use reset to undo edits for this selection. If the source has changed and reset reports a conflict, review the local changes first.
 
-In a monorepo, use `uitune({ sourceRoot: '..' })` when the Vite app and shared components are siblings. This expands the bridge's editable directory to the parent. Use the smallest trusted root. By default only the app is editable.
+The editable directory defaults to the Vite app root. For sibling packages, `uitune({ sourceRoot: '..' })` expands write access to the parent. Choose the smallest trusted directory that contains the sources you need.
 
-SvelteKit examples in same-origin frames can be selected with Alt/Option + click. Editing a shared component affects all its instances. Runtime bindings such as `v-bind()` and Svelte interpolations are protected when editing adjacent literal values.
+### When an edit needs attention
 
-#### Option B: Next.js, Webpack, Rspack, or Custom Electron / Tauri (`uitune/client`)
+- **Saved, not verified** means the page did not confirm the change within about 2.2 seconds. The file may already contain the edit. Check expected and actual values, HMR, media conditions and CSS precedence. Click **Confirm & Sync** to recheck, or reset.
+- **Write rejected** means uitune could not identify a safe static edit. Vue `v-bind()`, Svelte interpolation and JSX spreads may need a change in component logic. Reset clears any temporary preview.
 
-1. Import `uitune/client` in your app's root layout or client entry (auto no-ops in SSR and `NODE_ENV === 'production'`):
+## More environments
+
+- **Next.js, Webpack and Rspack** can load `uitune/client` from a development client entry and run the bridge alongside the app, for example `npx uitune dev -- next dev`. Source locations depend on the framework's development metadata.
+- **Tauri and Electron** can use the Vite plugin or client entry in the renderer. For a phone on trusted Wi-Fi, run `vite --host` and open the LAN URL. The bridge can write local files. Keep it off public networks.
 
 ```ts
 if (process.env.NODE_ENV === 'development') {
@@ -88,69 +65,19 @@ if (process.env.NODE_ENV === 'development') {
 }
 ```
 
-2. Run your dev command alongside the `uitune` real-time sync daemon in `package.json`:
+## Hand off a selection via MCP
 
-```json
-{
-  "scripts": {
-    "dev": "uitune dev -- next dev"
-  }
-}
-```
-
-*(For raw HTML / custom WebViews without a bundler, include `<script src="http://127.0.0.1:5390/__uitune.js"></script>` in development and run `npx uitune dev`.)*
-
----
-
-### Step 2 — Dynamically Modify in Dev & Sync in Real Time
-
-Start your dev server (`npm run dev` or `tauri dev`) and open your app:
-
-- **Pick & Scrub**: Click **Pick** in the floating `uitune` pill (or hold `Alt + Click` on any element). Drag horizontally (`↔`) on `Padding`, `Radius`, `Margin`, `Gap`, `Font Size`, or `Weight` labels.
-- **Instant Source Sync**: Every adjustment previews at 60fps and **auto-syncs minimal 1-line diffs** straight to your real source file on release, firing native Vite / Next / Vue HMR automatically.
-- **Reversible Live Undo (`↺`)**: Revert an element back to its initial baseline on disk via HMR in one click, or click the **`Live Sync`** badge if you ever want to pause into manual batch mode.
-
----
-
-### Multi-Device Real-Time Sync (Mobile & Desktop Clients)
-
-- **Real iPhone / Android over Wi-Fi**: Run `vite --host` (or `uitune dev --host -- next dev -H 0.0.0.0`) and scan the terminal LAN QR code (or open your LAN URL) on your phone. Tap **Pick** on your phone to tune elements directly via the responsive touch bottom-sheet and watch your source code + HMR sync in real time!
-- **Frameless Tauri / Electron Apps**: Tune padding, typography, and colors directly inside your desktop client window via the floating HUD without opening bulky DevTools.
-
----
-
-### MCP for Claude Code & Cursor
-
-Stream the exact element, `file:line`, device viewport, and live visual tweaks you just tuned in your dev environment straight to your coding agent:
+Add this stdio server to your MCP client. Use `get_selected_element` to read the selection, `get_visual_handoff_prompt` for a handoff and `inspect_project_ui_stack` to inspect the project.
 
 ```json
 {
   "mcpServers": {
-    "uitune": {
-      "command": "npx",
-      "args": ["uitune", "--mcp"]
-    }
+    "uitune": { "command": "npx", "args": ["uitune", "--mcp"] }
   }
 }
 ```
 
-Exposes `get_selected_element`, `get_visual_handoff_prompt`, and `inspect_project_ui_stack` over stdio with **zero external dependencies**.
-
----
-
-## Stack Support
-
-| Target / Stack | Code Integration | Real-Time Source Sync |
-| :--- | :--- | :--- |
-| **Vite (React / Vue / Svelte / Astro)** | `import uitune from 'uitune/vite'` | Same-origin middleware + source-map `file:line` stamping + instant HMR |
-| **Next.js / Webpack / Rspack** | `import('uitune/client')` + `uitune dev` | React 19 `_debugStack` / React 18 `_debugSource` / Vue SFC + live file writeback |
-| **Tailwind CSS (v3 & v4)** | Works automatically | In-place utility replacement (including base strings inside `cn` / `clsx` / `twMerge`) |
-| **Vue 3 / Nuxt & Scoped CSS** | `uitune/vite` or `uitune/client` | Updates `<style scoped>` declarations, `.css` rules, or Tailwind utilities |
-| **Tauri / Electron / Capacitor** | `uitune/vite` or `uitune/client` | Direct in-window HUD + live disk writeback & HMR |
-
----
-
-## Local Development & Tests
+## Develop and test
 
 ```sh
 git clone https://github.com/Jasper-Jiang01/uitune.git
@@ -160,6 +87,6 @@ npm run build
 CHROME_CHANNEL=chrome npm test
 ```
 
-## License
+The packaged v1.1.0 plugin was exercised in Excalidraw, IT-Tools and Flowbite Svelte with six edits and resets plus four protected writes. See [revisions, routes and reproduction steps](docs/framework-smoke-tests.md).
 
 [MIT](LICENSE) © Jasper Jiang and uitune contributors.

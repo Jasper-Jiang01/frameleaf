@@ -8,6 +8,21 @@ These checks ran in Chrome on macOS against local development servers. Run them 
 | [IT-Tools](https://github.com/CorentinTh/it-tools/tree/d505845f918e946ec300af7b36efc107e2f66e9e) | Vue 3.3.4, Vite 4.4.9, UnoCSS 0.65.1 | Open `/`, `/json-viewer` and `/chmod-calculator` |
 | [Flowbite Svelte](https://github.com/themesberg/flowbite-svelte/tree/85f20a048ec51598e2be099bd57b5f555fe7a5b4) | Svelte 5.55.1, SvelteKit 2.56.1, Tailwind 4.2.2, Vite 7.3.2 | Set `FATHOM_ID` to an empty string for local testing and open `/docs/components/progress` |
 
+## v1.1.0 inspection and verification
+
+Run `npm ci` and `npm pack` in uitune. In each disposable application, load the plugin from the extracted tarball's `package/scripts/vite-plugin.mjs`. These checks used the application's own Vite version, a 1440 × 970 browser viewport and the English panel.
+
+Before each edit, open the property badge. Compare the source anchor with the target file and check the impact summary in the selected document.
+
+| Selection | Observed in Chrome |
+| --- | --- |
+| Excalidraw welcome menu text | 4 instances of the same JSX location. The surrounding button's radius comes from `var(--border-radius-md)`. |
+| IT-Tools home | 86 instances of the card title and 10 of the collapsible menu arrow. |
+| IT-Tools chmod result | 1 template location, 2 selector matches. The radius has no direct declaration. The possible insertion warning identifies the shared rule. The color trace resolves to the scoped `.octal-result` declaration on line 74 with `v-bind('themeVars.primaryColor')`. |
+| Flowbite progress example | 1 instance of the inner bar in its frame. The radius trace shows `.rounded-full` with 2 selector matches. |
+
+Each successful edit reached **Verified** after the preview attribute was removed. The negative cases in `tests/live.spec.ts` also exercise a disabled HMR connection and a higher-priority CSS override. Both must report **Saved, not verified** despite the source file changing. Removing the override and rechecking must issue no additional write.
+
 ## Six writes and resets
 
 For each target, select the element, change the radius to 19px, then wait for HMR and removal of the temporary preview. Verify the reported path, the changed file and the computed style. Reset and compare both the original file bytes and the original computed radius. All six passed.
@@ -30,4 +45,4 @@ The bridge returned HTTP 422 and left the file unchanged for each of these attem
 - Replace the bound IT-Tools result color via `/quick-patch`.
 - Replace the interpolated progress width via `/quick-patch`.
 
-The last two checks used the bridge directly. The browser checks used Playwright with Alt-click or a targeted click event for nested elements. These checks cover the listed routes and properties only. The repository's automated suite in `tests/` exercises smaller regression cases without fetching these projects.
+The progress width check used the bridge directly. The other three used the panel. The browser checks used Playwright with Alt-click or a targeted click event for nested elements. These checks cover the listed routes and properties only. The repository's automated suite in `tests/` exercises smaller regression cases without fetching these projects.

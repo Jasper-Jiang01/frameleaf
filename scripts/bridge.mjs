@@ -5,6 +5,7 @@
 // - Resolves exact source file:line (Vite stamp, React 19 _debugStack, React 18 _debugSource, Vue __file)
 //   and writes verified minimal 1-line diffs back to Tailwind CSS, Scoped CSS, JSX style, or CSS rules.
 
+import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { createHash, randomBytes } from 'node:crypto'
@@ -24,7 +25,12 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const overlayClientPath = resolve(__dirname, 'overlay-client.js')
+const overlayClientPath = resolve(
+  __dirname,
+  existsSync(resolve(__dirname, 'overlay-client.js'))
+    ? 'overlay-client.js'
+    : 'packed/overlay-client.js'
+)
 
 const args = process.argv.slice(2)
 const flagValues = new Set(['--port', '--url', '--host'])
@@ -910,6 +916,92 @@ function patchDeclarations(body, tweaks) {
   return body
 }
 
+// Both the inspector and the writer use exactly the same CSS ranges.
+function* styleBlocks(file) {
+  const compact = (s) => s.replace(/\s+/g, '')
+  const styles = /\.(vue|svelte)$/i.test(file.path)
+    ? [...file.text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => [
+        m[1],
+        m.index + m[0].indexOf('>') + 1
+      ])
+    : [[file.text, 0]]
+  for (const [css, offset] of styles) {
+    const mask = css.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (m) =>
+      ' '.repeat(m.length)
+    )
+    const stack = []
+    let start = 0
+    for (const token of mask.matchAll(/[{};]/g)) {
+      const i = token.index
+      if (token[0] === '{') {
+        const header = mask.slice(start, i)
+        const sel = header.trim()
+        if (stack.length) stack.at(-1).nested = true
+        stack.push({
+          sel,
+          at: offset + start + header.length - header.trimStart().length,
+          bodyStart: offset + i + 1
+        })
+      } else if (token[0] === '}' && stack.length) {
+        const { sel, at, bodyStart, nested } = stack.pop()
+        if (!nested && stack.every((p) => /^@media\b/i.test(p.sel))) {
+          const media = stack.map((p) => compact(p.sel.slice(6))).join('|')
+          yield { file, sel, at, bodyStart, media, body: file.text.slice(bodyStart, offset + i) }
+        }
+      }
+      start = i + 1
+    }
+  }
+}
+
+async function locateStyles(rules) {
+  const found = []
+  const files = new Map()
+  for (const hint of rules.slice(0, 24)) {
+    const { path: raw, selector, media, prop } = hint || {}
+    const path = normalizeSourceRelCandidate(raw)
+    let location = null
+    if (
+      /\.(css|vue|svelte)$/i.test(path) &&
+      typeof media === 'string' &&
+      typeof prop === 'string' &&
+      /^[a-z-]{0,64}$/.test(prop)
+    ) {
+      if (!files.has(path)) {
+        const full = await safeRealTarget(path)
+        const info = full && (await stat(full).catch(() => null))
+        const text =
+          info?.isFile() && info.size <= 2 * 1024 * 1024
+            ? await readFile(full, 'utf8').catch(() => '')
+            : ''
+        files.set(path, [...styleBlocks({ path, text })])
+      }
+      const matches = files
+        .get(path)
+        .filter(
+          (r) =>
+            r.sel === selector &&
+            r.media === (media || '').replace(/\s+/g, '') &&
+            (!prop || declaration(prop).test(r.body))
+        )
+      if (matches.length === 1) {
+        const r = matches[0]
+        const decl = prop && declaration(prop).exec(r.body)
+        // An empty property asks whether the selector exists in editable source.
+        location = !decl
+          ? { path, line: lineOfOffset(r.file.text, r.at) }
+          : {
+              path,
+              line: lineOfOffset(r.file.text, r.bodyStart + decl.index + decl[0].indexOf(':')),
+              value: decl[2].trim()
+            }
+      }
+    }
+    found.push(location)
+  }
+  return found
+}
+
 async function applyQuickPatch(element, tweaks, nextText) {
   const { byPath, loadCss, preferredPath, authoritativeSource } =
     await loadSourcesForElement(element)
@@ -1098,58 +1190,41 @@ async function applyQuickPatch(element, tweaks, nextText) {
       const hits = []
       const compact = (s) => s.replace(/\s+/g, '')
       for (const file of styleHolders) {
-        const styles = file.path.endsWith('.vue')
-          ? [...file.text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => [
-              m[1],
-              m.index + m[0].indexOf('>') + 1
-            ])
-          : [[file.text, 0]]
-        for (const [css, offset] of styles) {
-          const mask = css.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (m) =>
-            ' '.repeat(m.length)
-          )
-          const stack = []
-          let start = 0
-          for (const token of mask.matchAll(/[{};]/g)) {
-            const i = token.index
-            if (token[0] === '{') {
-              const header = mask.slice(start, i)
-              const sel = header.trim()
-              if (stack.length) stack.at(-1).nested = true
-              stack.push({
-                sel,
-                at: offset + start + header.length - header.trimStart().length,
-                bodyStart: offset + i + 1
-              })
-            } else if (token[0] === '}' && stack.length) {
-              const { sel, at, bodyStart, nested } = stack.pop()
-              // A matched global/reset rule must not become the selected element's owner.
-              const targeted =
-                selectors.some(
-                  (s) => sel === s || (sel.endsWith(s) && /[\s>+~]/.test(sel.at(-s.length - 1)))
-                ) && !sel.includes(',')
-              if (targeted && !nested && stack.every((p) => /^@media\b/i.test(p.sel))) {
-                const media = stack.map((p) => compact(p.sel.slice(6))).join('|')
-                const matches = hints
-                  ? hints.some(
-                      (h) =>
-                        (!h.path || h.path === file.path) &&
-                        h.selector === sel &&
-                        compact(h.media || '') === media
-                    )
-                  : selectors.includes(sel)
-                if (matches) {
-                  const body = file.text.slice(bodyStart, offset + i)
-                  const score = tweaks.reduce((sum, t) => {
-                    const m = declaration(t.prop).exec(body)
-                    if (!m) return sum
-                    return sum + (m[2].trim() === t.before ? 2 : 1) + (m[3].includes('!') ? 4 : 0)
-                  }, 0)
-                  hits.push({ file, sel, at, bodyStart, body, score, media })
-                }
-              }
+        for (const { sel, at, bodyStart, media, body } of styleBlocks(file)) {
+          // A matched global/reset rule must not become the selected element's owner.
+          const targeted =
+            selectors.some(
+              (s) => sel === s || (sel.endsWith(s) && /[\s>+~]/.test(sel.at(-s.length - 1)))
+            ) && !sel.includes(',')
+          if (targeted) {
+            const matches = hints
+              ? hints.some(
+                  (h) =>
+                    (!h.path || h.path === file.path) &&
+                    h.selector === sel &&
+                    compact(h.media || '') === media
+                )
+              : selectors.includes(sel)
+            if (matches) {
+              const score = tweaks.reduce((sum, t) => {
+                const m = declaration(t.prop).exec(body)
+                if (!m) return sum
+                const active = hints?.some(
+                  (h) =>
+                    (!h.path || h.path === file.path) &&
+                    h.selector === sel &&
+                    compact(h.media || '') === media &&
+                    h.wins?.includes(t.prop)
+                )
+                return (
+                  sum +
+                  (active ? 100 : 0) +
+                  (m[2].trim() === t.before ? 2 : 1) +
+                  (m[3].includes('!') ? 4 : 0)
+                )
+              }, 0)
+              hits.push({ file, sel, at, bodyStart, body, score, media })
             }
-            start = i + 1
           }
         }
       }
@@ -1938,15 +2013,18 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'POST' && routePath === '/style-sources') {
+      if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
+      const { rules } = await readJson(req)
+      return send(200, await locateStyles(Array.isArray(rules) ? rules : []))
+    }
+
     if (req.method === 'POST' && routePath === '/quick-patch') {
       if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
       const { element, tweaks, nextText, clientId } = await readJson(req)
       const result = await withWriteLock(() => applyQuickPatch(element, tweaks, nextText))
       if (result.ok) {
-        if (latestSelection?.element && !result.alreadySynced) {
-          latestSelection.syncState = 'synced'
-          if (Array.isArray(tweaks) && tweaks.length) latestSelection.syncedTweaks = tweaks
-        }
+        // Only the requesting browser can verify that HMR actually updated the page.
         broadcastWs({
           type: 'applied',
           clientId: clientId || '',

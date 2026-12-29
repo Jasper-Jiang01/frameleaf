@@ -47,7 +47,10 @@
   let stagedText = undefined
   let appliedText = undefined
   let autoCommitTimer = null
-  let clearInlineTimer = null
+  let verifyTimer = null
+  let syncState = 'idle'
+  const expectedStyles = new Map()
+  let expectedText
   let scrubRafId = 0
   let isScrubbing = false
   let lastSyncedPath = ''
@@ -448,15 +451,10 @@
       deviceKind: deviceKind(),
       route: location.pathname + location.search,
       viewport: { width: window.innerWidth, height: window.innerHeight },
-      syncState:
-        pendingTweaks.length > 0 || stagedText !== undefined
-          ? 'preview'
-          : lastSyncedPath
-            ? 'synced'
-            : 'idle',
+      syncState: demoMode && pendingTweaks.length ? 'preview' : syncState,
       element: baselineDesc,
       tweaks: pendingTweaks.length > 0 ? pendingTweaks : committedTweaks,
-      syncedTweaks: committedTweaks,
+      syncedTweaks: syncState === 'synced' ? committedTweaks : [],
       ...(stagedText !== undefined
         ? { nextText: stagedText }
         : appliedText !== undefined
@@ -704,6 +702,15 @@
     .ut-status.warn { color: #b45309; background: rgba(245, 158, 11, 0.14); }
     .ut-status.show { display: block; }
 
+    .ut-trace { border-radius: 10px; background: #edf4ff; padding: 8px 10px; font-size: 11px; color:#23436c; line-height:1.45; }
+    .ut-trace summary { cursor:pointer; font-weight:600; }
+    .ut-trace.shared { color:#87410b; background:#fff1dc; }
+    #utSources { white-space:pre-wrap; overflow-wrap:anywhere; max-height:130px; overflow:auto; margin-top:6px; font:11px/1.6 ui-monospace,monospace; }
+    .ut-origin { text-overflow:ellipsis; margin-left:auto; font-size:10px; padding:1px 5px; border-radius:5px; color:#005bb9; background:#0071e312; max-width:78px; white-space:nowrap; overflow:hidden; }
+    .ut-origin[aria-pressed=true] { background:#0069d9; color:white; }
+    .ut-origin:focus-visible,summary:focus-visible { outline:2px solid #0071e3; }
+    .ut-status { overflow-wrap:anywhere; }
+    .ut-status.pending { background:#e2ebfa; color:#164d94; }
     .ut-actions { display: flex; align-items: center; gap: 6px; }
     button.primary {
       flex: 1; background: #0071e3; color: #ffffff; font-weight: 500;
@@ -743,9 +750,10 @@
         <button class="ut-tab on" id="utTabTune">${tr('外观样式', 'Appearance')}</button>
         <button class="ut-tab" id="utTabInspect">${tr('元素属性', 'Inspect')}</button>
       </div>
+      <details class="ut-trace" id="utTrace"><summary id="utImpact"></summary><div id="utSources"></div></details>
       <div class="ut-sections" id="utTuneBody"></div>
       <div class="ut-inspect-card" id="utInspectBody" style="display:none"></div>
-      <div class="ut-status" id="utStatus"></div>
+      <div class="ut-status" id="utStatus" role="status"></div>
       <div class="ut-actions" id="utActionsWrap">
         <button class="primary" id="utApplyBtn">${tr('确定同步', 'Confirm & Sync')}</button>
       </div>
@@ -799,6 +807,10 @@
   hmrToggleEl.addEventListener('click', (e) => {
     e.stopPropagation()
     autoHmr = !autoHmr
+    if (!autoHmr && autoCommitTimer) {
+      clearTimeout(autoCommitTimer)
+      autoCommitTimer = null
+    }
     try {
       sessionStorage.setItem('__uitune_autohmr', autoHmr ? '1' : '0')
     } catch {}
@@ -844,11 +856,13 @@
   }
 
   function showStatus(msg, warn = false) {
+    statusEl.dataset.state = syncState
     statusEl.textContent = msg
     statusEl.className = 'ut-status show' + (warn ? ' warn' : '')
   }
 
   function clearStatus() {
+    statusEl.dataset.state = syncState
     statusEl.className = 'ut-status'
     statusEl.textContent = ''
   }
@@ -905,42 +919,261 @@
       target.setAttribute(previewAttr, '')
       previewSheet = target.ownerDocument.createElement('style')
       target.ownerDocument.head.append(previewSheet)
-      previewSheet.sheet.insertRule('[' + previewAttr + ']:is(#' + clientId + ',*){}')
+      previewSheet.sheet.insertRule(
+        '[' + previewAttr + ']:is(#' + clientId + ',*){transition:none!important}'
+      )
     }
     return previewSheet.sheet.cssRules[0].style
   }
 
-  function matchingRules(el) {
-    const matches = []
-    const view = el.ownerDocument.defaultView
-    function visit(rules, path, media) {
-      for (const rule of rules) {
-        if (rule.selectorText) {
-          try {
-            if (el.matches(rule.selectorText))
-              matches.push({
-                path,
-                selector: rule.selectorText.replace(/\[data-v-[\w-]+\]/gi, ''),
-                media: media.join('|')
-              })
-          } catch {}
-        } else if (rule.media && view.matchMedia(rule.conditionText).matches) {
-          visit(rule.cssRules, path, [...media, rule.conditionText])
-        }
+  const traceBox = shadow.getElementById('utTrace')
+  const impact = shadow.getElementById('utImpact')
+  const sourcesBox = shadow.getElementById('utSources')
+  let trace,
+    activeProp = 'border-radius'
+
+  // Project matching selectors onto private properties. Let the browser resolve
+  // specificity, source order and !important without rewriting application CSS.
+  function scanStyles(el) {
+    const doc = el.ownerDocument,
+      view = doc.defaultView
+    const rules = [],
+      candidates = new Map()
+    let incomplete = false
+    function collect(style, rule) {
+      for (const { prop } of ALL_CONTROLS) {
+        const value = style.getPropertyValue(prop)
+        if (!value) continue
+        if (!candidates.has(prop)) candidates.set(prop, [])
+        candidates
+          .get(prop)
+          .push({ rule, prop, value, important: !!style.getPropertyPriority(prop) })
       }
     }
-    for (const sheet of el.ownerDocument.styleSheets) {
+    function visit(list, path, media = [], layer = false) {
+      for (const rule of list) {
+        if (rule.selectorText) {
+          if (rule.cssRules?.length) incomplete = true
+          try {
+            if (!el.matches(rule.selectorText)) continue
+            const raw = rule.selectorText
+            const entry = {
+              path,
+              raw,
+              selector: raw.replace(/\[data-v-[\w-]+\]/gi, ''),
+              media: media.join('|'),
+              layer,
+              wins: []
+            }
+            rules.push(entry)
+            collect(rule.style, entry)
+          } catch {}
+        } else if (rule.media && view.matchMedia(rule.media.mediaText).matches) {
+          if (rule.cssRules) visit(rule.cssRules, path, [...media, rule.media.mediaText], layer)
+        } else if (rule.constructor.name === 'CSSSupportsRule') {
+          if (view.CSS.supports(rule.conditionText)) visit(rule.cssRules, path, media, layer)
+        } else if (rule.constructor.name === 'CSSLayerBlockRule')
+          visit(rule.cssRules, path, media, true)
+        else if (
+          ['CSSImportRule', 'CSSContainerRule', 'CSSScopeRule'].includes(rule.constructor.name)
+        )
+          incomplete = true
+      }
+    }
+    for (const sheet of doc.styleSheets) {
       if (sheet.disabled || sheet.ownerNode === previewSheet) continue
       if (sheet.media.mediaText && !view.matchMedia(sheet.media.mediaText).matches) continue
       try {
-        visit(
-          sheet.cssRules,
-          sheet.ownerNode?.getAttribute('data-vite-dev-id') || sheet.href || '',
-          []
-        )
-      } catch {}
+        visit(sheet.cssRules, sheet.ownerNode?.getAttribute('data-vite-dev-id') || sheet.href || '')
+      } catch {
+        incomplete = true
+      }
     }
-    return matches
+    collect(el.style, null)
+    const winners = new Map()
+    const probe = doc.createElement('style')
+    try {
+      for (const [prop, items] of candidates) {
+        const pool = items.some((x) => x.important) ? items.filter((x) => x.important) : items
+        let best = pool.at(-1)
+        if (best.rule && pool.length > 1) {
+          if (!probe.isConnected) doc.head.append(probe)
+          const key = '--' + clientId + '-' + prop
+          try {
+            for (const [i, item] of pool.entries()) {
+              probe.sheet.insertRule(
+                item.rule.raw + '{' + key + ':' + i + '}',
+                probe.sheet.cssRules.length
+              )
+            }
+            const index = view.getComputedStyle(el).getPropertyValue(key).trim()
+            best = pool[index] || best
+            best.uncertain = !index || pool.some((x) => x.rule.layer)
+          } catch {
+            best.uncertain = true
+          }
+        }
+        winners.set(prop, best)
+        if (!best.uncertain) best.rule?.wins.push(prop)
+      }
+    } finally {
+      probe.remove()
+    }
+    return { rules, winners, candidates, incomplete }
+  }
+  function matchingRules(el) {
+    return scanStyles(el).rules.map(({ selector, media, path, wins }) => ({
+      selector,
+      media,
+      path,
+      wins
+    }))
+  }
+
+  function origin(item, prop) {
+    if (!item)
+      return ['font-size', 'font-weight', 'color'].includes(prop)
+        ? tr('继承/默认', 'Inherited/default')
+        : tr('默认', 'Default')
+    if (item.uncertain) return tr('候选', 'Candidate')
+    if (/\b(var|v-bind)\(/.test(item.location?.value || item.value)) return tr('变量', 'Variable')
+    if (!item.rule) return tr('行内', 'Inline')
+    if (
+      /\\[:[]/.test(item.rule.raw) ||
+      /^\.(?:rounded|p[xytrbl]?|m[xytrbl]?|gap|bg|text|font)-/.test(item.rule.raw)
+    )
+      return tr('工具类', 'Utility')
+    if (item.rule.layer) return tr('层', 'Layer')
+    return item.rule.media ? tr('断点', 'Media') : 'CSS'
+  }
+
+  function showTrace(prop, open = false) {
+    if (!trace) return
+    activeProp = prop
+    const { winners, candidates, stampCount, incomplete } = trace
+    const winner = winners.get(prop)
+    const possible = !winner && prop !== 'text' && trace.possibleRule
+    const count = winner?.rule?.count || possible?.count
+    const shared = stampCount > 1 || count > 1
+    traceBox.classList.toggle('shared', shared)
+    impact.textContent = [
+      ALL_CONTROLS.find((c) => c.prop === prop)?.label || tr('文案', 'Text'),
+      stampCount ? tr('同源元素 ', 'Same source ') + stampCount : tr('范围未知', 'Scope unknown'),
+      count
+        ? (possible
+            ? tr('候选规则匹配 ', 'Possible rule matches ')
+            : tr('规则匹配 ', 'Rule matches ')) + count
+        : '',
+      shared ? tr('可能联动', 'Shared') : ''
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    const source = baselineDesc.sourceFile
+    const lines = [
+      source ? source + (baselineDesc.sourceLine ? ':' + baselineDesc.sourceLine : '') : '',
+      tr(
+        '当前文档内的估算，其他页面可能复用。',
+        'Estimates for this document. Other pages may reuse this source.'
+      )
+    ]
+    for (const item of candidates.get(prop) || []) {
+      const { rule, value, important, location } = item
+      const file = location
+        ? location.path + ':' + location.line
+        : rule?.path?.split('?')[0].split('/').slice(-3).join('/')
+      lines.push(
+        (item === winner ? (item.uncertain ? '≈ ' : '✓ ') : '· ') +
+          [
+            file,
+            rule?.media,
+            rule?.raw || 'style',
+            prop + ': ' + (location?.value || value) + (important ? ' !important' : '')
+          ]
+            .filter(Boolean)
+            .join('  ')
+      )
+    }
+    if (!winner) lines.push(tr('无可定位的直接声明', 'No direct declaration found'))
+    if (possible)
+      lines.push(
+        tr('新增属性可能写入 ', 'Possible insertion into ') +
+          possible.raw +
+          '  ' +
+          possible.location.path +
+          ':' +
+          possible.location.line
+      )
+    if (incomplete)
+      lines.push(
+        tr('部分样式规则不可读或未解析', 'Some style rules are inaccessible or unsupported')
+      )
+    sourcesBox.textContent = lines.filter(Boolean).join('\n')
+    for (const btn of tuneBody.querySelectorAll('[data-origin]')) {
+      const key = btn.dataset.origin
+      btn.title = btn.textContent = origin(winners.get(key), key)
+      btn.setAttribute('aria-pressed', String(prop === key))
+    }
+    if (open) traceBox.open = true
+  }
+
+  async function refreshTrace(el) {
+    const current = (trace = scanStyles(el))
+    const doc = el.ownerDocument
+    const stamp = el.getAttribute('data-uitune-src')
+    const counts = new Map()
+    function count(selector) {
+      if (!counts.has(selector)) counts.set(selector, doc.querySelectorAll(selector).length)
+      return counts.get(selector)
+    }
+    current.stampCount = stamp ? count('[data-uitune-src="' + CSS.escape(stamp) + '"]') : 0
+    // A property absent from CSS can still be inserted into a shared rule.
+    // Confirm the selector in source first. Generated utility sheets are not
+    // insertion targets even when the browser sees a matching class.
+    const insertions = []
+    if (!el.hasAttribute('style')) {
+      const tokens = new Set(Array.from(el.classList, (name) => '.' + CSS.escape(name)))
+      if (el.id) tokens.add('#' + CSS.escape(el.id))
+      for (const rule of current.rules) {
+        if (!/\.(css|vue)(?:[?#]|$)/i.test(rule.path) || rule.selector.includes(',')) continue
+        if (!tokens.has(rule.selector.split(/[\s>+~]/).at(-1))) continue
+        insertions.push({ prop: '', rule })
+      }
+    }
+    const lookups = []
+    for (const [prop, items] of current.candidates) {
+      for (const item of items) {
+        if (!item.rule) continue
+        const rule = item.rule
+        if (current.winners.get(prop) === item) rule.count = count(rule.raw)
+        if (/\.(vue|css|svelte)(?:[?#]|$)/i.test(rule.path)) lookups.push(item)
+      }
+    }
+    lookups.push(...insertions)
+    showTrace(activeProp)
+    if (!bridgeToken || demoMode || !lookups.length) return
+    try {
+      const rules = lookups
+        .slice(0, 24)
+        .map(({ prop, rule: { path, selector, media } }) => ({ prop, path, selector, media }))
+      const res = await fetch(bridgeBase + '/style-sources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
+        body: JSON.stringify({ rules })
+      })
+      const rows = await res.json()
+      if (trace !== current || !Array.isArray(rows)) return
+      rows.forEach((row, i) => {
+        const item = lookups[i]
+        item.location = row
+        if (row && !item.prop) {
+          const rule = item.rule
+          rule.count = count(rule.raw)
+          if (!current.possibleRule || rule.count > current.possibleRule.count)
+            current.possibleRule = { ...rule, location: row }
+        }
+      })
+      showTrace(activeProp)
+    } catch {}
   }
 
   function revertDomPreview() {
@@ -978,13 +1211,11 @@
       clearTimeout(autoCommitTimer)
       autoCommitTimer = null
     }
-    if (clearInlineTimer) {
-      clearTimeout(clearInlineTimer)
-      clearInlineTimer = null
-    }
+    cancelVerification()
     const owner = initialOriginDesc
     await writes
     if (owner !== initialOriginDesc) return
+    cancelVerification()
     const hadStaged = stagedTweaks.size > 0 || stagedText !== undefined
     const resetElement = {
       ...(initialOriginDesc || baselineDesc || describe(target)),
@@ -1269,8 +1500,10 @@
   function applyLiveTweak(prop, value, syncInput = true, triggerAuto = true, delayMs = 220) {
     const target = rebindSelectedElIfReplaced()
     if (!target || !baselineDesc) return
+    if (activeProp !== prop) showTrace(prop)
     const clean = normalizeCssInput(value, prop)
-    if (!clean) return
+    if (!clean || !CSS.supports(prop, clean)) return
+    if (!demoMode && syncState !== 'preview') startDraft()
     const ctrl = ALL_CONTROLS.find((c) => c.prop === prop)
     const before = ctrl ? baselineDesc.styles[ctrl.key] || '' : ''
     previewStyle(target).setProperty(prop, clean, 'important')
@@ -1303,6 +1536,102 @@
     }
   }
 
+  function cancelVerification() {
+    clearTimeout(verifyTimer)
+    verifyTimer = null
+  }
+  function startDraft() {
+    cancelVerification()
+    syncState = 'preview'
+    clearStatus()
+  }
+
+  // Canonicalize fixed values independently: a more specific !important
+  // rule can defeat even the preview. Relative values need the target context.
+  function captureValues(target, tweaks) {
+    const doc = target.ownerDocument
+    const probe = doc.createElement('span')
+    const cs = doc.defaultView.getComputedStyle(target)
+    try {
+      return tweaks.map(({ prop, after }) => {
+        if (
+          /^-?[\d.]+(?:px)?(?:\s+-?[\d.]+(?:px)?)*$/i.test(after) ||
+          (/color$/.test(prop) && !/var\(|currentcolor|inherit/i.test(after)) ||
+          (prop === 'font-weight' && /^(normal|bold)$/.test(after))
+        ) {
+          if (!probe.isConnected) doc.head.append(probe)
+          probe.style.cssText = 'all:initial!important;display:none!important'
+          probe.style.setProperty(prop, after, 'important')
+          return [prop, doc.defaultView.getComputedStyle(probe).getPropertyValue(prop) || after]
+        }
+        const overridden = target.style.getPropertyPriority(prop) === 'important'
+        const value = !overridden && target === previewNode ? cs.getPropertyValue(prop) : after
+        return [prop, value || after]
+      })
+    } finally {
+      probe.remove()
+    }
+  }
+
+  function verifyPage(owner) {
+    cancelVerification()
+    const path = lastSyncedPath.split('/').slice(-2).join('/')
+    clearPreview()
+    syncState = 'checking'
+    showStatus(tr('已写入，校验中', 'Saved, verifying') + ' · ' + path)
+    statusEl.classList.add('pending')
+    broadcastSelection()
+    let consecutive = 0
+    const start = performance.now()
+    function check() {
+      if (
+        owner !== initialOriginDesc ||
+        !selectedEl ||
+        stagedTweaks.size ||
+        stagedText !== undefined
+      )
+        return
+      const el = rebindSelectedElIfReplaced()
+      const differences = []
+      if (!el) differences.push(tr('元素不可用', 'Element unavailable'))
+      else {
+        const cs = el.ownerDocument.defaultView.getComputedStyle(el)
+        for (const [prop, expected] of expectedStyles) {
+          const actual = cs.getPropertyValue(prop)
+          if (actual !== expected) differences.push(prop + ' ' + expected + ' ≠ ' + actual)
+        }
+        if (expectedText !== undefined && el.textContent.trim() !== expectedText.trim())
+          differences.push(tr('文案不一致', 'Text mismatch'))
+      }
+      consecutive = differences.length ? 0 : consecutive + 1
+      if (consecutive < 2 && performance.now() - start < 2200) {
+        verifyTimer = setTimeout(check, 75)
+        return
+      }
+      verifyTimer = null
+      const ok = consecutive >= 2
+      syncState = ok ? 'synced' : 'unverified'
+      if (el) {
+        baselineDesc = describe(el)
+        paintSelection(el, true)
+        void refreshTrace(el)
+        if (activeTab === 'inspect') renderInspectTab(el)
+      }
+      if (ok) showStatus(tr('✓ 页面已生效', '✓ Verified') + ' · ' + path)
+      else
+        showStatus(
+          [tr('已写入，页面未确认', 'Saved, not verified'), path, ...differences].join(' · '),
+          true
+        )
+      broadcastSelection(syncState)
+      if (ok) {
+        expectedStyles.clear()
+        expectedText = undefined
+      }
+    }
+    verifyTimer = setTimeout(check, 50)
+  }
+
   // Queue writes so an older response cannot consume a newer draft.
   const savedText = new WeakMap()
   let writes = Promise.resolve()
@@ -1327,7 +1656,9 @@
     if (!tweaksList.length && textNext === undefined) {
       if (!auto) {
         if (lastSyncedPath) {
-          showStatus(tr(`✓ 已实时热更同步至 ${lastSyncedPath}`, `✓ Synced to ${lastSyncedPath}`))
+          if (syncState === 'unverified') {
+            verifyPage(owner)
+          }
         } else {
           showStatus(tr('请先滑动或输入需要调整的参数', 'Scrub or tweak a parameter first'), true)
         }
@@ -1355,6 +1686,16 @@
     }
 
     try {
+      const target = snapshot ? null : rebindSelectedElIfReplaced()
+      const values = target ? captureValues(target, tweaksList) : []
+      // Hand the original text back to the framework before its update arrives.
+      if (
+        target &&
+        textNext !== undefined &&
+        baselineText !== null &&
+        target.textContent === textNext
+      )
+        target.textContent = baselineText
       renderHmrToggleState(true)
       const res = await fetch(bridgeBase + '/quick-patch', {
         method: 'POST',
@@ -1375,6 +1716,8 @@
       if (snapshot || owner !== initialOriginDesc) return
 
       if (!res.ok || !data.ok) {
+        syncState = 'rejected'
+        broadcastSelection()
         showStatus(
           data.error ||
             tr('未匹配到可直写的静态样式规则', 'Could not locate unique static style target'),
@@ -1383,6 +1726,8 @@
         return
       }
 
+      for (const [prop, value] of values) expectedStyles.set(prop, value)
+      if (textNext !== undefined) expectedText = textNext
       const writtenPaths =
         Array.isArray(data.paths) && data.paths.length ? data.paths : [data.path].filter(Boolean)
       lastSyncedPath = writtenPaths.join(', ')
@@ -1412,34 +1757,7 @@
         broadcastSelection()
         return
       }
-      broadcastSelection('synced')
-
-      const shortPath = writtenPaths.map((p) => String(p).split('/').slice(-2).join('/')).join(', ')
-      showStatus(
-        auto
-          ? tr(`✓ 已实时同步 · ${shortPath}`, `✓ Live synced · ${shortPath}`)
-          : tr(
-              `✓ 已按最小 Diff 写回 ${lastSyncedPath}`,
-              `✓ Minimal diff written to ${lastSyncedPath}`
-            )
-      )
-
-      if (clearInlineTimer) clearTimeout(clearInlineTimer)
-      clearInlineTimer = setTimeout(() => {
-        clearInlineTimer = null
-        if (
-          owner !== initialOriginDesc ||
-          stagedTweaks.size ||
-          stagedText !== undefined ||
-          isScrubbing
-        )
-          return
-        clearPreview()
-        const cur = rebindSelectedElIfReplaced()
-        if (!cur) return
-        baselineDesc = describe(cur)
-        paintSelection(cur, true)
-      }, 340)
+      verifyPage(owner)
     } catch (err) {
       renderHmrToggleState(false)
       if (!snapshot && owner === initialOriginDesc) {
@@ -1489,6 +1807,11 @@
       })
     }
     if (!keepOrigin) {
+      cancelVerification()
+      syncState = 'idle'
+      activeProp = 'border-radius'
+      expectedStyles.clear()
+      expectedText = undefined
       initialOriginDesc = JSON.parse(JSON.stringify(baselineDesc))
       appliedTweaks.clear()
       appliedText = undefined
@@ -1521,10 +1844,12 @@
       const inp = document.createElement('input')
       inp.type = 'text'
       inp.className = 'prose-inp'
+      inp.addEventListener('focus', () => showTrace('text'))
       inp.value = baselineDesc.text
       inp.addEventListener('input', () => {
         const cur = rebindSelectedElIfReplaced()
         if (!cur) return
+        if (!demoMode && syncState !== 'preview') startDraft()
         cur.textContent = inp.value
         stagedText = inp.value
         paintSelection(cur, true)
@@ -1566,6 +1891,14 @@
         const rawInitial = baselineDesc.styles[ctrl.key] || ''
         inp.value = ctrl.color ? formatColorDisplay(rawInitial) : rawInitial
         inputRefs.set(ctrl.prop, inp)
+        const originBtn = document.createElement('button')
+        originBtn.className = 'ut-origin'
+        originBtn.dataset.origin = ctrl.prop
+        originBtn.title = tr('查看样式来源', 'Show style source')
+        originBtn.addEventListener('pointerdown', (e) => e.stopPropagation())
+        originBtn.addEventListener('click', () => showTrace(ctrl.prop, true))
+        lbl.append(originBtn)
+        inp.addEventListener('focus', () => showTrace(ctrl.prop))
 
         // Figma / Xcode SwiftUI horizontal drag scrubbing on label
         if (ctrl.scrub) {
@@ -1628,7 +1961,10 @@
         })
         inp.addEventListener('change', () => {
           if (isValidLiveCssInput(inp.value, ctrl.prop)) {
-            applyLiveTweak(ctrl.prop, inp.value, true, true, 80)
+            // Input already staged this edit. Blurring to click Reset must not
+            // resubmit it or change the panel height under the pointer.
+            if (!ctrl.color) inp.value = normalizeCssInput(inp.value, ctrl.prop)
+            if (stagedTweaks.has(ctrl.prop)) scheduleAutoCommit(80)
           }
         })
         inp.addEventListener('keydown', (ke) => {
@@ -1681,6 +2017,7 @@
     }
 
     if (activeTab === 'inspect') renderInspectTab(el)
+    void refreshTrace(el)
     panelEl.classList.add('open')
     paintSelection(el, true)
     broadcastSelection()
@@ -1711,10 +2048,7 @@
         revertDomPreview()
       }
     }
-    if (clearInlineTimer) {
-      clearTimeout(clearInlineTimer)
-      clearInlineTimer = null
-    }
+    cancelVerification()
     clearPreview()
     selectedEl = el
     const stamped = el.closest?.('[data-uitune-src]')
@@ -1754,6 +2088,7 @@
       setTimeout(() => {
         const cur = rebindSelectedElIfReplaced()
         if (cur && stagedTweaks.size === 0 && stagedText === undefined) {
+          void refreshTrace(cur)
           baselineDesc = describe(cur)
           paintSelection(cur, true)
         }
@@ -1770,7 +2105,12 @@
       const baseDisp = ctrl.color
         ? formatColorDisplay(baselineDesc.styles[ctrl.key] || '')
         : baselineDesc.styles[ctrl.key] || ''
-      if (norm && norm !== baseDisp && isValidLiveCssInput(inp.value, prop)) {
+      if (
+        norm &&
+        norm !== baseDisp &&
+        stagedTweaks.has(prop) &&
+        isValidLiveCssInput(inp.value, prop)
+      ) {
         applyLiveTweak(prop, norm, true, false)
       } else if (norm && isValidLiveCssInput(inp.value, prop) && !ctrl.color) {
         inp.value = norm
@@ -1858,9 +2198,15 @@
       true
     )
   }
+  let resizeTimer
   window.addEventListener('resize', () => {
     const cur = rebindSelectedElIfReplaced()
     if (cur) paintSelection(cur, true)
+    clearTimeout(resizeTimer)
+    if (cur)
+      resizeTimer = setTimeout(() => {
+        if (cur === selectedEl && cur.isConnected) void refreshTrace(cur)
+      }, 150)
   })
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
