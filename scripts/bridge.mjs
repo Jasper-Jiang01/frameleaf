@@ -883,13 +883,16 @@ function declaration(prop) {
 }
 function patchDeclarations(body, tweaks) {
   // Do not treat a semicolon inside a string or comment as a declaration boundary.
-  if (/\/\*|"(?:\\.|[^"\\])*;|'(?:\\.|[^'\\])*;/.test(body)) return null
+  const quoted = body.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g) || []
+  if (body.includes('/*') || quoted.some((s) => s.includes(';')) || /\{[^}]*;/.test(body))
+    return null
   for (const t of tweaks) {
     const value = rgbToHexIfPossible(t.after, t.prop)
     const hits = [...body.matchAll(declaration(t.prop))]
     if (hits.length > 1) return null
     if (hits.length) {
       const m = hits[0]
+      if (/[{}]|\b(?:v-bind|var)\s*\(/i.test(m[2])) return null
       const at = m.index + m[0].length - m[2].length - m[3].length
       body = body.slice(0, at) + value + body.slice(at + m[2].length)
     } else {
@@ -938,6 +941,16 @@ async function applyQuickPatch(element, tweaks, nextText) {
         error: 'Source location changed or ambiguous. Reselect the element.'
       }
   }
+  if (
+    locked &&
+    source.path.endsWith('.svelte') &&
+    tweaks?.some((t) =>
+      new RegExp('\\sstyle:' + escapeRe(t.prop) + '(?=[=\\s/>|]|$)').test(
+        source.text.slice(locked.insertPos, locked.tagEnd)
+      )
+    )
+  )
+    return { ok: false, error: 'This property is controlled by a Svelte directive.' }
   const owns = (file, t) => !locked || (file === source && t.tagStart === locked.tagStart)
   if (tweaks?.length && selectors.length && !locked?.hasStyleAttr) await loadCss(hints)
   const sources = [...byPath.values()]

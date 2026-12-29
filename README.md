@@ -74,6 +74,10 @@ export default defineConfig({
 
 > `uitune/vite` mounts `/__uitune*` and `/__uitune_ws` **same-origin** directly onto Vite's own dev server — no extra proxy port needed, and `vite --host` works out of the box on real phones over Wi-Fi!
 
+In a monorepo, use `uitune({ sourceRoot: '..' })` when the Vite app and shared components are siblings. This expands the bridge's editable directory to the parent. Use the smallest trusted root. By default only the app is editable.
+
+SvelteKit examples in same-origin frames can be selected with Alt/Option + click. Editing a shared component affects all its instances. Runtime bindings such as `v-bind()` and Svelte interpolations are protected when editing adjacent literal values.
+
 #### Option B: Next.js, Webpack, Rspack, or Custom Electron / Tauri (`uitune/client`)
 
 1. Import `uitune/client` in your app's root layout or client entry (auto no-ops in SSR and `NODE_ENV === 'production'`):

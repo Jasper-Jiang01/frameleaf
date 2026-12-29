@@ -1,4 +1,6 @@
 export interface UituneViteOptions {
+  /** Explicit editable workspace root relative to Vite root. Defaults to the Vite app only. */
+  sourceRoot?: string
   /** Fixed local port for the internal uitune sync daemon (defaults to ephemeral `0`). */
   port?: number
   /** Expose LAN IP & mobile QR pairing endpoint (auto-enabled when Vite `server.host` is truthy). */
@@ -20,7 +22,11 @@ export function uitune(options?: UituneViteOptions): {
   apply?: 'serve' | 'build'
   enforce?: 'pre' | 'post'
   configResolved?: (config: any) => void
-  transform?: (code: string, id: string) => { code: string; map: null } | null
+  transform?: (
+    code: string,
+    id: string,
+    context?: { ssr?: boolean }
+  ) => { code: string; map: null } | null
   configureServer?: (server: any) => void
   transformIndexHtml?: (html: string) => Promise<any> | any
 }

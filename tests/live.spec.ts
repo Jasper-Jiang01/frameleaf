@@ -177,3 +177,38 @@ test('Vue SFC resets combined edits, repeats inline writes and isolates the acti
     }
   )
 })
+
+test('Same-origin component preview frames support picking, live preview and reset', async ({
+  page
+}) => {
+  const original = 'export default function App(){return <button>Save</button>}'
+  await liveApp(
+    page,
+    {
+      'main.jsx':
+        'import {createRoot} from "react-dom/client"; import App from "./App.jsx";const frame=document.createElement("iframe");document.body.append(frame);createRoot(frame.contentDocument.body).render(<App/>)',
+      'App.jsx': original
+    },
+    async (read) => {
+      const frame = page.frameLocator('iframe')
+      const button = frame.locator('button')
+      const h = hud(page)
+      const before = await button.evaluate((el) => getComputedStyle(el).borderRadius)
+      await button.click({ modifiers: ['Alt'] })
+      await h.radius.fill('21')
+      await expect(button).toHaveCSS('border-radius', '21px')
+      await expect.poll(() => read('App.jsx')).toContain('21px')
+      await expect
+        .poll(() =>
+          button.evaluate((el) =>
+            el.getAttributeNames().some((k) => k.startsWith('data-uitune-ut_'))
+          )
+        )
+        .toBe(false)
+      await expect(button).toHaveCSS('border-radius', '21px')
+      await h.reset()
+      await expect.poll(() => read('App.jsx')).toBe(original)
+      await expect(button).toHaveCSS('border-radius', before)
+    }
+  )
+})

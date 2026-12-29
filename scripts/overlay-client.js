@@ -110,14 +110,14 @@
   document.documentElement.appendChild(overlayRoot)
 
   function isOverlayEl(el) {
-    if (!(el instanceof Element)) return true
+    if (el?.nodeType !== 1) return true
     return Boolean(el.closest('[data-uitune-overlay="1"]') || el.closest('[data-fl-overlay="1"]'))
   }
 
   function isOverlayEvent(e) {
     const path = typeof e.composedPath === 'function' ? e.composedPath() : []
     for (const node of path) {
-      if (node instanceof Element && isOverlayEl(node)) return true
+      if (node?.nodeType === 1 && isOverlayEl(node)) return true
     }
     return isOverlayEl(e.target)
   }
@@ -147,34 +147,50 @@
     })
   }
 
+  function pageRect(el) {
+    const rect = el.getBoundingClientRect()
+    const frame = el.ownerDocument === document ? null : el.ownerDocument.defaultView?.frameElement
+    if (!frame) return rect
+    const box = frame.getBoundingClientRect()
+    const sx = box.width / frame.offsetWidth || 1
+    const sy = box.height / frame.offsetHeight || 1
+    return new DOMRect(
+      box.left + (frame.clientLeft + rect.left) * sx,
+      box.top + (frame.clientTop + rect.top) * sy,
+      rect.width * sx,
+      rect.height * sy
+    )
+  }
   function paintHover(el) {
     if (!el || !el.isConnected) {
       hoverBox.style.display = 'none'
       return
     }
-    const r = el.getBoundingClientRect()
+    const r = pageRect(el)
     setRect(hoverBox, r.left, r.top, r.width, r.height)
   }
 
   function rebindSelectedElIfReplaced() {
-    if (selectedEl && selectedEl.isConnected) return selectedEl
     if (!selectedHint) return null
+    const doc = selectedHint.frame ? selectedHint.frame.contentDocument : document
+    if (!doc || selectedHint.frame?.isConnected === false) return null
+    if (selectedEl?.isConnected && selectedEl.ownerDocument === doc) return selectedEl
     let found = null
     if (selectedHint.id) {
-      const byId = document.getElementById(selectedHint.id)
+      const byId = doc.getElementById(selectedHint.id)
       if (byId && !isOverlayEl(byId)) found = byId
     }
     if (!found && selectedHint.srcAttr) {
-      const list = [
-        ...document.querySelectorAll(`[data-uitune-src="${selectedHint.srcAttr}"]`)
-      ].filter((n) => !isOverlayEl(n))
+      const list = [...doc.querySelectorAll(`[data-uitune-src="${selectedHint.srcAttr}"]`)].filter(
+        (n) => !isOverlayEl(n)
+      )
       if (list.length === 1) found = list[0]
       else if (list.length > 1) {
         found = list.find((n) => (n.textContent || '').trim() === selectedHint.text) || list[0]
       }
     }
     if (found) selectedEl = found
-    return selectedEl
+    return found
   }
 
   function paintSelection(el, showGuides = true) {
@@ -183,7 +199,7 @@
       hideBoxModel()
       return
     }
-    const r = target.getBoundingClientRect()
+    const r = pageRect(target)
     if (!r.width && !r.height) {
       hideBoxModel()
       return
@@ -341,7 +357,7 @@
   }
 
   function describe(el) {
-    const r = el.getBoundingClientRect()
+    const r = pageRect(el)
     const cs = getComputedStyle(el)
     const src = sourceOf(el)
     const directText =
@@ -816,7 +832,7 @@
 
   function autoPositionHudFor(el) {
     if (userDraggedHud || isMobileDevice() || !el) return
-    const r = el.getBoundingClientRect()
+    const r = pageRect(el)
     const overlapsRightBottom =
       r.right > window.innerWidth - 360 && r.bottom > Math.max(120, window.innerHeight - 540)
     const targetX = overlapsRightBottom ? -Math.max(0, window.innerWidth - 362) : 0
@@ -887,8 +903,8 @@
       clearPreview()
       previewNode = target
       target.setAttribute(previewAttr, '')
-      previewSheet = document.createElement('style')
-      document.head.append(previewSheet)
+      previewSheet = target.ownerDocument.createElement('style')
+      target.ownerDocument.head.append(previewSheet)
       previewSheet.sheet.insertRule('[' + previewAttr + ']:is(#' + clientId + ',*){}')
     }
     return previewSheet.sheet.cssRules[0].style
@@ -896,6 +912,7 @@
 
   function matchingRules(el) {
     const matches = []
+    const view = el.ownerDocument.defaultView
     function visit(rules, path, media) {
       for (const rule of rules) {
         if (rule.selectorText) {
@@ -907,14 +924,14 @@
                 media: media.join('|')
               })
           } catch {}
-        } else if (rule.media && matchMedia(rule.conditionText).matches) {
+        } else if (rule.media && view.matchMedia(rule.conditionText).matches) {
           visit(rule.cssRules, path, [...media, rule.conditionText])
         }
       }
     }
     for (const sheet of el.ownerDocument.styleSheets) {
       if (sheet.disabled || sheet.ownerNode === previewSheet) continue
-      if (sheet.media.mediaText && !matchMedia(sheet.media.mediaText).matches) continue
+      if (sheet.media.mediaText && !view.matchMedia(sheet.media.mediaText).matches) continue
       try {
         visit(
           sheet.cssRules,
@@ -1702,6 +1719,7 @@
     selectedEl = el
     const stamped = el.closest?.('[data-uitune-src]')
     selectedHint = {
+      frame: el.ownerDocument === document ? null : el.ownerDocument.defaultView?.frameElement,
       srcAttr: stamped ? stamped.getAttribute('data-uitune-src') || '' : '',
       id: el.id || '',
       tag: el.tagName.toLowerCase(),
@@ -1764,60 +1782,82 @@
   // ==========================================================================
   // Pointer, Touch & Keyboard Listeners
   // ==========================================================================
-  document.addEventListener(
-    'pointermove',
-    (e) => {
-      if (mode !== 'pick' && !e.altKey) {
-        if (hoverBox.style.display !== 'none') hoverBox.style.display = 'none'
-        return
-      }
-      if (isOverlayEvent(e)) {
-        if (hoverBox.style.display !== 'none') hoverBox.style.display = 'none'
-        return
-      }
-      const target = e.target instanceof Element ? e.target : null
-      hoveredEl = target
-      paintHover(target)
-    },
-    true
-  )
+  // Component galleries render examples in same-origin frames. Bind each
+  // document once and leave cross-origin or independently instrumented frames alone.
+  const boundDocs = new WeakSet()
+  function bindPicker(doc) {
+    if (!doc?.defaultView || boundDocs.has(doc)) return
+    boundDocs.add(doc)
+    const canPick = (e) =>
+      (mode === 'pick' || e.altKey) &&
+      (doc === document ||
+        (!doc.defaultView.__uituneActive && e.target?.closest?.('[data-uitune-src]')))
+    doc.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!canPick(e)) {
+          if (hoverBox.style.display !== 'none') hoverBox.style.display = 'none'
+          return
+        }
+        if (isOverlayEvent(e)) {
+          if (hoverBox.style.display !== 'none') hoverBox.style.display = 'none'
+          return
+        }
+        const target = e.target?.nodeType === 1 ? e.target : null
+        hoveredEl = target
+        paintHover(target)
+      },
+      true
+    )
 
-  function interceptPickPointerDown(e) {
-    if (mode !== 'pick' && !e.altKey) return
-    if (typeof e.button === 'number' && e.button !== 0) return
-    if (isOverlayEvent(e)) return
-    e.preventDefault()
-    e.stopPropagation()
-    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation()
-  }
-
-  document.addEventListener('pointerdown', interceptPickPointerDown, true)
-  document.addEventListener('mousedown', interceptPickPointerDown, true)
-
-  document.addEventListener(
-    'click',
-    (e) => {
-      if (mode !== 'pick' && !e.altKey) return
+    function interceptPickPointerDown(e) {
+      if (!canPick(e)) return
+      if (typeof e.button === 'number' && e.button !== 0) return
       if (isOverlayEvent(e)) return
-      const target = e.target instanceof Element ? e.target : null
-      if (!target) return
       e.preventDefault()
       e.stopPropagation()
       if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation()
-      selectElement(target)
-    },
-    true
-  )
+    }
 
-  window.addEventListener(
-    'scroll',
-    () => {
-      const cur = rebindSelectedElIfReplaced()
-      if (cur) paintSelection(cur, true)
-      if (hoveredEl && mode === 'pick') paintHover(hoveredEl)
-    },
-    true
-  )
+    doc.addEventListener('pointerdown', interceptPickPointerDown, true)
+    doc.addEventListener('mousedown', interceptPickPointerDown, true)
+
+    doc.addEventListener(
+      'click',
+      (e) => {
+        if (!canPick(e)) return
+        if (isOverlayEvent(e)) return
+        const target = e.target?.nodeType === 1 ? e.target : null
+        if (!target) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation()
+        selectElement(target)
+      },
+      true
+    )
+
+    doc.defaultView.addEventListener(
+      'scroll',
+      () => {
+        const cur = rebindSelectedElIfReplaced()
+        if (cur) paintSelection(cur, true)
+        if (hoveredEl && mode === 'pick') paintHover(hoveredEl)
+      },
+      true
+    )
+  }
+  bindPicker(document)
+  if (!demoMode) {
+    for (const frame of document.querySelectorAll('iframe')) bindPicker(frame.contentDocument)
+    document.addEventListener(
+      'load',
+      (e) => {
+        if (e.target?.localName === 'iframe') bindPicker(e.target.contentDocument)
+      },
+      true
+    )
+  }
   window.addEventListener('resize', () => {
     const cur = rebindSelectedElIfReplaced()
     if (cur) paintSelection(cur, true)

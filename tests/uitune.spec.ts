@@ -672,3 +672,74 @@ test('Disk writes reject stale coordinates, dynamic bindings and ambiguous style
     await rm(work, { recursive: true, force: true })
   }
 })
+
+test('The Vite plugin skips generated assets and limits edits to the configured source root', () => {
+  const root = resolve('workspace/app')
+  const shared = resolve(root, '../ui/Panel.svelte')
+  const code = '<button>Toggle</button>'
+  const app = uituneVitePlugin()
+  app.configResolved!({ root })
+  expect(app.transform!(code, shared)).toBeNull()
+  const workspace = uituneVitePlugin({ sourceRoot: '..' })
+  workspace.configResolved!({ root, plugins: [{ name: 'vite-plugin-sveltekit-setup' }] })
+  expect(workspace.transform!(code, shared)?.code).toContain(
+    'data-uitune-src="ui/Panel.svelte:1:1"'
+  )
+  expect(workspace.transform!(code, resolve(root, '../../outside/Panel.svelte'))).toBeNull()
+  for (const query of ['?raw', '?import&raw', '?url', '?svelte&type=style', '?vue&type=template']) {
+    expect(
+      workspace.transform!('export default "<button>Toggle</button>"', shared + query)
+    ).toBeNull()
+  }
+  const client = resolve(root, 'node_modules/vite/dist/client/client.mjs')
+  expect(workspace.transform!('export {}', client)?.code).toContain('/__uitune.js')
+  expect(workspace.transform!('export {}', client, { ssr: true })).toBeNull()
+  expect(app.transform!('export {}', client)).toBeNull()
+})
+
+test('Only static declarations beside Vue theme and Svelte progress bindings are writable', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'uitune-bindings-'))
+  const child = spawn(process.execPath, [resolve('scripts/bridge.mjs'), dir, '--port', '0'])
+  try {
+    const info = await waitBridgeReady(child)
+    for (const [file, source, dynamic] of [
+      [
+        'Result.vue',
+        '<template><div class="result"></div></template>\n<style scoped>.result {color: v-bind(\'theme.primary\'); padding: 5px;}</style>',
+        'color'
+      ],
+      ['Bar.svelte', '<div style="width: {state.current}%; padding: 5px;"></div>', 'width'],
+      ['Row.svelte', '<div style:width={state.current} style="padding: 5px;"></div>', 'width'],
+      [
+        'Panel.vue',
+        '<template><div style="color:var(--accent); padding: 5px;"></div></template>',
+        'color'
+      ]
+    ]) {
+      const path = join(dir, file)
+      await writeFile(path, source)
+      const post = async (prop: string) =>
+        fetch(info.url + '/quick-patch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': info.token },
+          body: JSON.stringify({
+            element: {
+              sourceFile: file,
+              tag: 'div',
+              sourceLine: 1,
+              sourceCol: source.indexOf('<div') + 1,
+              className: 'result'
+            },
+            tweaks: [{ prop, before: '5px', after: prop === 'color' ? '#123456' : '12px' }]
+          })
+        })
+      expect((await post(dynamic)).status, file).toBe(422)
+      expect(await readFile(path, 'utf8')).toBe(source)
+      expect((await post('padding')).status, file).toBe(200)
+      expect(await readFile(path, 'utf8')).toBe(source.replace('5px', '12px'))
+    }
+  } finally {
+    child.kill('SIGTERM')
+    await rm(dir, { recursive: true, force: true })
+  }
+})

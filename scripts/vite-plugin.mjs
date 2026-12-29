@@ -507,6 +507,7 @@ export function uitune(options = {}) {
   let viteOriginUrl = ''
   let viteLanOriginUrl = ''
   let projectRoot = process.cwd()
+  let svelteKit = false
   const token = options.token || randomBytes(12).toString('hex')
 
   return {
@@ -514,13 +515,38 @@ export function uitune(options = {}) {
     apply: 'serve',
     enforce: 'pre',
     configResolved(config) {
-      projectRoot = config.root || process.cwd()
+      projectRoot = resolve(config.root || process.cwd(), options.sourceRoot || '.')
+      svelteKit = !!config.plugins?.some((p) => p.name?.startsWith('vite-plugin-sveltekit-'))
     },
-    transform(code, id) {
-      if (options.stampSource === false) return null
-      const cleanId = id.split('?')[0]
+    transform(code, id, context) {
+      const [cleanId, query] = id.split('?')
+      // SvelteKit renders its own HTML without calling transformIndexHtml.
+      if (svelteKit && !context?.ssr && cleanId.endsWith('/vite/dist/client/client.mjs')) {
+        const config = JSON.stringify({
+          bridgeUrl: '/__uitune',
+          autoSync: options.autoSync,
+          startInPick: options.startInPick
+        })
+        return {
+          code: `${code}
+          if(typeof document !== 'undefined' && !window.__uituneActive){
+            window.__UITUNE__ = ${config}
+            const probe = document.createElement('script')
+            probe.src = '/__uitune.js'
+            document.head.append(probe)
+          }`,
+          map: null
+        }
+      }
+      // Vite asset modules contain generated JS strings, not template source.
+      if (
+        options.stampSource === false ||
+        /(?:^|&)(?:raw|url|worker|sharedworker|inline|type|vue|svelte)(?:=|&|$)/.test(query || '')
+      )
+        return null
       if (
         cleanId.includes('node_modules') ||
+        cleanId.includes('/.svelte-kit/') ||
         cleanId.startsWith('\0') ||
         !/\.(tsx|jsx|vue|svelte|astro)$/i.test(cleanId)
       ) {

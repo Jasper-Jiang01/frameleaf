@@ -74,6 +74,10 @@ export default defineConfig({
 
 > `uitune/vite` 直接挂载在 Vite 自身的开发中间件与同源端口上，**无需额外打开代理端口**；开启 `vite --host` 时，手机连同一 Wi-Fi 打开 Vite 局域网地址即可原生双向实时同步！
 
+在多包仓库中，如果 Vite 应用与共享组件目录同级，可用 `uitune({ sourceRoot: '..' })` 将可编辑范围扩展到父目录。请只指定必要且可信的目录。默认仅允许编辑应用目录。
+
+SvelteKit 同源 iframe 中的示例也支持 Alt/Option + 点击选取。修改共享组件会影响所有实例。调整相邻的静态值时，工具会保留 `v-bind()` 和 Svelte 插值等运行时绑定。
+
 #### 方式 B：Next.js / Webpack / Rspack / 自定义客户端工程（`uitune/client`）
 
 1. 在应用入口文件（如 `app/layout.tsx` 或 `src/main.tsx`）中加入开发态导入（内置 SSR 与 `production` 环境自动静默保护）：
