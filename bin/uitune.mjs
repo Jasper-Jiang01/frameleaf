@@ -16,7 +16,11 @@ import { renderQrTerminal } from '../scripts/qr.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const pkgRoot = resolve(__dirname, '..')
-const bridgeScript = resolve(pkgRoot, 'scripts', 'bridge.mjs')
+const bridgeScript = resolve(
+  pkgRoot,
+  'scripts',
+  existsSync(resolve(pkgRoot, 'scripts', 'bridge.mjs')) ? 'bridge.mjs' : 'packed/bridge.mjs'
+)
 const mcpScript = resolve(pkgRoot, 'scripts', 'mcp.mjs')
 
 const rawArgs = process.argv.slice(2)

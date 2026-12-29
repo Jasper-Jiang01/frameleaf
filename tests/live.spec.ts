@@ -342,3 +342,159 @@ test('An overriding rule cannot falsely verify a saved inline style and retry do
     }
   )
 })
+
+// Scope tests use the same elements so a shared selector or a wrong template
+// cannot pass by updating the selected button alone.
+const scopeApp = {
+  'main.jsx':
+    'import {createRoot} from "react-dom/client";import App from "./App.jsx";import "./theme.css";createRoot(document.getElementById("app")).render(<App/>)',
+  'App.jsx': [
+    'function Item({name}){return <button className="pill" data-id={name}>{name}</button>}',
+    'export default function App(){return <><Item name="a"/><Item name="b"/><button className="pill">Other</button><i>Accent</i></>}'
+  ].join('\n'),
+  'theme.css':
+    ':root{--corner:4px;--Corner:9px}\n.pill {border-radius:var(--corner)}\ni {border-radius:var(--corner)}\n'
+}
+for (const scope of ['instance', 'component', 'global']) {
+  test('Scoped save, verification and exact undo for ' + scope, async ({ page }) => {
+    await liveApp(page, scopeApp, async (read) => {
+      const panel = page.locator('#__uitune_hud_host')
+      const h = hud(page)
+      const sizes = () =>
+        page
+          .locator('#app > *')
+          .evaluateAll((list) => list.map((el) => getComputedStyle(el).borderRadius))
+      await h.pick('[data-id="b"]')
+      await panel.locator('[data-scope="' + scope + '"]').click()
+      const hint = panel.locator('#utScopeHint')
+      await expect(hint).toContainText(
+        scope === 'instance' ? 'data-id="b"' : scope === 'component' ? 'App.jsx:1' : '--corner'
+      )
+      await h.radius.fill('22')
+      if (scope === 'global') {
+        await h.radius.press('Enter')
+        await page.waitForTimeout(450)
+        expect(await read('theme.css')).toBe(scopeApp['theme.css'])
+        expect(await sizes()).toEqual(['4px', '22px', '4px', '4px'])
+        await panel.locator('#utApplyBtn').click()
+      }
+      await expect(panel.locator('#utStatus')).toHaveAttribute('data-state', 'synced')
+      expect(await sizes()).toEqual(
+        scope === 'global'
+          ? Array(4).fill('22px')
+          : [scope === 'component' ? '22px' : '4px', '22px', '4px', '4px']
+      )
+      if (scope === 'component') {
+        expect(await read('App.jsx')).toContain('borderRadius')
+        expect(await read('theme.css')).toBe(scopeApp['theme.css'])
+      } else {
+        expect(await read('App.jsx')).toBe(scopeApp['App.jsx'])
+        if (scope === 'global')
+          expect(await read('theme.css')).toBe(scopeApp['theme.css'].replace('4px', '22px'))
+        else {
+          await h.radius.fill('24')
+          await expect(panel.locator('#utStatus')).toHaveAttribute('data-state', 'synced')
+          expect(await sizes()).toEqual(['4px', '24px', '4px', '4px'])
+          expect((await read('theme.css')).match(/uitune:instance/g)).toHaveLength(1)
+        }
+      }
+      await h.reset()
+      await expect.poll(() => read('theme.css')).toBe(scopeApp['theme.css'])
+      await expect.poll(() => read('App.jsx')).toBe(scopeApp['App.jsx'])
+      await expect.poll(sizes).toEqual(Array(4).fill('4px'))
+    })
+  })
+}
+
+test('Ambiguous and stale edit targets cannot silently fall back to shared writes', async ({
+  page
+}) => {
+  const css = scopeApp['theme.css'] + ':root {--corner:4px}'
+  await liveApp(page, { ...scopeApp, 'theme.css': css }, async (read) => {
+    const h = hud(page),
+      panel = page.locator('#__uitune_hud_host')
+    await h.pick('#app > button:last-of-type')
+    await panel.locator('[data-scope="instance"]').click()
+    await expect(panel.locator('#utScopeHint')).toContainText('unique')
+    await h.radius.fill('31')
+    await panel.locator('#utApplyBtn').click()
+    await panel.locator('[data-scope="global"]').click()
+    await expect(panel.locator('#utScopeHint')).toContainText('direct global variable')
+    await h.radius.fill('32')
+    await panel.locator('#utApplyBtn').click()
+    await h.pick('[data-id="a"]')
+    await panel.locator('[data-scope="instance"]').click()
+    await h.radius.fill('33')
+    await page.locator('[data-id="b"]').evaluate((el) => el.setAttribute('data-id', 'a'))
+    await expect(panel.locator('#utStatus')).toHaveAttribute('data-state', 'rejected')
+    expect(await read('App.jsx')).toBe(scopeApp['App.jsx'])
+    expect(await read('theme.css')).toBe(css)
+  })
+})
+
+test('An identical Vite sheet in a blank frame follows real HMR and reset, preserving other frames', async ({
+  page
+}) => {
+  const main =
+    'import {createRoot} from "react-dom/client";import App from "./App.jsx";import "./theme.css";for(let i=0;i<2;i++){const frame=document.createElement("iframe");document.body.append(frame);const sheet=document.querySelector("style[data-vite-dev-id]").cloneNode(true);if(i)sheet.textContent+="\\ni{font-size:15px}";frame.contentDocument.head.append(sheet);createRoot(frame.contentDocument.body).render(<App/>)}'
+  await liveApp(page, { ...scopeApp, 'main.jsx': main }, async (read) => {
+    const panel = page.locator('#__uitune_hud_host')
+    const first = page.frameLocator('iframe').first().locator('[data-id="a"]')
+    const other = page.frameLocator('iframe').last().locator('[data-id="a"]')
+    await first.click({ modifiers: ['Alt'] })
+    await panel.locator('[data-scope="global"]').click()
+    await hud(page).radius.fill('13')
+    await panel.locator('#utApplyBtn').click()
+    await expect(panel.locator('#utStatus')).toHaveAttribute('data-state', 'synced')
+    await expect(first).toHaveCSS('border-radius', '13px')
+    await expect(other).toHaveCSS('border-radius', '4px')
+    await hud(page).reset()
+    await expect.poll(() => read('theme.css')).toBe(scopeApp['theme.css'])
+    await expect(first).toHaveCSS('border-radius', '4px')
+  })
+})
+
+test('Unsafe scopes, unsupported selectors and unconfirmed or stale tokens fail without writes', async ({
+  page
+}) => {
+  await liveApp(page, scopeApp, async (read) => {
+    const statuses = await page.locator('[data-id="a"]').evaluate(async (el) => {
+      const bridge = (window as any).__UITUNE__
+      const [sourceFile, line, col] = el.getAttribute('data-uitune-src')!.split(':')
+      const element = {
+        sourceFile,
+        sourceExact: true,
+        sourceLine: +line,
+        sourceCol: +col,
+        tag: 'button'
+      }
+      const token = { name: '--corner', value: '4px', path: 'theme.css', prop: 'border-radius' }
+      const statuses = []
+      for (const [scope, target] of [
+        ['global', token],
+        ['global', { ...token, value: '8px', confirmed: true }],
+        ['global', { ...token, name: '--CORNER', confirmed: true }],
+        ['instance', { path: 'theme.css', count: 1, selector: '.pill' }],
+        ['instance', { path: 'theme.css', count: 2, selector: '#a' }],
+        ['instance', { path: 'theme.css', count: 1, selector: '#a, .pill' }],
+        ['unknown', {}]
+      ]) {
+        const res = await fetch(bridge.bridgeUrl + '/quick-patch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridge.token },
+          body: JSON.stringify({
+            scope,
+            target,
+            element,
+            tweaks: [{ prop: 'border-radius', before: '4px', after: '31px' }]
+          })
+        })
+        statuses.push(res.status)
+      }
+      return statuses
+    })
+    expect(statuses).toEqual(Array(7).fill(422))
+    expect(await read('theme.css')).toBe(scopeApp['theme.css'])
+    expect(await read('App.jsx')).toBe(scopeApp['App.jsx'])
+  })
+})

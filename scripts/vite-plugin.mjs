@@ -6,6 +6,7 @@
 // - Lexically stamps JSX/Vue/Svelte/Astro start tags with `data-uitune-src="src/Card.tsx:17:5"`
 //   via VLQ source-map line+column lookup while skipping JS strings, comments, and template literals.
 
+import { existsSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { spawn } from 'node:child_process'
@@ -15,7 +16,10 @@ import { dirname, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const bridgeScript = resolve(__dirname, 'bridge.mjs')
+const bridgeScript = resolve(
+  __dirname,
+  existsSync(resolve(__dirname, 'bridge.mjs')) ? 'bridge.mjs' : 'packed/bridge.mjs'
+)
 
 const INTRINSIC_TAGS = new Set([
   'div',

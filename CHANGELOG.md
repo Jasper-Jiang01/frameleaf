@@ -2,6 +2,13 @@
 
 All notable changes to `uitune` are documented in this file.
 
+## [1.2.0]
+
+- Choose Instance, Component or Global in the local inspector. Auto keeps the existing writeback behavior.
+- Target one mounted instance using a unique selector or edit the exact template shared by its instances. Ambiguous targets stop the edit.
+- Confirm a single static CSS variable definition explicitly. Recheck the root value and selected property after HMR. Forward actual stylesheet updates to identical copies in same-origin blank example frames.
+- Extend browser and bridge regression tests for isolation, stale targets, confirmation and undo. Minify the packaged bridge with the existing development toolchain.
+
 ## [1.1.0]
 
 ### Added

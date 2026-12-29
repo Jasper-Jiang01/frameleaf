@@ -46,6 +46,9 @@
   const appliedTweaks = new Map() // prop -> { prop, before, after } (for true HMR Undo)
   let stagedText = undefined
   let appliedText = undefined
+  let scope = 'auto'
+  let scopePlan = null
+  let expectedTarget = null
   let autoCommitTimer = null
   let verifyTimer = null
   let syncState = 'idle'
@@ -179,6 +182,12 @@
     if (!doc || selectedHint.frame?.isConnected === false) return null
     if (selectedEl?.isConnected && selectedEl.ownerDocument === doc) return selectedEl
     let found = null
+    if (selectedHint.instance) {
+      const matches = doc.querySelectorAll(selectedHint.instance)
+      if (matches.length !== 1) return null
+      selectedEl = matches[0]
+      return selectedEl
+    }
     if (selectedHint.id) {
       const byId = doc.getElementById(selectedHint.id)
       if (byId && !isOverlayEl(byId)) found = byId
@@ -451,6 +460,7 @@
       deviceKind: deviceKind(),
       route: location.pathname + location.search,
       viewport: { width: window.innerWidth, height: window.innerHeight },
+      scope,
       syncState: demoMode && pendingTweaks.length ? 'preview' : syncState,
       element: baselineDesc,
       tweaks: pendingTweaks.length > 0 ? pendingTweaks : committedTweaks,
@@ -702,6 +712,11 @@
     .ut-status.warn { color: #b45309; background: rgba(245, 158, 11, 0.14); }
     .ut-status.show { display: block; }
 
+    #utScope:not([hidden]) { display:flex; gap:3px; padding:3px; border-radius:10px; background:#e6e7eb; flex-shrink:0; }
+    #utScope button { flex:1; font-size:11px; padding:6px 2px; border-radius:8px; background:transparent; white-space:nowrap; }
+    #utScope button[aria-pressed=true] { color:#005dca; background:#fff; box-shadow:0 1px 4px #0002; }
+    #utScopeHint { color:#164d94; line-height:1.4; font-size:11px; overflow-wrap:anywhere; margin-top:-5px; }
+    #utScopeHint.warn {color:#87410b}
     .ut-trace { border-radius: 10px; background: #edf4ff; padding: 8px 10px; font-size: 11px; color:#23436c; line-height:1.45; }
     .ut-trace summary { cursor:pointer; font-weight:600; }
     .ut-trace.shared { color:#87410b; background:#fff1dc; }
@@ -750,6 +765,7 @@
         <button class="ut-tab on" id="utTabTune">${tr('外观样式', 'Appearance')}</button>
         <button class="ut-tab" id="utTabInspect">${tr('元素属性', 'Inspect')}</button>
       </div>
+      <div id="utScope" role="group" aria-label="${tr('修改范围', 'Edit scope')}"><button type="button" data-scope="auto">${tr('自动', 'Auto')}</button><button type="button" data-scope="instance">${tr('当前实例', 'Instance')}</button><button type="button" data-scope="component">${tr('整个组件', 'Component')}</button><button type="button" data-scope="global">${tr('全局变量', 'Global')}</button></div><div id="utScopeHint" hidden></div>
       <details class="ut-trace" id="utTrace"><summary id="utImpact"></summary><div id="utSources"></div></details>
       <div class="ut-sections" id="utTuneBody"></div>
       <div class="ut-inspect-card" id="utInspectBody" style="display:none"></div>
@@ -789,23 +805,26 @@
   const resetBtn = shadow.getElementById('utResetBtn')
 
   function renderHmrToggleState(syncing = false) {
-    hmrToggleEl.classList.toggle('off', !autoHmr && !syncing)
+    hmrToggleEl.classList.toggle('off', (!autoHmr || scope === 'global') && !syncing)
     hmrToggleEl.classList.toggle('syncing', syncing)
     hmrLabelEl.textContent = syncing
       ? tr('同步中…', 'Syncing…')
-      : autoHmr
+      : autoHmr && scope !== 'global'
         ? tr('实时同步', 'Live Sync')
         : tr('手动同步', 'Manual')
     if (applyBtn) {
       applyBtn.textContent = syncing
         ? tr('正在同步…', 'Syncing…')
-        : tr('确定同步', 'Confirm & Sync')
+        : scope === 'global'
+          ? tr('确认修改全局变量', 'Confirm global change')
+          : tr('确定同步', 'Confirm & Sync')
     }
   }
   renderHmrToggleState(false)
 
   hmrToggleEl.addEventListener('click', (e) => {
     e.stopPropagation()
+    if (scope === 'global') return
     autoHmr = !autoHmr
     if (!autoHmr && autoCommitTimer) {
       clearTimeout(autoCommitTimer)
@@ -815,7 +834,7 @@
       sessionStorage.setItem('__uitune_autohmr', autoHmr ? '1' : '0')
     } catch {}
     renderHmrToggleState(false)
-    if (autoHmr && (stagedTweaks.size > 0 || stagedText !== undefined)) {
+    if (scope !== 'global' && autoHmr && (stagedTweaks.size > 0 || stagedText !== undefined)) {
       scheduleAutoCommit(80)
     }
   })
@@ -932,11 +951,172 @@
   let trace,
     activeProp = 'border-radius'
 
+  const scopeBar = shadow.getElementById('utScope')
+  const scopeHint = shadow.getElementById('utScopeHint')
+  scopeBar.hidden = demoMode
+  scopeHint.hidden = demoMode
+  // Some galleries clone Vite styles into blank frames at mount. Only forward
+  // a real HMR update from the identical original sheet, never a draft value.
+  const clonedPaths = new Set()
+  function followCopies(path) {
+    const selector = 'style[data-vite-dev-id="' + CSS.escape(path) + '"]'
+    const source = document.head.querySelector(selector)
+    if (!source) return
+    const before = source.textContent
+    const copies = []
+    for (const frame of document.querySelectorAll('iframe')) {
+      const doc = frame.contentDocument
+      if (doc?.URL !== 'about:blank' || doc.defaultView?.__uituneActive) continue
+      for (const style of doc.head?.querySelectorAll(selector) || []) {
+        if (style.textContent === before) copies.push(style)
+      }
+    }
+    if (!copies.length) return
+    clonedPaths.add(path)
+    const observer = new MutationObserver(() => {
+      const next = source.textContent
+      if (!source.isConnected || !next || next === before) return
+      observer.disconnect()
+      for (const copy of copies)
+        if (copy.isConnected && copy.textContent === before) copy.textContent = next
+    })
+    observer.observe(source, { childList: true, characterData: true, subtree: true })
+    setTimeout(() => observer.disconnect(), 6000)
+  }
+
+  function instanceSelector(el) {
+    // Never address a list item by its position. Reordering would move the edit.
+    const doc = el.ownerDocument
+    for (let cur = el; cur && cur !== doc.body; cur = cur.parentElement) {
+      const anchors = []
+      if (
+        /^[A-Za-z_][\w-]*$/.test(cur.id) &&
+        (cur === el || !/^(?:app|root|__next)$/i.test(cur.id))
+      )
+        anchors.push('#' + cur.id)
+      for (const key of ['data-id', 'data-key', 'data-testid', 'href']) {
+        const v = cur.getAttribute(key)
+        if (v && /^[\w./-]+$/.test(v) && (key !== 'href' || v.startsWith('/')))
+          anchors.push('[' + key + '="' + v + '"]')
+      }
+      for (const anchor of anchors) {
+        if (cur === el) {
+          if (doc.querySelectorAll(anchor).length === 1) return anchor
+          continue
+        }
+        const tag = el.localName
+        const parts = [
+          ...Array.from(el.classList)
+            .filter((c) => /^[A-Za-z_][\w-]*$/.test(c))
+            .map((c) => tag + '.' + c),
+          tag
+        ]
+        for (const part of parts) {
+          const sel = anchor + ' ' + part
+          if (doc.querySelectorAll(sel).length === 1) return sel
+        }
+      }
+    }
+    return ''
+  }
+  function tokenFor(el, scan, prop) {
+    const item = scan.winners.get(prop)
+    const name = !item?.uncertain && /^var\(\s*(--[\w-]+)\s*\)$/.exec(item?.value?.trim())?.[1]
+    if (!name) return null
+    const doc = el.ownerDocument
+    let defs
+    try {
+      defs = scan.tokens.filter((d) => d.style.getPropertyValue(name) && el.closest(d.selector))
+    } catch {
+      return null
+    }
+    if (defs.length !== 1 || !/^(?:html|:root|:root,\s*:host)$/.test(defs[0].selector)) return null
+    const { style, path } = defs[0]
+    const value = style.getPropertyValue(name).trim()
+    const view = doc.defaultView
+    if (
+      !/\.css(?:\?|$)/i.test(path) ||
+      view.getComputedStyle(el).getPropertyValue(name).trim() !== value ||
+      view.getComputedStyle(doc.documentElement).getPropertyValue(name).trim() !== value
+    )
+      return null
+    for (let cur = el; cur; cur = cur.parentElement)
+      if (cur.style?.getPropertyValue(name)) return null
+    return { name, value, path, prop }
+  }
+  function planFor(el, scan, prop) {
+    if (!el || !scan || !baselineDesc?.sourceExact || !baselineDesc.sourceLine) return null
+    if (scope === 'global') return tokenFor(el, scan, prop)
+    if (scope === 'instance') {
+      const selector = instanceSelector(el)
+      const path = /\.vue$/i.test(baselineDesc.sourceFile)
+        ? baselineDesc.sourceFile
+        : scan.sheetPaths[0]
+      return selector && path ? { selector, path, count: 1 } : null
+    }
+    return { path: baselineDesc.sourceFile }
+  }
+  function updateScope() {
+    if (demoMode || !trace || !selectedEl) return
+    for (const b of scopeBar.querySelectorAll('button'))
+      b.setAttribute('aria-pressed', String(b.dataset.scope === scope))
+    scopeHint.hidden = scope === 'auto'
+    const prose = tuneBody.querySelector('.prose-inp')
+    if (prose) prose.disabled = scope === 'instance' || scope === 'global'
+    if (scope === 'auto') return
+    const prop = stagedTweaks.keys().next().value || activeProp
+    const dest = scopePlan || planFor(selectedEl, trace, prop)
+    scopeHint.title = dest?.path || ''
+    const file = dest?.path?.split('?')[0].split('/').slice(-2).join('/')
+    scopeHint.classList.toggle('warn', !dest || scope === 'global')
+    if (scope === 'global') {
+      scopeHint.textContent = dest
+        ? tr('确认后影响所有引用 · ', 'All uses on confirmation · ') +
+          dest.name +
+          ' = ' +
+          dest.value +
+          (stagedTweaks.has(prop) ? ' → ' + stagedTweaks.get(prop).after : '') +
+          ' · ' +
+          file
+        : tr('请选择直接引用全局变量的属性。', 'Choose a property using a direct global variable.')
+    } else if (scope === 'instance') {
+      scopeHint.textContent = dest
+        ? tr('仅当前匹配 · ', 'One match · ') + dest.selector + ' · ' + file
+        : tr(
+            '需要唯一 ID、数据标识或链接及可写样式表。',
+            'Needs a unique ID, data key or link and an editable sheet.'
+          )
+    } else
+      scopeHint.textContent = dest
+        ? tr('同一模板位置的全部实例 · ', 'All instances of this template · ') +
+          file +
+          ':' +
+          baselineDesc.sourceLine
+        : tr('需要精确的模板位置。', 'An exact template location is required.')
+  }
+  scopeBar.addEventListener('click', (event) => {
+    const next = event.target.closest('button')?.dataset.scope
+    if (!next || next === scope) return
+    if (stagedTweaks.size || stagedText !== undefined || syncState === 'checking') {
+      showStatus(tr('请先完成同步或重置草稿。', 'Finish syncing or reset the draft first.'), true)
+      return
+    }
+    scope = next
+    scopePlan = null
+    if (syncState === 'idle') clearStatus()
+    if (scope === 'global') void refreshTrace(selectedEl)
+    else showTrace(activeProp)
+    renderHmrToggleState()
+    broadcastSelection()
+  })
+
   // Project matching selectors onto private properties. Let the browser resolve
   // specificity, source order and !important without rewriting application CSS.
   function scanStyles(el) {
     const doc = el.ownerDocument,
       view = doc.defaultView
+    const tokens = [],
+      sheetPaths = []
     const rules = [],
       candidates = new Map()
     let incomplete = false
@@ -955,6 +1135,8 @@
         if (rule.selectorText) {
           if (rule.cssRules?.length) incomplete = true
           try {
+            if (scope === 'global')
+              tokens.push({ selector: rule.selectorText, style: rule.style, path })
             if (!el.matches(rule.selectorText)) continue
             const raw = rule.selectorText
             const entry = {
@@ -984,7 +1166,13 @@
       if (sheet.disabled || sheet.ownerNode === previewSheet) continue
       if (sheet.media.mediaText && !view.matchMedia(sheet.media.mediaText).matches) continue
       try {
-        visit(sheet.cssRules, sheet.ownerNode?.getAttribute('data-vite-dev-id') || sheet.href || '')
+        const path = sheet.ownerNode?.getAttribute('data-vite-dev-id') || sheet.href || ''
+        if (
+          /\.css(?:\?|$)/i.test(path) &&
+          !/(?:node_modules|\.module\.css|virtual:|__uno|\/@id\/|\0)/i.test(path)
+        )
+          sheetPaths.push(path)
+        visit(sheet.cssRules, path)
       } catch {
         incomplete = true
       }
@@ -1019,7 +1207,7 @@
     } finally {
       probe.remove()
     }
-    return { rules, winners, candidates, incomplete }
+    return { rules, winners, candidates, incomplete, tokens, sheetPaths }
   }
   function matchingRules(el) {
     return scanStyles(el).rules.map(({ selector, media, path, wins }) => ({
@@ -1052,9 +1240,9 @@
     activeProp = prop
     const { winners, candidates, stampCount, incomplete } = trace
     const winner = winners.get(prop)
-    const possible = !winner && prop !== 'text' && trace.possibleRule
-    const count = winner?.rule?.count || possible?.count
-    const shared = stampCount > 1 || count > 1
+    const possible = scope === 'auto' && !winner && prop !== 'text' && trace.possibleRule
+    const count = scope === 'auto' && (winner?.rule?.count || possible?.count)
+    const shared = scope === 'global' || (scope !== 'instance' && (stampCount > 1 || count > 1))
     traceBox.classList.toggle('shared', shared)
     impact.textContent = [
       ALL_CONTROLS.find((c) => c.prop === prop)?.label || tr('文案', 'Text'),
@@ -1064,7 +1252,11 @@
             ? tr('候选规则匹配 ', 'Possible rule matches ')
             : tr('规则匹配 ', 'Rule matches ')) + count
         : '',
-      shared ? tr('可能联动', 'Shared') : ''
+      scope === 'global'
+        ? tr('跨页面共享', 'Shared across pages')
+        : shared
+          ? tr('可能联动', 'Shared')
+          : ''
     ]
       .filter(Boolean)
       .join(' · ')
@@ -1114,6 +1306,7 @@
       btn.setAttribute('aria-pressed', String(prop === key))
     }
     if (open) traceBox.open = true
+    updateScope()
   }
 
   async function refreshTrace(el) {
@@ -1192,10 +1385,11 @@
     if (autoCommitTimer) {
       clearTimeout(autoCommitTimer)
       autoCommitTimer = null
-      if (autoHmr && (stagedTweaks.size > 0 || stagedText !== undefined)) {
+      if (scope !== 'global' && autoHmr && (stagedTweaks.size > 0 || stagedText !== undefined)) {
         void commitPatch({ auto: true })
       }
     }
+    if (scope === 'global') revertDomPreview()
     clearPreview()
     panelEl.classList.remove('open')
     selectedEl = null
@@ -1245,9 +1439,10 @@
 
     revertDomPreview()
 
-    if (!fromRemote && bridgeToken) {
+    if (!fromRemote && bridgeToken && (scope === 'auto' || appliedOpIds.length)) {
       try {
         renderHmrToggleState(true)
+        for (const path of clonedPaths) followCopies(path)
         const res = await fetch(bridgeBase + '/reset', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
@@ -1289,6 +1484,8 @@
       }
     }
 
+    syncState = 'idle'
+    if (selectedHint) delete selectedHint.instance
     renderInspector(target, true)
     broadcastSelection()
     if (hadStaged) {
@@ -1465,7 +1662,7 @@
   }
 
   function scheduleAutoCommit(delayMs = 220) {
-    if (!autoHmr) return
+    if (!autoHmr || scope === 'global') return
     if (demoMode) {
       if (typeof cfg.onDemoApply === 'function' && baselineDesc) {
         const res = cfg.onDemoApply({
@@ -1503,11 +1700,24 @@
     if (activeProp !== prop) showTrace(prop)
     const clean = normalizeCssInput(value, prop)
     if (!clean || !CSS.supports(prop, clean)) return
+    if (scope !== 'auto') {
+      if (scope === 'global' && stagedTweaks.size && !stagedTweaks.has(prop)) {
+        showStatus(tr('每次只修改一个变量。', 'Confirm one variable at a time.'), true)
+        return
+      }
+      if (!scopePlan) scopePlan = planFor(target, trace, prop)
+      if (!scopePlan) {
+        showStatus(scopeHint.textContent, true)
+        return
+      }
+      if (scope === 'instance') selectedHint.instance = scopePlan.selector
+    }
     if (!demoMode && syncState !== 'preview') startDraft()
     const ctrl = ALL_CONTROLS.find((c) => c.prop === prop)
     const before = ctrl ? baselineDesc.styles[ctrl.key] || '' : ''
     previewStyle(target).setProperty(prop, clean, 'important')
     stagedTweaks.set(prop, { prop, before, after: clean })
+    if (scope === 'global') updateScope()
     if (syncInput && inputRefs.has(prop)) {
       inputRefs.get(prop).value = ctrl?.color ? formatColorDisplay(clean) : clean
     }
@@ -1595,7 +1805,21 @@
       const differences = []
       if (!el) differences.push(tr('元素不可用', 'Element unavailable'))
       else {
-        const cs = el.ownerDocument.defaultView.getComputedStyle(el)
+        const doc = el.ownerDocument
+        const cs = doc.defaultView.getComputedStyle(el)
+        if (expectedTarget?.selector) {
+          const matches = doc.querySelectorAll(expectedTarget.selector)
+          if (matches.length !== 1 || matches[0] !== el)
+            differences.push(tr('实例匹配已改变', 'Instance match changed'))
+        }
+        if (expectedTarget?.name) {
+          const value = doc.defaultView
+            .getComputedStyle(doc.documentElement)
+            .getPropertyValue(expectedTarget.name)
+            .trim()
+          if (value.toLowerCase() !== expectedTarget.after.toLowerCase())
+            differences.push(expectedTarget.name + ' ' + expectedTarget.after + ' ≠ ' + value)
+        }
         for (const [prop, expected] of expectedStyles) {
           const actual = cs.getPropertyValue(prop)
           if (actual !== expected) differences.push(prop + ' ' + expected + ' ≠ ' + actual)
@@ -1604,7 +1828,7 @@
           differences.push(tr('文案不一致', 'Text mismatch'))
       }
       consecutive = differences.length ? 0 : consecutive + 1
-      if (consecutive < 2 && performance.now() - start < 2200) {
+      if (consecutive < 2 && performance.now() - start < (scope === 'global' ? 5000 : 2200)) {
         verifyTimer = setTimeout(check, 75)
         return
       }
@@ -1626,6 +1850,7 @@
       broadcastSelection(syncState)
       if (ok) {
         expectedStyles.clear()
+        expectedTarget = null
         expectedText = undefined
       }
     }
@@ -1637,6 +1862,7 @@
   let writes = Promise.resolve()
   function commitPatch(options = {}) {
     const owner = initialOriginDesc
+    if (scope === 'global' && !options.confirm && !options.snapshot) return
     if (autoCommitTimer) {
       clearTimeout(autoCommitTimer)
       autoCommitTimer = null
@@ -1687,6 +1913,19 @@
 
     try {
       const target = snapshot ? null : rebindSelectedElIfReplaced()
+      const mode = snapshot?.scope || scope
+      const plan = snapshot?.plan || scopePlan
+      if (!snapshot && (mode === 'instance' || mode === 'global')) {
+        const fresh = target && planFor(target, scanStyles(target), tweaksList[0]?.prop)
+        if (!plan || !fresh || JSON.stringify(plan) !== JSON.stringify(fresh)) {
+          syncState = 'rejected'
+          showStatus(
+            tr('修改目标已变化，请重新选取。', 'Edit target changed. Reselect the element.'),
+            true
+          )
+          return
+        }
+      }
       const values = target ? captureValues(target, tweaksList) : []
       // Hand the original text back to the framework before its update arrives.
       if (
@@ -1697,11 +1936,14 @@
       )
         target.textContent = baselineText
       renderHmrToggleState(true)
+      if (mode === 'global' || mode === 'instance') followCopies(plan.path)
       const res = await fetch(bridgeBase + '/quick-patch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Uitune-Token': bridgeToken },
         body: JSON.stringify({
           clientId,
+          scope: mode,
+          target: mode === 'global' ? { ...plan, confirmed: true } : plan,
           element:
             !snapshot && selectedEl && tweaksList.length
               ? { ...targetDesc, cssRules: matchingRules(selectedEl) }
@@ -1726,6 +1968,8 @@
         return
       }
 
+      expectedTarget =
+        mode === 'instance' ? plan : mode === 'global' ? { ...plan, after: data.diff.after } : null
       for (const [prop, value] of values) expectedStyles.set(prop, value)
       if (textNext !== undefined) expectedText = textNext
       const writtenPaths =
@@ -1757,6 +2001,7 @@
         broadcastSelection()
         return
       }
+      scopePlan = null
       verifyPage(owner)
     } catch (err) {
       renderHmrToggleState(false)
@@ -1798,6 +2043,7 @@
   }
 
   function renderInspector(el, keepOrigin = false) {
+    scopePlan = null
     baselineDesc = describe(el)
     if (demoMode && !demoOrigins.has(el)) {
       demoOrigins.set(el, {
@@ -1810,7 +2056,12 @@
       cancelVerification()
       syncState = 'idle'
       activeProp = 'border-radius'
+      clonedPaths.clear()
+      scope = 'auto'
+      if (selectedHint) delete selectedHint.instance
+      renderHmrToggleState()
       expectedStyles.clear()
+      expectedTarget = null
       expectedText = undefined
       initialOriginDesc = JSON.parse(JSON.stringify(baselineDesc))
       appliedTweaks.clear()
@@ -2035,8 +2286,17 @@
       if (autoHmr && demoMode) {
         stagedTweaks.clear()
         stagedText = undefined
-      } else if (autoHmr && !demoMode && baselineDesc) {
+      } else if (
+        scope !== 'global' &&
+        autoHmr &&
+        !demoMode &&
+        baselineDesc &&
+        (scope !== 'instance' ||
+          (selectedEl.isConnected && instanceSelector(selectedEl) === scopePlan?.selector))
+      ) {
         const snap = {
+          scope,
+          plan: scopePlan,
           element: { ...baselineDesc, cssRules: matchingRules(selectedEl) },
           tweaks: [...stagedTweaks.values()],
           nextText: stagedText
@@ -2116,7 +2376,7 @@
         inp.value = norm
       }
     }
-    void commitPatch({ auto: false })
+    void commitPatch({ auto: false, confirm: true })
   })
 
   // ==========================================================================
@@ -2212,6 +2472,7 @@
     if (e.key === 'Escape') {
       if (mode === 'pick') setPickMode(false)
       else if (panelEl.classList.contains('open')) {
+        if (scope === 'global') revertDomPreview()
         clearPreview()
         panelEl.classList.remove('open')
         selectedEl = null

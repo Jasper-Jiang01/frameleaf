@@ -5,7 +5,6 @@
 // - Resolves exact source file:line (Vite stamp, React 19 _debugStack, React 18 _debugSource, Vue __file)
 //   and writes verified minimal 1-line diffs back to Tailwind CSS, Scoped CSS, JSX style, or CSS rules.
 
-import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { createHash, randomBytes } from 'node:crypto'
@@ -25,12 +24,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const overlayClientPath = resolve(
-  __dirname,
-  existsSync(resolve(__dirname, 'overlay-client.js'))
-    ? 'overlay-client.js'
-    : 'packed/overlay-client.js'
-)
+const overlayClientPath = resolve(__dirname, 'overlay-client.js')
 
 const args = process.argv.slice(2)
 const flagValues = new Set(['--port', '--url', '--host'])
@@ -1002,7 +996,101 @@ async function locateStyles(rules) {
   return found
 }
 
-async function applyQuickPatch(element, tweaks, nextText) {
+const scopeProps =
+  /^(padding|margin|gap|border-radius|font-size|font-weight|color|background-color)$/
+const editableSheet = (path) =>
+  /\.css$/i.test(path) &&
+  !/(?:^|\/)(?:node_modules|dist|\.git|\.vite)(?:\/|$)|\.module\.css$|[?#]/i.test(path)
+
+// A token is writable only if both the browser and the original sheet identify
+// the same single literal. Keep custom property names case sensitive.
+function tokenLocation(file, name) {
+  if (typeof name !== 'string' || !editableSheet(file.path) || !/^--[a-zA-Z_][\w-]*$/.test(name))
+    return null
+  const declaration = new RegExp('(?:^|[;{])\\s*' + escapeRe(name) + '\\s*:', 'g')
+  const text = file.text
+  const mask = text.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (m) =>
+    ' '.repeat(m.length)
+  )
+  if ([...mask.matchAll(declaration)].length !== 1) return null
+  for (const block of styleBlocks(file)) {
+    if (block.media || !/^(?:html|:root|@theme|:root,\s*:host)$/.test(block.sel)) continue
+    const hit = new RegExp(
+      '(?:^|;)\\s*' + escapeRe(name) + '\\s*:\\s*([^;]+?)(?=\\s*(?:;|$))'
+    ).exec(mask.slice(block.bodyStart, block.bodyStart + block.body.length))
+    if (!hit) continue
+    const start = block.bodyStart + hit.index + hit[0].length - hit[1].length
+    const before = text.slice(start, start + hit[1].length)
+    if (
+      !/^(?:#[\da-f]{3,8}|-?[\d.]+(?:[a-z]+|%)?|(?:rgba?|hsla?|oklch)\([\d.,% /+-]+\)|transparent|black|white)$/i.test(
+        before
+      )
+    )
+      return null
+    return { start, before }
+  }
+  return null
+}
+
+function localOverride(file, selector, tweaks) {
+  if (
+    typeof selector !== 'string' ||
+    selector.length > 240 ||
+    !/^(?:#[A-Za-z_][\w-]*|\[(?:data-id|data-key|data-testid|href)="[\w./-]+"\])(?: [a-z][a-z\d-]*(?:\.[A-Za-z_][\w-]*)?)?$/.test(
+      selector
+    )
+  )
+    return null
+  const nl = file.text.includes('\r\n') ? '\r\n' : '\n'
+  const vue = file.path.endsWith('.vue')
+  const prefix = nl + (vue ? '<style>' + nl : '') + '/* uitune:instance */ ' + selector + ' {'
+  const suffix = '}' + (vue ? nl + '</style>' : '') + nl
+  const at = file.text.indexOf(prefix)
+  let body = '',
+    before = ''
+  if (at !== -1) {
+    if (at !== file.text.lastIndexOf(prefix)) return null
+    const end = file.text.indexOf(suffix, at + prefix.length)
+    if (end < 0) return null
+    body = file.text.slice(at + prefix.length, end)
+    if (/[{}\r\n]/.test(body)) return null
+    before = prefix + body + suffix
+  }
+  const next = patchDeclarations(body, tweaks)
+  if (next === null) return null
+  const after = prefix + ' ' + next.trim() + ' ' + suffix
+  file.text = before ? file.text.replace(before, () => after) : file.text + after
+  return { before, after }
+}
+
+function scopedFailure(error) {
+  return { ok: false, code: 'UNSAFE_SCOPE', error }
+}
+
+async function applyQuickPatch(element, tweaks, nextText, scope = 'auto', target) {
+  if (!['auto', 'instance', 'component', 'global'].includes(scope))
+    return scopedFailure('Unknown edit scope.')
+  const direct = scope === 'instance' || scope === 'global'
+  if (
+    scope !== 'auto' &&
+    (!element?.sourceExact || !element?.sourceLine || !element.sourceFile || !element.tag)
+  )
+    return scopedFailure('Select an element with an exact source anchor.')
+  if (
+    direct &&
+    (nextText !== undefined ||
+      !Array.isArray(tweaks) ||
+      !tweaks.length ||
+      tweaks.some(
+        (t) =>
+          !scopeProps.test(t?.prop) ||
+          typeof t.after !== 'string' ||
+          !/^[\w#.%(), +\/-]+$/.test(t.after) ||
+          /\/\*|\*\/|url\s*\(|var\s*\(/i.test(t.after)
+      ))
+  )
+    return scopedFailure('This scope accepts static styles only.')
+
   const { byPath, loadCss, preferredPath, authoritativeSource } =
     await loadSourcesForElement(element)
   const exactLine = Number(element?.sourceLine) || 0
@@ -1043,8 +1131,57 @@ async function applyQuickPatch(element, tweaks, nextText) {
     )
   )
     return { ok: false, error: 'This property is controlled by a Svelte directive.' }
+  if (scope !== 'auto' && !locked) return scopedFailure('Cannot locate this template.')
+  if (direct) {
+    const path = normalizeSourceRelCandidate(target?.path)
+    if (editableSheet(path)) await loadCss([{ path }])
+    const file = byPath.get(path)
+    if (
+      !file ||
+      (!editableSheet(path) && !(scope === 'instance' && file === source && path.endsWith('.vue')))
+    )
+      return scopedFailure('No editable stylesheet for this scope.')
+    let diff
+    if (scope === 'global') {
+      const token = tokenLocation(file, target?.name)
+      if (
+        tweaks.length !== 1 ||
+        !token ||
+        token.before !== target.value ||
+        target.confirmed !== true ||
+        target.prop !== tweaks[0].prop
+      )
+        return scopedFailure('Select and confirm one unique, unchanged global variable.')
+      const after = rgbToHexIfPossible(tweaks[0].after, tweaks[0].prop)
+      file.text =
+        file.text.slice(0, token.start) + after + file.text.slice(token.start + token.before.length)
+      diff = { before: token.before, after }
+    } else {
+      if (target?.count !== 1 || !(diff = localOverride(file, target?.selector, tweaks)))
+        return scopedFailure('A unique instance selector is required.')
+    }
+    const meta = { file }
+    if (scope === 'instance')
+      Object.assign(meta, {
+        selector: target.selector,
+        cssBeforeRule: diff.before,
+        cssAfterRule: diff.after,
+        cssRuleStartLine: lineOfOffset(file.text, file.text.indexOf(diff.after))
+      })
+    return commitChanges(
+      new Map([[path, meta]]),
+      diff,
+      preferredPath,
+      exactLine,
+      exactCol,
+      exactAnchor,
+      element,
+      scope
+    )
+  }
   const owns = (file, t) => !locked || (file === source && t.tagStart === locked.tagStart)
-  if (tweaks?.length && selectors.length && !locked?.hasStyleAttr) await loadCss(hints)
+  if (scope === 'auto' && tweaks?.length && selectors.length && !locked?.hasStyleAttr)
+    await loadCss(hints)
   const sources = [...byPath.values()]
   const pkgTw = await detectPkgTailwind()
   const usesTailwind =
@@ -1259,12 +1396,13 @@ async function applyQuickPatch(element, tweaks, nextText) {
       diffPreview = { before, after }
     }
 
-    if (selectors.length && !(hasTailwindUtility && usesTailwind)) {
+    if (scope === 'auto' && selectors.length && !(hasTailwindUtility && usesTailwind)) {
       tryPatchCssRule()
     }
 
     // 2a) Tailwind CSS (existing className/class/cn()/template-literal, OR adding className to a uniquely identified tag!)
     if (
+      scope === 'auto' &&
       !patchedStyles &&
       !ambiguousReason &&
       !locked?.hasStyleAttr &&
@@ -1434,7 +1572,13 @@ async function applyQuickPatch(element, tweaks, nextText) {
     }
 
     // 2b) Vue <style scoped> or unique CSS rule in .css / .vue files
-    if (!patchedStyles && !ambiguousReason && hasTailwindUtility && usesTailwind) {
+    if (
+      scope === 'auto' &&
+      !patchedStyles &&
+      !ambiguousReason &&
+      hasTailwindUtility &&
+      usesTailwind
+    ) {
       tryPatchCssRule()
     }
 
@@ -1480,6 +1624,28 @@ async function applyQuickPatch(element, tweaks, nextText) {
     }
   }
 
+  return commitChanges(
+    fileJournalMeta,
+    diffPreview,
+    preferredPath,
+    exactLine,
+    exactCol,
+    exactAnchor,
+    element,
+    scope
+  )
+}
+
+async function commitChanges(
+  fileJournalMeta,
+  diffPreview,
+  preferredPath,
+  exactLine,
+  exactCol,
+  exactAnchor,
+  element,
+  scope
+) {
   const touchedList = [...fileJournalMeta.values()].map((m) => m.file)
   if (!touchedList.length) {
     return { ok: false, error: 'No matching source change produced' }
@@ -1500,6 +1666,8 @@ async function applyQuickPatch(element, tweaks, nextText) {
   const committed = []
   try {
     for (const f of changedFiles) {
+      if ((await readFile(f.full, 'utf8')) !== f.orig)
+        throw new Error('Source changed during edit.')
       await writeFileAtomic(f.full, f.text)
       committed.push(f)
     }
@@ -1514,7 +1682,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
   for (const f of changedFiles) {
     const meta = fileJournalMeta.get(f.path) || {}
     const slice =
-      meta.selector && meta.cssBeforeRule && meta.cssAfterRule
+      meta.selector && meta.cssBeforeRule !== undefined && meta.cssAfterRule
         ? {
             startLine: meta.cssRuleStartLine,
             origSlice: meta.cssBeforeRule,
@@ -1524,6 +1692,7 @@ async function applyQuickPatch(element, tweaks, nextText) {
     const id = ++journalSeq
     opIds.push(id)
     patchJournal.push({
+      scope,
       id,
       path: f.path,
       full: f.full,
@@ -1570,6 +1739,7 @@ async function resetElementPatches(element, explicitOpIds) {
 
   const matchesEntry = (entry) => {
     if (opIdSet) return opIdSet.has(entry.id)
+    if (entry.scope !== 'auto') return false
 
     const targetComponent = preferredPath || ([...lastSyncedSet].find(isComponentScopedPath) ?? '')
 
@@ -2021,8 +2191,10 @@ const server = createServer(async (req, res) => {
 
     if (req.method === 'POST' && routePath === '/quick-patch') {
       if (!isAuthed(req, url)) return send(401, { error: 'Missing or invalid token' })
-      const { element, tweaks, nextText, clientId } = await readJson(req)
-      const result = await withWriteLock(() => applyQuickPatch(element, tweaks, nextText))
+      const { element, tweaks, nextText, clientId, scope, target } = await readJson(req)
+      const result = await withWriteLock(() =>
+        applyQuickPatch(element, tweaks, nextText, scope, target)
+      )
       if (result.ok) {
         // Only the requesting browser can verify that HMR actually updated the page.
         broadcastWs({

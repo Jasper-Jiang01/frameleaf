@@ -8,6 +8,28 @@ These checks ran in Chrome on macOS against local development servers. Run them 
 | [IT-Tools](https://github.com/CorentinTh/it-tools/tree/d505845f918e946ec300af7b36efc107e2f66e9e) | Vue 3.3.4, Vite 4.4.9, UnoCSS 0.65.1 | Open `/`, `/json-viewer` and `/chmod-calculator` |
 | [Flowbite Svelte](https://github.com/themesberg/flowbite-svelte/tree/85f20a048ec51598e2be099bd57b5f555fe7a5b4) | Svelte 5.55.1, SvelteKit 2.56.1, Tailwind 4.2.2, Vite 7.3.2 | Set `FATHOM_ID` to an empty string for local testing and open `/docs/components/progress` |
 
+## v1.2.0 scope checks
+
+Run `npm ci` and `npm pack` in the uitune checkout. Load the extracted plugin from `package/scripts/vite-plugin.mjs` with each upstream application's own Vite configuration. In Chrome at 1440 × 970, select the indicated element, choose a scope, edit, wait for **Verified**, then reset. For every successful edit compare computed values on all mounted instances of the source location and check the original source bytes after undo.
+
+| Application and target | Scope | Observed result |
+| --- | --- | --- |
+| IT-Tools first card title | Instance | A 19px radius affected 1 of 86 titles. The menu uses the same link, so the stable selector combines `[href="/token-generator"]` with `div.truncat`. |
+| IT-Tools same card title | Component | All 86 titles received the 19px radius from `ToolCard.vue`. |
+| IT-Tools menu arrows | Component | All 10 instances updated and toggling the category still changed the rotation class. |
+| IT-Tools chmod result | Auto | The 19px radius applied with the theme binding intact. |
+| Excalidraw welcome text | Component | All four occurrences at the same JSX position changed. |
+| Flowbite Svelte progress bar | Component | The inner bar's radius changed while its dynamic width remained 50%. |
+| Flowbite Svelte progress color | Global | The draft left disk unchanged. Confirmation changed only `--color-primary-600` in `src/app.css` from `#ef562f` to `#123456`. The selected iframe and root variable reflected the new value. |
+
+Four protected writes returned 422 without changing the target file. These covered Excalidraw's spread styles and spread props in Component mode, the Vue bound color in Auto and the Svelte interpolated width in Component. The last two used the bridge directly. The automated tests also cover an ambiguous selector, a changed identity during preview, confirmation, repeated edits, differently styled frames, and unrelated consumers of the same CSS class.
+
+### Inspector screenshots from these runs
+
+| IT-Tools · One card title | Flowbite Svelte · Shared theme color |
+| --- | --- |
+| ![Instance target with one unique selector for 86 mounted titles](instance-scope.png) | ![Global target with the current brand color and manual confirmation](global-scope.png) |
+
 ## v1.1.0 inspection and verification
 
 Run `npm ci` and `npm pack` in uitune. In each disposable application, load the plugin from the extracted tarball's `package/scripts/vite-plugin.mjs`. These checks used the application's own Vite version, a 1440 × 970 browser viewport and the English panel.
