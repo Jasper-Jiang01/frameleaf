@@ -549,7 +549,7 @@ export function uitune(options = {}) {
           const timer = setTimeout(resolveReady, 3000)
           bridgeProc = spawn(process.execPath, args, {
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, UITUNE_BRIDGE_TOKEN: token }
+            env: { ...process.env, UITUNE_BRIDGE_TOKEN: token, UITUNE_VITE_HMR: '1' }
           })
           let buf = ''
           bridgeProc.stdout.on('data', (chunk) => {

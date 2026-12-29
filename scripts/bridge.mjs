@@ -100,9 +100,17 @@ const uiSourceExt = /\.(vue|html?|css|scss|sass|less|[cm]?[jt]sx|svelte|astro)$/
 
 let writeChain = Promise.resolve()
 let atomicSeq = 0
+let nextViteWrite = 0
 
 function withWriteLock(task) {
-  const run = writeChain.then(task, task)
+  // Vite's fs.watch backend coalesces change events for 50ms and removes
+  // for 100ms. A queued edit can otherwise hit disk but never trigger HMR.
+  // Wait before reading the next transaction, never between files in a batch.
+  const run = writeChain.then(async () => {
+    const remaining = nextViteWrite - performance.now()
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
+    return task()
+  })
   writeChain = run.catch(() => {})
   return run
 }
@@ -112,6 +120,7 @@ async function writeFileAtomic(fullPath, content) {
   await writeFile(tmpPath, content, 'utf8')
   try {
     await rename(tmpPath, fullPath)
+    if (process.env.UITUNE_VITE_HMR === '1') nextViteWrite = performance.now() + 120
   } catch (err) {
     await unlink(tmpPath).catch(() => {})
     throw err

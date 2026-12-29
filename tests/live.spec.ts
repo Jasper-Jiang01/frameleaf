@@ -19,7 +19,8 @@ async function liveApp(
     configFile: false,
     logLevel: 'error',
     plugins: [files['App.vue'] ? vue() : react(), uitune({ silent: true })],
-    server: { host: '127.0.0.1', port: 0 }
+    // Use Vite's fs.watch backend on macOS too, so Linux event coalescing is exercised.
+    server: { host: '127.0.0.1', port: 0, watch: { useFsEvents: false, usePolling: false } }
   })
   try {
     await writeFile(
